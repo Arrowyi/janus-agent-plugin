@@ -1,3 +1,4 @@
+<!-- eng-doc-guard:managed -->
 # janus-agent-plugin
 
 Janus is a daily-driver agent family for [OpenCode](https://opencode.ai) — three teams share one plugin: a consultation team (`consultant`), an R&D team (`architect` + `tech-lead` with a dual-tier `coder` and the `solution-reviewer`/`coder-reviewer` gates), and a documentation team (`author` with `author-writer` and `author-reviewer`), with `janus` as the default front desk, `simple` as the economical quick-answer leaf, and a shared local memory.
@@ -41,13 +42,35 @@ Quick fact / how-to                -> simple
 
 Start at `janus` when unsure; start directly at the specialist when you already know the task type. Coding work flows through `tech-lead`, which plans the milestones and dispatches isolated `coder` sessions; the `coder` leaf is normally dispatched by `tech-lead`, not selected directly.
 
-Every agent's model is configurable (`*_model` fields), and every prompt layers a role asset with an optional model-adaptation block keyed by the model (`model_prompts` map overrides the shipped `assets/model-prompts/` library) — swap a model, keep the role, and the driving notes follow the model. Blocks are matched **provider-agnostically**: the key drops the provider prefix, lowercases, and keeps only letters and digits, so `deepseek/deepseek-v4-pro` and `opencode-go/deepseek-v4-pro` both resolve to `deepseekv4pro` (see the "模型适配提示词" section of [docs/deployment.md](docs/deployment.md)).
+Every agent's model is configurable (`*_model` fields), and every prompt layers a role asset with an optional model-adaptation block keyed by the model (`model_prompts` map overrides the shipped `assets/model-prompts/` library) — swap a model, keep the role, and the driving notes follow the model. Blocks are matched **provider-agnostically**: the key drops the provider prefix, lowercases, and keeps only letters and digits, so `deepseek/deepseek-v4-pro` and `opencode-go/deepseek-v4-pro` both resolve to `deepseekv4pro`.
 
 ## Prerequisites
 
 - [OpenCode](https://opencode.ai) (the agent harness)
 - [Bun](https://bun.sh) >= 1.1 (runs the local memory MCP server and the installer)
-- The shipped model defaults assume an **OpenCode Go (Go Plus) subscription** for the `opencode-go/*` pool models, plus the `opencode` provider (Zen pay-per-use) for `consultant-critic`, `solution-reviewer`, and `author-writer` (`claude-sonnet-5-5`); the Senior `coder-reviewer` ships on the Go Plus pool (`opencode-go/kimi-k3.1-pro`). Without these, set every `*_model` to a provider configured on your machine — see the [non-Go example](docs/deployment.md) in the deployment guide. Dispatch failures print a remediation hint naming the exact config field.
+- The shipped model defaults assume an **OpenCode Go (Go Plus) subscription** for the `opencode-go/*` pool models, plus the `opencode` provider (Zen pay-per-use) for `consultant-critic`, `solution-reviewer`, and `author-writer` (`claude-sonnet-5-5`); the Senior `coder-reviewer` ships on the Go Plus pool (`opencode-go/kimi-k3.1-pro`). Without these, set every `*_model` to a provider configured on your machine in `~/.config/janus-agent/config.jsonc`, for example:
+
+  ```jsonc
+  {
+    "janus_model": "<your-provider>/fast-tool-caller",
+    "consultant_model": "<your-provider>/strong-agentic-model",
+    "architect_model": "<your-provider>/strong-agentic-model",
+    "author_model": "<your-provider>/strong-agentic-model",
+    "common_explorer_model": "<your-provider>/fast-cheap-model",
+    "consultant_analyst_model": "<your-provider>/reasoning-model",
+    "consultant_critic_model": "<your-provider>/different-family-model",
+    "solution_reviewer_model": "<your-provider>/different-family-model",
+    "coder_reviewer_model": "<your-provider>/different-family-model",
+    "consultant_auditor_model": "<your-provider>/different-family-model",
+    "author_writer_model": "<your-provider>/writing-model",
+    "author_reviewer_model": "<your-provider>/different-family-model",
+    "tech_lead_model": "<your-provider>/strong-coding-model",
+    "coder_model": "<your-provider>/strong-coding-model",
+    "simple_model": "<your-provider>/fast-cheap-model"
+  }
+  ```
+
+  Dispatch failures print a remediation hint naming the exact config field.
 
 ## Install
 
@@ -99,11 +122,11 @@ Answers are terminal-first: a full answer opens with `结论 / 理由 / 下一�
 
 **Documents.** A durable document is produced by a three-seat loop. `author` owns intake, evidence, the outline approval, verification, and publishing. `author-writer` is the sole author of reader-facing prose. `author-reviewer` independently checks facts and sources, alignment with the agreed brief, and readability; it cannot edit files. The process scales with the document level: a `D0` micro-fix (typo, punctuation, broken link) gets a quick fix and diff check with no review, while `D1` local edits, `D2` standard documents, and `D3` large sets add an outline approval and progressively more review stages. If a review is disabled, fails, or returns no valid report, the delivery says so instead of claiming a review. Under `writer_docs_roots` (default `userdoc`), `author-writer` writes the approved files itself; for an approved path outside the roots (such as `README.md` or `docs/**`), or with `writer_docs_roots: []`, `author` writes the returned text to disk and the reviewer checks the written file. Substantive documentation reaches `author` from `janus`, `architect`, or `tech-lead`, or by you switching to it. Code comments, `AGENTS.md`, and ≤ 2-edit doc syncs tied to a code change stay with `tech-lead`.
 
-**Design.** A structural decision goes to `architect` (architecture, module boundaries, interfaces), not to `select` or a doc-mode architecture write-up. The architect loads `consultation-design` and works layer by layer: each decision brings at least two real options, a recommendation, what would change it, and a one-way/two-way reversibility label; one-way doors are approved individually and get a `solution-reviewer` pre-mortem, two-way doors get a default and one batch approval per layer. The result is a self-contained `design.md` at `~/.local/share/janus-agent/design/<projectId>/<designId>/design.md` — the architect is its sole writer, the `tech-lead` treats it as 100% read-only, writes its `plan.md` beside it, gets a Stage-1 plan review, then schedules isolated dual-tier `coder` sessions milestone by milestone with per-milestone `coder-reviewer` patch reviews, and deletes the landed temporary `plan.md` without confirmation. Both roles have pre-approved access to that directory only; nothing is written into your project tree. See the "数据、状态与缓存路径" section of [docs/deployment.md](docs/deployment.md).
+**Design.** A structural decision goes to `architect` (architecture, module boundaries, interfaces), not to `select` or a doc-mode architecture write-up. The architect loads `consultation-design` and works layer by layer: each decision brings at least two real options, a recommendation, what would change it, and a one-way/two-way reversibility label; one-way doors are approved individually and get a `solution-reviewer` pre-mortem, two-way doors get a default and one batch approval per layer. The result is a self-contained `design.md` at `~/.local/share/janus-agent/design/<projectId>/<designId>/design.md` — the architect is its sole writer, the `tech-lead` treats it as 100% read-only, writes its `plan.md` beside it, gets a Stage-1 plan review, then schedules isolated dual-tier `coder` sessions milestone by milestone with per-milestone `coder-reviewer` patch reviews, and deletes the landed temporary `plan.md` without confirmation. Both roles have pre-approved access to that directory only; nothing is written into your project tree.
 
 **Team state, outside your project tree.** Each team keeps its session state in its own directory under `~/.local/share/janus-agent/`, and nothing is written into your project tree. The R&D team holds `design.md` (the architect's decision record) and the tech-lead's `plan.md` beside it under `design/`; `plan.md` doubles as a checkpoint, so a long coding task resumes in a fresh `tech-lead` session and stops for you when it is blocked or needs a decision. The documentation team keeps one `brief.md` per document under `author/`; the consultation team keeps its per-project candidate ledgers under `ledger/`. Startup installs prune generated skills and commands this plugin has retired by fingerprint — user-modified and foreign files are always kept.
 
-**Configuration.** Optional JSONC config at `~/.config/janus-agent/config.jsonc` (or `$JANUS_CONFIG` / XDG): per-agent names/models/enable flags, `mode_models` and `tier_models` routing overrides, model-prompt overrides/disable markers, `writer_docs_roots`, team caps (`tier_role_caps` sizes the five consultation-team roles; documentation seats are sized by document level), memory and embedding settings. Shipped fast-tier defaults sit below any explicit `<role>_model`, so changing one tier of a role needs a `tier_models` entry; `tier_models.deep` rejects `author-writer` and `author-reviewer`. The full field reference lives in [docs/deployment.md](docs/deployment.md).
+**Configuration.** Optional JSONC config at `~/.config/janus-agent/config.jsonc` (or `$JANUS_CONFIG` / XDG): per-agent names/models/enable flags, `mode_models` and `tier_models` routing overrides, model-prompt overrides/disable markers, `writer_docs_roots`, team caps (`tier_role_caps` sizes the five consultation-team roles; documentation seats are sized by document level), memory and embedding settings. Shipped fast-tier defaults sit below any explicit `<role>_model`, so changing one tier of a role needs a `tier_models` entry; `tier_models.deep` rejects `author-writer` and `author-reviewer`. The config schema is strict on top-level keys and on the nested `mode_models`, `tier_models`, and per-tier `tier_role_caps.<tier>` maps: unknown keys there fail config load with a schema error instead of being silently ignored.
 
 **Verify your install:**
 
@@ -112,6 +135,15 @@ JANUS_PLUGIN_ENTRY=~/.local/share/janus-agent-plugin/dist/index.js bun run integ
 ```
 
 The integration proof spawns a sandboxed OpenCode server and checks that the installed bundle registers the agents, the memory MCP, the skills, and the commands; it never touches your real config or data.
+
+**Uninstall.** Remove the plugin entry and the bundle, then clean up whatever else you want gone:
+- Delete the `file://` plugin entry from `~/.config/opencode/opencode.json`.
+- Remove the installed bundle: `rm -rf ~/.local/share/janus-agent-plugin` (or `$XDG_DATA_HOME/janus-agent-plugin`, or your `$JANUS_INSTALL_DIR` if you set one).
+- Optional: the three installed skills under `~/.config/opencode/skills/` (`consultation`, `consultation-design`, `consultation-doc`).
+- Optional: the three command files under `~/.config/opencode/commands/` (`janus-memory.md`, `janus-models.md`, `janus-config.md`).
+- Optional: the plugin config at `~/.config/janus-agent/config.jsonc` (or `$XDG_CONFIG_HOME/janus-agent/config.jsonc`, or the file `$JANUS_CONFIG` points to).
+- Optional, deletes all saved experience: `rm -rf ~/.local/share/janus-agent ~/.local/state/janus-agent ~/.cache/janus-agent`.
+- `JANUS_DATA_DIR`, `JANUS_STATE_DIR`, and `JANUS_CACHE_DIR` override those three locations, and `simple`'s workspace `~/.local/share/janus-agent/lite` sits inside the data directory.
 
 ## Development
 
@@ -131,7 +163,6 @@ Contributor rules (generated skills, prompt goldens, change → verification map
 
 ## Documentation
 
-- [docs/deployment.md](docs/deployment.md) — install, full configuration reference, model prerequisites, uninstall
 - [docs/architecture.md](docs/architecture.md) — architecture specification
 - [docs/design-rationale.md](docs/design-rationale.md) — why the key mechanisms, guards, and workflows exist
 - [evals/README.md](evals/README.md) — evaluation fixtures and grading

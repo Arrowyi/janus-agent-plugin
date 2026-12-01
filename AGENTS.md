@@ -1,3 +1,4 @@
+<!-- eng-doc-guard:managed -->
 # Maintainer Guide
 
 ## Deployment rule (non-negotiable)
@@ -9,14 +10,12 @@ This plugin ships to other users, so a deployment must be reproducible from buil
 - Keep the bundle self-contained. `script/build.ts` marks nothing external and the memory MCP server resolves to the bundled `memory-mcp-server.js` sibling, so no `node_modules` ships with an install. An external runtime import breaks packaged installs.
 - Source-mode entries are for this repo's own test runs only, never for a working setup or a release.
 
-Full detail: the "部署规则" section of [docs/deployment.md](docs/deployment.md).
-
 ## What changed → which verification
 
 | Change | Run |
 |---|---|
 | `assets/agents/*.md`, `assets/principles/*.md`, `assets/protocols/*.md`, or `skill-src/**` (after `bun run gen:skill`) | Review the prompt-golden diff, then `bun test` (agent-registration, dispatch-prompt, gen-skill, skill-consistency, prompt-lint) |
-| `packages/consultation-core/**` | That package's tests, then full `bun test` + `bun run typecheck` |
+| `packages/consultation-core/**` | That package's tests, then full `bun test` + `bun run typecheck`. Tier/team caps: semantics in `packages/consultation-core/src/team.ts` / `tier-router.ts`, schema-and-defaults mirror in `packages/opencode-adapter/src/plugin-config.ts` — change both sides together |
 | `packages/opencode-adapter/**` | Full `bun test` + `bun run typecheck` + `bun run install:local` + the installed-artifact integration proof |
 | `packages/memory-*/**` | That package's tests, then the full suite |
 | `script/**`, `evals/**` | `bun test` (the repo-level tests live here) and `bun run typecheck`; run `bun run evals/run-evals.ts` after fixture changes |
@@ -35,12 +34,12 @@ Full detail: the "部署规则" section of [docs/deployment.md](docs/deployment.
 3. Run `bun run install:local`, then prove the installed artifact:
    `JANUS_PLUGIN_ENTRY=~/.local/share/janus-agent-plugin/dist/index.js bun run integration`.
 4. Restart OpenCode so it loads the new bundle (the `config` hook re-registers agents, the memory MCP, the skill, and the three commands, and prunes generated skills/commands this plugin has retired by fingerprint).
-5. When changing `/janus-models`, update `assets/commands/janus-models.md`, `command-installer.ts`, `script/install-local.ts` (`REQUIRED_INSTALLED_FILES`), the command tests, the integration assertion, and the README/deployment docs together.
+5. When changing `/janus-models`, update `assets/commands/janus-models.md`, `command-installer.ts`, `script/install-local.ts` (`REQUIRED_INSTALLED_FILES`), the command tests, the integration assertion, and the README docs together.
 6. When adding, removing, or renaming a config field in `JanusPluginConfigSchema`, add or update its entry in `config-catalog.ts` (group, type, default, Chinese summary); `config-catalog.test.ts` fails on any schema/catalog drift. `/janus-config` (`assets/commands/janus-config.md`) drives the `janus_config` tool (`config-tool.ts`, writes via `config-editor.ts`), which every leaf denies through `LEAF_DISPATCH_DENY`.
 7. Provider keys (`/janus-config` group 10): `provider-keys.ts` (vault at `$XDG_DATA_HOME/janus-agent/provider-keys.json`, plans, `auth.json` writes), `provider-keys-view.ts` (shared rendering), `provider-keys-tool.ts` (`janus_provider_keys`, leaf-denied, no key-value argument by design), and `provider-keys-cli.ts` (bundled to `dist/janus-keys.js`, launched via the installed `bin/janus-keys` shim; the only place a key value is entered). Never add a tool argument that accepts a key, and never print an unmasked key. `install:local` also syncs the command files into the OpenCode config dir (skip with `JANUS_SKIP_COMMAND_SYNC=1`).
 8. Read [docs/design-rationale.md](docs/design-rationale.md) before changing or removing a guard, lifecycle, or state-directory mechanism it covers.
 
-Role model defaults live in `packages/opencode-adapter/src/plugin-config.ts` (`MODEL_DEFAULTS` and the shipped `TIER_MODEL_DEFAULTS`) and are mirrored in `docs/deployment.md`; update both, plus the assertions in `plugin.test.ts`, `agent-registration.test.ts`, and `dispatch-tool.test.ts`. A shipped model with no `assets/model-prompts/<key>.md` block ships without driving notes, so add the block and its `REQUIRED_INSTALLED_FILES` entry in the same change.
+Role model defaults live in `packages/opencode-adapter/src/plugin-config.ts` (`MODEL_DEFAULTS` and the shipped `TIER_MODEL_DEFAULTS`); update it, plus the assertions in `plugin.test.ts`, `agent-registration.test.ts`, and `dispatch-tool.test.ts`. A shipped model with no `assets/model-prompts/<key>.md` block ships without driving notes, so add the block and its `REQUIRED_INSTALLED_FILES` entry in the same change.
 
 The model-routing surface is `mode_models` > `tier_models` > `<role>_model` > `TIER_MODEL_DEFAULTS` > `MODEL_DEFAULTS`. A shipped tier default sits below any explicit user scalar model, so setting `<role>_model` alone also replaces that role's shipped fast default; the deep tier has no shipped defaults. `author-writer` and `author-reviewer` are two-tier seats: `tier_models.deep` entries for them fail config load and a `tier: "deep"` dispatch is rejected. The per-model adaptation block is injected by the `experimental.chat.system.transform` hook (`createSystemTransformHook` in `plugin.ts`), not baked into registered prompts; `janus_dispatch_continue` inherits `loaded.spec.agent_name` and `loaded.spec.model_chain` so a continuation never switches model.
 
@@ -51,7 +50,7 @@ The model-routing surface is `mode_models` > `tier_models` > `<role>_model` > `T
 - Job specs persist the dispatched `tier` and `stage` for coder/coder-reviewer/solution-reviewer/author-writer/author-reviewer. An explicit `tier: "fast"` coder-reviewer or author-reviewer dispatch is rejected when the listed jobs include a stronger-tier job (the highest listed tier sets the floor); the author-reviewer `reader` stage, dispatches without a `tier` argument, and specs without a persisted tier are exempt.
 - An author-reviewer reply without a parseable `AuthorReviewerReportSchema` report is marked unresolved by `dispatch-review-report.ts`. The 250k context watermark and the 350k coder hard ceiling are enforced at the same boundary.
 
-The guards take effect on the first real dispatch after an OpenCode restart. When changing routing, update `plugin-config.ts`, `plugin.ts`, `dispatch-tool.ts`, `dispatch-protocol.ts`, `dispatch-guard.ts`, their tests, and the config reference in `docs/deployment.md`.
+The guards take effect on the first real dispatch after an OpenCode restart. When changing routing, update `plugin-config.ts`, `plugin.ts`, `dispatch-tool.ts`, `dispatch-protocol.ts`, `dispatch-guard.ts`, their tests, and the matching `config-catalog.ts` entries.
 
 The current family has 15 registered agents and 13 dispatch roles; the role map lives in [docs/architecture.md](docs/architecture.md). Invariants a change must keep:
 

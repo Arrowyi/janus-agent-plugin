@@ -1,8 +1,9 @@
+<!-- eng-doc-guard:managed -->
 # Janus Agent Plugin 设计依据
 
 本文只记录从代码与架构文档读不出来的东西：关键决策接受的代价、与时间无关
 的备选方案、何时重审，以及外部思想渊源。机制的拓扑、依赖方向与全局不变式
-见 [architecture.md](architecture.md)；安装与配置见 [deployment.md](deployment.md)。
+见 [architecture.md](architecture.md)。
 想删除、改写或绕开下列机制之前，先读对应条目。
 
 ## 1. 关键决策：代价与重审条件

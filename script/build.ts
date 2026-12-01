@@ -20,7 +20,7 @@ import { writeSkillFiles } from "./gen-skill.ts"
 const REPO_ROOT = join(import.meta.dir, "..")
 const DIST_DIR = join(REPO_ROOT, "dist")
 // Installed artifacts ship without node_modules, so keep this empty:
-// an external import here breaks a packaged install (docs/deployment.md).
+// an external import here breaks a packaged install.
 const EXTERNAL: string[] = []
 
 interface BuildJob {

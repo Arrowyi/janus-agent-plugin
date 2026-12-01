@@ -1,9 +1,9 @@
+<!-- eng-doc-guard:managed -->
 # Janus Agent Plugin 架构
 
-本文是 janus-agent 插件（宿主：OpenCode）的架构地图：系统由哪些部分组成、依赖朝哪个方向流、哪些全局不变式不能破坏，以及改某类东西该打开哪个文件。核心与宿主无关，其他宿主通过薄适配器接入。
+本文是 janus-agent 插件（宿主：OpenCode）的架构地图：系统由哪些部分组成、依赖朝哪个方向流，以及哪些全局不变式不能破坏。核心与宿主无关，其他宿主通过薄适配器接入。
 
 - 机制为什么这样设计、接受了什么代价：[design-rationale.md](design-rationale.md)
-- 安装、配置字段、模型适配与运维：[deployment.md](deployment.md)
 - 构建与测试命令、改动联动清单、禁止事项：[../AGENTS.md](../AGENTS.md)
 
 ## 1. 系统上下文与宏观控制流
@@ -165,28 +165,13 @@ opencode-adapter          memory-sqlite
 - `engineering-principles.md`：`architect`、`tech-lead`、`coder`、`coder-reviewer`、`solution-reviewer`。
 - `user-facing-style.md`：八个面向人的角色 `janus`、`simple`、`consultant`、`tech-lead`、`architect`、`author`、`author-writer`、`author-reviewer`；七个结构性叶节点不注入。
 
-**模型适配块不属于静态组装。** `experimental.chat.system.transform` 钩子（`plugin.ts` 的 `createSystemTransformHook`）在每次请求时按实际服务该轮的模型，把 `assets/model-prompts/<规范化模型键>.md`（或用户的 `model_prompts` 覆盖）作为独立 system 条目追加；块按模型而非角色索引，与提供商无关，没有对应块的模型不注入。角色 asset 与模型无关，模型特有内容绝不写进角色 asset，角色规则绝不写进模型块。键的规范化规则与出厂块清单见 [deployment.md](deployment.md)。
+**模型适配块不属于静态组装。** `experimental.chat.system.transform` 钩子（`plugin.ts` 的 `createSystemTransformHook`）在每次请求时按实际服务该轮的模型，把 `assets/model-prompts/<规范化模型键>.md`（或用户的 `model_prompts` 覆盖）作为独立 system 条目追加；块按模型而非角色索引，与提供商无关，没有对应块的模型不注入。角色 asset 与模型无关，模型特有内容绝不写进角色 asset，角色规则绝不写进模型块。键的规范化规则：去掉提供商前缀、转小写、只保留字母数字（`deepseek/deepseek-v4-pro` 与 `opencode-go/deepseek-v4-pro` 都解析为 `deepseekv4pro`）。
 
 `skill-src/**` 经 `bun run gen:skill`（已接入构建）生成 `assets/skills/*/SKILL.md`；每个组装后的角色提示词在 `packages/opencode-adapter/src/prompt-snapshots/` 下有经评审的金样快照，更新流程见 [../AGENTS.md](../AGENTS.md)。
 
-## 4. 全局不变式与粗粒度 Codemap
+## 4. 全局不变式
 
-### 4.1 仓库树与入口
-
-```text
-janus-agent-plugin/
-├── packages/
-│   ├── consultation-core/    契约与策略（仅依赖 zod）
-│   ├── memory-core/          权威记忆模型（仅依赖 zod）
-│   ├── memory-sqlite/        SQLite 持久化与派生索引
-│   ├── memory-mcp/           本地 stdio MCP 服务器
-│   └── opencode-adapter/     OpenCode 插件入口（src/index.ts）
-├── assets/{agents,principles,protocols,model-prompts,commands,skills}/
-├── skill-src/{consultation,consultation-design,consultation-doc}/
-├── script/                   build、install-local、gen-skill、集成证明、仓库级测试
-├── evals/                    评估用例与清单运行器
-└── docs/  README.md  AGENTS.md
-```
+### 4.1 构建产物与入口
 
 `script/build.ts` 产出三个自包含产物：`dist/index.js`（入口 `packages/opencode-adapter/src/index.ts`）、`dist/memory-mcp-server.js`（入口 `packages/memory-mcp/src/server.ts`）、`dist/janus-keys.js`（入口 `packages/opencode-adapter/src/provider-keys-cli.ts`）。`/janus-memory` 命令文件由安装器生成，不在 `assets/commands/` 中。
 
@@ -200,7 +185,7 @@ janus-agent-plugin/
 | `janus_dispatch_continue` | 向既有派发会话发送新提示以复用其上下文；继承原 job 的 `agent_name` 与 `model_chain`，绝不切换模型 |
 | `janus_permission_reply` | 顶层调用方在用户的下一条消息后代子会话回答宿主权限询问（`sessionID`、`requestID`、`reply: once\|always\|reject`、`message?`）；十个叶角色拒绝，运行时四道门校验顶层调用方身份、request 归属、向上谱系与同轮水印；非终态信封以 `pending_asks` 承载待决询问 |
 
-以下规则在 `janus_dispatch` 边界、创建任何 job 之前强制；错误文本与各情形细节见 [deployment.md](deployment.md) 的「审查席守卫」与「上下文水位与 coder 硬顶」两节。
+以下规则在 `janus_dispatch` 边界、创建任何 job 之前强制。
 
 - **角色范围**：`DISPATCH_ROLES`（`dispatch-contract.ts`）恰为 13 个：9 个子 agent 加 `consultant`、`tech-lead`、`simple`、`author`。
 - **调用方 DAG 守卫**（`dispatch-tool.ts`）：调用方会话本身是被派发的子会话时，派发 `consultant`、`tech-lead` 或 `author` 被拒绝；其他角色不受限。
@@ -257,32 +242,3 @@ janus-agent-plugin/
 3. 权威记忆经重建、换模型与第二写入者后不受损：`store.test.ts`、`migrations.test.ts`、`multi-instance.test.ts`，用例编码在 `evals/fixtures/memory-cases.json`。
 4. 已安装产物能在隔离的真实 OpenCode 中注册 agent、MCP、skill、命令与状态目录权限：`bun run integration`（`script/integration-opencode.ts`）。
 5. 模型评分行为（路由、自适应过程、派发纪律、设计门）由 `evals/fixtures/consultation-cases.json` 覆盖，每个 schema 模式至少一个用例由 `script/skill-consistency.test.ts` 断言。
-
-## 5. 哪里找什么（常见改动 → 入口文件）
-
-`packages/opencode-adapter/src/`、`packages/consultation-core/src/` 等包内文件与其 `*.test.ts` 同目录；下表测试列只写文件名。
-
-| 想做的改动或问题 | 入口文件 | 锁定它的测试 |
-|---|---|---|
-| 改派发工具参数或可派发角色 | `packages/opencode-adapter/src/dispatch-contract.ts`、`dispatch-tool.ts` | `dispatch-contract.test.ts`、`dispatch-tool.test.ts` |
-| 改审查席守卫、档位下限、水位与硬顶 | `packages/opencode-adapter/src/dispatch-guard.ts`、`dispatch-tool.ts` | `dispatch-guard.test.ts`、`dispatch-tool.test.ts` |
-| 改审稿报告软校验或其 schema | `packages/opencode-adapter/src/dispatch-review-report.ts`、`packages/consultation-core/src/author-contracts.ts` | `dispatch-review-report.test.ts`、`author-contracts.test.ts` |
-| 改派发生命周期、续接、取消 | `packages/opencode-adapter/src/dispatch-lifecycle.ts`、`dispatch-journal.ts`、`dispatch-attempt.ts`、`dispatch-cancel.ts` | `dispatch-lifecycle.test.ts`、`dispatch-journal.test.ts`、`dispatch-reliability.test.ts` |
-| 改 agent 注册、权限、状态目录绑定 | `packages/opencode-adapter/src/agent-registration.ts` | `agent-registration.test.ts`、`plugin.test.ts` |
-| 改配置字段、模型路由、模型默认值 | `packages/opencode-adapter/src/plugin-config.ts`、`config-catalog.ts` | `plugin-config.test.ts`、`config-catalog.test.ts` |
-| 改 `/janus-config` 的读写 | `packages/opencode-adapter/src/config-tool.ts`、`config-editor.ts` | `config-tool.test.ts`、`config-editor.test.ts` |
-| 改 provider key 管理 | `packages/opencode-adapter/src/provider-keys.ts`、`provider-keys-tool.ts`、`provider-keys-cli.ts` | `provider-keys.test.ts`、`provider-keys-cli.test.ts` |
-| 改角色提示词或共享片段 | `assets/agents/<role>.md`、`assets/principles/*.md`、`assets/protocols/*.md`；组装与运行时绑定在 `packages/opencode-adapter/src/agent-registration.ts` | `prompt-snapshots.test.ts`、`script/prompt-lint.test.ts` |
-| 改模型适配块或注入钩子 | `assets/model-prompts/<key>.md`、`packages/opencode-adapter/src/plugin.ts`（`createSystemTransformHook`）、`script/install-local.ts` | `system-transform.test.ts`、`script/install-local.test.ts` |
-| 改 skill 内容或生成 | `skill-src/**`，然后 `bun run gen:skill`；`script/gen-skill.ts` | `script/gen-skill.test.ts`、`script/skill-consistency.test.ts` |
-| 改 skill 与命令的安装与修剪 | `packages/opencode-adapter/src/skill-installer.ts`、`command-installer.ts` | `skill-installer.test.ts`、`command-installer.test.ts` |
-| 改文档团队工作流与级别 | `skill-src/consultation-doc/core.md`、`skill-src/consultation-doc/policies/current-state-docs.md`、`assets/agents/author*.md`、`packages/consultation-core/src/author-brief.ts` | `author-brief.test.ts`、`prompt-contracts.test.ts` |
-| 改设计与研发流程 | `skill-src/consultation-design/core.md`、`assets/agents/{architect,tech-lead,coder}.md`、`packages/consultation-core/src/design-brief.ts` | `design-brief.test.ts`、`prompt-contracts.test.ts` |
-| 改咨询档位与角色上限 | `packages/consultation-core/src/team.ts`、`tier-router.ts`；适配器侧镜像在 `plugin-config.ts` | `team.test.ts`、`tier-router.test.ts` |
-| 改记忆 schema、修订状态、敏感字段、注入检测 | `packages/memory-core/src/entities.ts`、`revision-state.ts`、`secrets.ts`、`injection.ts`、`retrieval-plan.ts` | 同目录 `*.test.ts` |
-| 改 SQLite 存储、召回、迁移 | `packages/memory-sqlite/src/driver.ts`、`schema.ts`、`migrations.ts`、`commit.ts`、`recall.ts`、`manage.ts` | `store.test.ts`、`migrations.test.ts`、`multi-instance.test.ts` |
-| 改记忆 MCP 工具与注册 | `packages/memory-mcp/src/tools.ts`、`schemas.ts`；注册在 `packages/opencode-adapter/src/mcp-registration.ts` | `mcp-server.test.ts`、`mcp-registration.test.ts` |
-| 改构建与安装 | `script/build.ts`、`script/install-local.ts` | `script/install-local.test.ts` |
-| 改集成证明或评估用例 | `script/integration-opencode.ts`、`evals/run-evals.ts`、`evals/fixtures/*.json`；说明见 [../evals/README.md](../evals/README.md) | `script/integration-helpers.test.ts` |
-| 改某个机制前想知道它为什么存在 | [design-rationale.md](design-rationale.md) | — |
-| 查构建与测试命令、改动联动清单 | [../AGENTS.md](../AGENTS.md) | — |

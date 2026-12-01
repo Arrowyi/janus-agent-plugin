@@ -8,6 +8,8 @@ import {
   CandidateTaxonomyBucketSchema,
   CodePlanReviewSchema,
   CritiqueDraftSchema,
+  ConsumerInputRefusalRoleSchema,
+  ConsumerInputRefusalSchema,
   DEFAULT_TEAM_CAPS,
   DiscoveredCandidateSchema,
   ExplorerClaimReportSchema,
@@ -276,6 +278,52 @@ describe("ExplorerReportSchema selection frame", () => {
     expect(parsed.claims[0]?.coverage?.selectionFrame).toEqual([])
     expect(parsed.claims[1]?.coverage?.selectionFrame).toEqual(["only funded cases were indexed"])
     expect(parsed.claims[0]?.sources[0]?.independentSupport).toBe(true)
+  })
+})
+
+describe("ConsumerInputRefusalSchema", () => {
+  const base = {
+    inputContractStatus: "missing_required_input" as const,
+    missingInputs: ["objective"],
+    requiredAction: "re-dispatch with the objective attached",
+  }
+
+  it("parses a valid refusal for each of the three consumer roles", () => {
+    for (const role of ["consultant-analyst", "consultant-critic", "consultant-auditor"] as const) {
+      const parsed = ConsumerInputRefusalSchema.parse({ ...base, role })
+      expect(parsed.role).toBe(role)
+      expect(parsed.inputContractStatus).toBe("missing_required_input")
+      expect(parsed.missingInputs).toEqual(["objective"])
+    }
+  })
+
+  it("rejects a foreign role literal", () => {
+    expect(() => ConsumerInputRefusalSchema.parse({ ...base, role: "common_explorer" })).toThrow()
+    expect(() => ConsumerInputRefusalSchema.parse({ ...base, role: "consultant" })).toThrow()
+  })
+
+  it("rejects an empty missingInputs array", () => {
+    expect(() => ConsumerInputRefusalSchema.parse({ ...base, missingInputs: [] })).toThrow()
+  })
+
+  it("rejects an empty-string entry inside missingInputs", () => {
+    expect(() => ConsumerInputRefusalSchema.parse({ ...base, missingInputs: ["objective", ""] })).toThrow()
+  })
+
+  it("rejects an empty requiredAction", () => {
+    expect(() => ConsumerInputRefusalSchema.parse({ ...base, requiredAction: "" })).toThrow()
+  })
+
+  it("rejects an unknown extra key", () => {
+    expect(() => ConsumerInputRefusalSchema.parse({ ...base, role: "consultant-analyst", extra: true })).toThrow()
+  })
+
+  it("exposes exactly the three consumer roles", () => {
+    expect(ConsumerInputRefusalRoleSchema.options).toEqual([
+      "consultant-analyst",
+      "consultant-critic",
+      "consultant-auditor",
+    ])
   })
 })
 

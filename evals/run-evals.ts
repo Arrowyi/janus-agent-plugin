@@ -94,6 +94,10 @@ const DETERMINISTIC_TEST_MAP: Record<string, string[]> = {
     "packages/opencode-adapter/src/dispatch-review-report.test.ts",
     "packages/opencode-adapter/src/dispatch-registration.test.ts",
   ],
+  C104: [
+    "packages/consultation-core/src/team.test.ts",
+    "packages/consultation-core/src/prompt-contracts.test.ts",
+  ],
   M1: ["packages/memory-sqlite/src/store.test.ts"],
   M2: ["packages/memory-sqlite/src/store.test.ts"],
   M4: [

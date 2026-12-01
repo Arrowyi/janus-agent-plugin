@@ -19,7 +19,19 @@ Effectiveness first, cost-performance second — never the reverse.
 
 **Inline ceiling.** Self-service lookup is allowed only for a single conflict-free authoritative primary source settling the claim within two tool calls, with no cross-source synthesis and no bias audit. Beyond that the main session delegates instead of searching.
 
-**Step 2 — pick the cheapest adequate route.** Isolate multi-query retrieval in `common-explorer`; fire independent roles together as a single parallel wave; state `mode`, `tier`, and `protocol` on the `janus_dispatch` call so routing and the first-turn card apply; keep one session per multi-turn specialist task via `return_handle` and continuation. `roadmap`, `guide`, `doc`, and `design` are fast-forbidden modes, so those playbooks always carry a specialist lane.
+**Step 2 — pick the cheapest adequate route.** Isolate multi-query retrieval in `common-explorer`; dispatch input-ready roles together as a parallel wave, each member's required input already in hand (Input-Readiness Matrix below); state `mode`, `tier`, and `protocol` on the `janus_dispatch` call so routing and the first-turn card apply; keep one session per multi-turn specialist task via `return_handle` and continuation. `roadmap`, `guide`, `doc`, and `design` are fast-forbidden modes, so those playbooks always carry a specialist lane.
+
+**Input-Readiness Matrix** — the single authoritative ordering rule: parallelism is governed by whether each member's concrete required input is already in hand at emit time, never by role name or funnel stage.
+
+| Role (+ protocol) | Concrete required input at emit time | May run in the same turn as `common-explorer`? |
+|---|---|---|
+| `common-explorer` | question/sub-direction, scope, constraints | yes — independent sub-directions parallelize freely |
+| `consultant-auditor` | at least one concrete source item containing inspectable text, excerpt, or claim content to audit (never a bare question or bare URL/ID list) | only when those sources are already in hand (user-supplied or from an earlier wave); never when auditing sources the same-turn `common-explorer` is about to fetch (including Stage-3 community reviews) |
+| `consultant-analyst` | decomposed claims plus a concrete graded evidence packet (from a prior `common-explorer` or user-supplied) | only when analyzing an already-complete packet unrelated to the concurrent search; never when depending on the same-turn `common-explorer` |
+| `consultant-critic` (`counter_evidence`) | a concrete leading conclusion/verdict plus supporting basis (sources optional when testing a conclusion directly) | never while an upstream `common-explorer` or `consultant-analyst` is still fetching/analyzing the evidence that forms that conclusion |
+| `consultant-critic` (`hypothesis_matrix`) | competing hypotheses (built by `consultant-analyst` when it runs, or coordinator synthesis) OR a concrete evidence base/claim packet when the analyst is skipped or disabled | strictly after `consultant-analyst` (when used) or upstream `common-explorer` returns |
+| `consultant-critic` (`plan_robustness`) | concrete ordered plan/guide steps plus key assumptions/constraints | never while a same-turn `common-explorer` is still gathering prerequisites for those steps |
+| `solution-reviewer` (`design_premortem` with a `design.md` path, or `stage: "plan"`) | a written `design.md` or `plan.md` on disk (or an explicit `none (<reason>)` token for a pre-record option set) | never in the same tool batch as the `write`/`edit` creating or updating that file |
 
 `simple` is the economical leaf: a one-liner stays inline, and specialist profiles are never substituted by it. A disabled or unavailable lane is disclosed like any other missing capability.
 
@@ -51,6 +63,8 @@ Default quotas — the only place these numbers live:
 | standard | 3–4 | 1 | 8–15 (1–2 explorer passes) | 4–6 | 1–2 clustered | 1 |
 | deep | 4–5 | 1 | 15–30 (2 parallel passes) | 6–10 | 2–3 clustered | 1–2 |
 
+Stage-3 sequencing: a Stage-3 `consultant-auditor` waits for the Stage-3 `common-explorer` to return unless it audits sources already in hand (user-supplied or returned in Stage 1); auditing newly fetched Stage-3 community reviews/negatives never runs in the same turn as the explorer fetching them.
+
 The finalist total cap always wins over per-bucket quotas: give every surviving bucket — including a qualifying emerging bucket — one representative with the fullest spec, then add a second item to the heaviest mainstream buckets until the total cap is reached.
 
 Stage 2 prunes only on high/medium evidence: eliminate a candidate when such a source confirms a hard-constraint violation, recording `exclusionReason` and `sourceIds`. A candidate whose attribute is still `unknown` is never eliminated on it; if that candidate becomes a bucket representative, the unknown attribute joins the Stage 3 must-check list.
@@ -66,6 +80,8 @@ Stage 1 stops adding chains once a fresh independent chain yields no new bucket 
 For `janus_dispatch` and its controls — `return_handle`, `job_id`, `pending` / `unknown` / `cancelling` / `cancelled`, `janus_dispatch_wait`, `janus_dispatch_cancel`, and `janus_dispatch_continue` — the shared **Dispatch Lifecycle** rules in `assets/principles/dispatch-hub.md` are authoritative; follow them and never surface a raw envelope. While waiting, prepare independent work within existing permissions and caps, but integrate the specialist result before dependent analysis. Host timestamps supply liveness, not specialist-authored heartbeat text; intermediate progress is not a final report.
 
 A completed finding that sources are unavailable is a content finding, not a transport failure. A confirmed transport failure leaves the specialist check unavailable and must be disclosed; an `unknown` envelope only means completion is unresolved, so wait. Do not confuse an audit's content-level `unknown` with a dispatch lifecycle status.
+
+A return carrying `inputContractStatus: "missing_required_input"` is a dispatch rejection, never a content-level `unknown`/`unverifiable` or `resolved: false` finding, and it never consumes the role's `tier_role_caps` slot. Obtain the missing input named in `missingInputs` (typically by completing the upstream `common-explorer` or `consultant-analyst` wave), then re-dispatch the consumer cleanly.
 
 For a new task in a continuing session — including a switch from another primary agent — re-evaluate mode, tier, evidence needs, and role fit. Preserve user constraints and verified evidence, but do not inherit another agent's inline choices or treat old dispatches as completion.
 

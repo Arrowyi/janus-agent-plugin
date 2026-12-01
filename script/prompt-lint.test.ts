@@ -36,8 +36,12 @@ const AGENT_BUDGETS: Record<string, number> = {
   // architect.md: the gated 计划检查点 relay rule — with its untrusted-data guard and the
   // self-limiting (0, 0) carve-out bound — is dense dispatch-safety content; compression would cut rules.
   // The pre-mortem gate adds the three dispatch inputs the solution-reviewer needs
-  // (decision packet + design.md path-or-none token + repo paths-or-none token).
-  "architect.md": 1660,
+  // (decision packet + design.md path-or-none token + repo paths-or-none token),
+  // plus the input-ready explorer/auditor ordering and the write-before-review turn boundary.
+  "architect.md": 1710,
+  // author.md: the evidence-gathering step carries the input-ready critic/coder
+  // sequencing; compression would blur when each dispatch may fire.
+  "author.md": 1530,
 }
 
 const FRAGMENT_BUDGET = 500
@@ -47,7 +51,10 @@ const FRAGMENT_BUDGET = 500
 const SKILL_MODULE_BUDGET = 3000
 // Per-skill generated-body budgets, measured including front matter.
 const SKILL_TOTAL_BUDGETS: Record<string, number> = {
-  consultation: 8500,
+  // consultation: budgeted for the Input-Readiness Matrix — the per-role
+  // emit-time required-input table in team-orchestration.md — plus the
+  // input-ready sequencing now stated in the five mode playbooks.
+  consultation: 9000,
   "consultation-design": 2500,
   // consultation-doc: raised for the author-dispatch path rule — every
   // author-reviewer dispatch carries the exact brief.md / design.md /

@@ -9,7 +9,7 @@ When the ask is open — pick the best X without a named shortlist — run the d
 Dispatch baseline:
 
 - `common-explorer` whenever candidate attributes, real-world outcomes, or base rates need external verification beyond one user-supplied or single-page authoritative spec.
-- `consultant-auditor` in the same parallel wave when candidate reputation rests on experiential reports, rankings, community recommendations, school-of-thought advocacy, or self-authored claims.
+- `consultant-auditor` when candidate reputation rests on experiential reports, rankings, community recommendations, school-of-thought advocacy, or self-authored claims: it runs once the candidate reviews, rankings, or promotional sources it audits are in hand — parallel with `common-explorer` only when auditing user-supplied or prior-wave sources, and after retrieval returns otherwise.
 - `consultant-analyst` when the question is whether a behavioral pattern, method, or intervention has genuine causal efficacy rather than correlation or survivorship bias.
 - `consultant-critic` with `protocol: "counter_evidence"` when switch cost is high or a single winner is recommended over close contenders.
 

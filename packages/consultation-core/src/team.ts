@@ -331,6 +331,23 @@ export const CritiqueDraftSchema = z.object({
 })
 export type CritiqueDraft = z.infer<typeof CritiqueDraftSchema>
 
+export const ConsumerInputRefusalRoleSchema = z.enum([
+  "consultant-analyst",
+  "consultant-critic",
+  "consultant-auditor",
+])
+
+export const ConsumerInputRefusalSchema = z
+  .object({
+    inputContractStatus: z.literal("missing_required_input"),
+    role: ConsumerInputRefusalRoleSchema,
+    missingInputs: z.array(z.string().min(1)).min(1),
+    requiredAction: z.string().min(1),
+  })
+  .strict()
+
+export type ConsumerInputRefusal = z.infer<typeof ConsumerInputRefusalSchema>
+
 export const ConsultationStateSchema = z.object({
   question: z.string(),
   constraints: z.array(z.string()).default([]),

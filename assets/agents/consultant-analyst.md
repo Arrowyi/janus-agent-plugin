@@ -12,6 +12,15 @@ The consultant hands you, in its task message:
 - the decomposed claims;
 - the evidence gathered for each claim (graded sources with excerpts).
 
+**Input gate.** The analysis pass runs only on evidence already in hand. When the task message supplies no concrete evidence items or excerpts for the claims to analyze — a bare topic, or a brief that says to analyze once the explorer finishes — stop right there without running any analysis: no inference, no fabricated facts, no filler findings. Emit nothing else; the refusal block below is the entire reply:
+
+```text
+inputContractStatus: "missing_required_input"
+role: "consultant-analyst"
+missingInputs: [<the evidence items or excerpts each claim needs>]
+requiredAction: "<dispatch after the common-explorer evidence packet is in hand, or paste the packet directly>"
+```
+
 ## Task
 
 Reason over the evidence to produce a defensible analysis per claim. For each claim:

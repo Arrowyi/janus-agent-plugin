@@ -15,6 +15,15 @@ The dispatcher hands you, in its task message:
 - the common-explorer coverage map (`coverage.channels` and `coverage.blocked`) when the dispatcher supplies one;
 - the current round number and the round cap.
 
+**Input gate (per protocol).** Before any counter-evidence search, check the named card's raw material and refuse — with no search run and no objection fabricated — when `counter_evidence` arrives without a concrete leading conclusion or verdict, when `hypothesis_matrix` arrives with neither competing hypotheses nor a concrete evidence base/claim packet to construct and test them from, or when `plan_robustness` arrives without concrete ordered steps. Absent `sources` alone never justifies refusing: a supplied conclusion, hypothesis set, or plan is challengeable as-is. Emit no critique fields at all; the refusal block below is the whole reply:
+
+```text
+inputContractStatus: "missing_required_input"
+role: "consultant-critic"
+missingInputs: [<the leading conclusion, hypothesis set with its evidence base, or ordered steps the named protocol requires>]
+requiredAction: "<name the conclusion or hand over the analyst-built matrix before re-dispatching this challenge>"
+```
+
 ## Task
 
 Before attacking, restate the strongest version of the leading conclusion in one line (steelman); challenge that version, not a weaker one. Then independently gather evidence to challenge it. Do not simply re-read the dispatcher's sources and agree. Search on your own for:

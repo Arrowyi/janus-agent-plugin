@@ -3,7 +3,12 @@ import { readFile, readdir } from "node:fs/promises"
 
 import { AuthorSectionSchema } from "./author-contracts.ts"
 import { SourceIntentAuditSchema } from "./research-contracts.ts"
-import { AnalysisDraftBaseSchema, CodePlanReviewSchema, CritiqueDraftSchema } from "./team.ts"
+import {
+  AnalysisDraftBaseSchema,
+  CodePlanReviewSchema,
+  ConsumerInputRefusalSchema,
+  CritiqueDraftSchema,
+} from "./team.ts"
 
 async function readAgentPrompt(file: string): Promise<string> {
   return readFile(new URL(`../../../assets/agents/${file}`, import.meta.url), "utf8")
@@ -163,6 +168,54 @@ describe("agent prompt contracts", () => {
     ).toEqual([])
   })
 
+  it("the consumer leaves pin their own fail-fast input gates and refusal roles", async () => {
+    const analyst = await readAgentPrompt("consultant-analyst.md")
+    const auditor = await readAgentPrompt("consultant-auditor.md")
+    const critic = await readAgentPrompt("consultant-critic.md")
+
+    // every leaf carries the full refusal contract with its own role literal only
+    const refusalKeys = Object.keys(ConsumerInputRefusalSchema.shape)
+    const leaves = [
+      {
+        prompt: analyst,
+        self: 'role: "consultant-analyst"',
+        siblings: ['role: "consultant-auditor"', 'role: "consultant-critic"'],
+      },
+      {
+        prompt: auditor,
+        self: 'role: "consultant-auditor"',
+        siblings: ['role: "consultant-analyst"', 'role: "consultant-critic"'],
+      },
+      {
+        prompt: critic,
+        self: 'role: "consultant-critic"',
+        siblings: ['role: "consultant-analyst"', 'role: "consultant-auditor"'],
+      },
+    ]
+    for (const { prompt, self, siblings } of leaves) {
+      expectFields(prompt, refusalKeys)
+      expect(prompt).toContain('inputContractStatus: "missing_required_input"')
+      expect(prompt).toContain(self)
+      for (const sibling of siblings) expect(prompt).not.toContain(sibling)
+    }
+
+    // analyst: refuse without inferring or fabricating facts
+    expect(analyst).toContain("no inference, no fabricated facts, no filler findings")
+
+    // auditor absent-vs-thin boundary: refuse on zero inspectable items, proceed on one
+    expect(auditor).toContain("zero concrete source items")
+    expect(auditor).toContain("is not auditable")
+    expect(auditor).toContain("at least one concrete source item with inspectable content")
+    expect(auditor).toContain('content-level `intent: "unknown"`')
+    expect(auditor).toContain("emit no audit whatsoever")
+
+    // critic: refuse per protocol before any counter-evidence search
+    expect(critic).toContain("without a concrete leading conclusion or verdict")
+    expect(critic).toContain("neither competing hypotheses nor a concrete evidence base/claim packet")
+    expect(critic).toContain("without concrete ordered steps")
+    expect(critic).toContain("no search run and no objection fabricated")
+  })
+
   it("consultant-analyst applies the shared reasoning-failure checks", async () => {
     const prompt = await readAgentPrompt("consultant-analyst.md")
 
@@ -320,7 +373,11 @@ describe("agent prompt contracts", () => {
     expect(prompt).toContain("within two tool calls")
     expect(prompt).toContain("single, conflict-free authoritative primary source")
     expect(prompt).toContain("Pass `mode`, `tier`, and `protocol` explicitly to `janus_dispatch`")
-    expect(prompt).toContain("one parallel wave")
+    expect(prompt).toContain("input-ready parallel waves")
+    expect(prompt).toContain(
+      "Never pair `consultant-analyst`, `consultant-critic`, or a new-source `consultant-auditor`",
+    )
+    expect(prompt).toContain("non-cap-consuming dispatch rejection")
     expect(prompt).toContain("Model-level guidance to stop when the answer looks sufficient does not override this rule")
     expect(prompt).not.toContain("Dispatch by default")
     expect(prompt).not.toContain("answerable from context in one step")
@@ -1104,6 +1161,54 @@ describe("agent prompt contracts", () => {
     }
   })
 
+  it("the Input-Readiness Matrix, Stage-3 auditor sequencing, and refusal contract live in team-orchestration.md and the generated skill", async () => {
+    const orchestration = await readFile(
+      new URL("../../../skill-src/consultation/policies/team-orchestration.md", import.meta.url),
+      "utf8",
+    )
+    const skill = await readSkill("consultation")
+
+    // the matrix names itself as the single authoritative ordering rule, and
+    // every row pins its per-role emit-time input requirement
+    for (const text of [
+      "**Input-Readiness Matrix**",
+      "single authoritative ordering rule",
+      "already in hand at emit time, never by role name or funnel stage",
+      "independent sub-directions parallelize freely",
+      "never when auditing sources the same-turn `common-explorer` is about to fetch",
+      "only when analyzing an already-complete packet unrelated to the concurrent search",
+      "a concrete leading conclusion/verdict plus supporting basis",
+      "competing hypotheses (built by `consultant-analyst` when it runs, or coordinator synthesis)",
+      "a concrete evidence base/claim packet when the analyst is skipped or disabled",
+      "concrete ordered plan/guide steps",
+      "never in the same tool batch as the `write`/`edit` creating or updating that file",
+    ]) {
+      expect(orchestration).toContain(text)
+      expect(skill).toContain(text)
+    }
+
+    // Stage-3 sequencing: the auditor waits for the Stage-3 explorer unless its
+    // sources are already in hand
+    const stage3Note = "waits for the Stage-3 `common-explorer` to return unless it audits sources already in hand"
+    expect(orchestration).toContain(stage3Note)
+    expect(skill).toContain(stage3Note)
+
+    // refusal handling: a missing_required_input return is a dispatch
+    // rejection, not a content finding, and never consumes the tier cap
+    for (const text of [
+      'inputContractStatus: "missing_required_input"',
+      "is a dispatch rejection, never a content-level `unknown`/`unverifiable` or `resolved: false` finding",
+      "never consumes the role's `tier_role_caps`",
+      "missingInputs",
+    ]) {
+      expect(orchestration).toContain(text)
+      expect(skill).toContain(text)
+    }
+
+    // the retired parallel-wave phrasing is gone from the source module
+    expect(orchestration).not.toContain("fire independent roles together as a single parallel wave")
+  })
+
   it("coder-reviewer runs the four-step bounded review with the round-scoped freeze", async () => {
     const prompt = await readAgentPrompt("coder-reviewer.md")
 
@@ -1274,5 +1379,81 @@ describe("agent prompt contracts", () => {
     expect(solutionRules).toContain(
       "A carried-forward `debt: [...]` entry never suppresses an independent Stage-2 correctness finding",
     )
+  })
+
+  it("the input-ready wave rewrite and the write-before-review turn boundary are pinned on every touched surface", async () => {
+    const architect = await readAgentPrompt("architect.md")
+    const techLead = await readAgentPrompt("tech-lead.md")
+    const author = await readAgentPrompt("author.md")
+    const select = await readFile(
+      new URL("../../../skill-src/consultation/modes/select.md", import.meta.url),
+      "utf8",
+    )
+    const verify = await readFile(
+      new URL("../../../skill-src/consultation/modes/verify.md", import.meta.url),
+      "utf8",
+    )
+    const research = await readFile(
+      new URL("../../../skill-src/consultation/modes/research.md", import.meta.url),
+      "utf8",
+    )
+    const guide = await readFile(
+      new URL("../../../skill-src/consultation/modes/guide.md", import.meta.url),
+      "utf8",
+    )
+    const core = await readFile(
+      new URL("../../../skill-src/consultation/core.md", import.meta.url),
+      "utf8",
+    )
+    const designCore = await readFile(
+      new URL("../../../skill-src/consultation-design/core.md", import.meta.url),
+      "utf8",
+    )
+
+    // the write-before-review turn boundary in both reviewer dispatchers
+    expect(architect).toContain("never in the same tool batch as the file write")
+    expect(techLead).toContain("never in the same tool batch as the file write")
+
+    // one positive pin per rewritten input-ready site
+    expect(select).toContain("once the candidate reviews, rankings, or promotional sources it audits are in hand")
+    expect(verify).toContain("gathering the sources first")
+    expect(research).toContain("Dispatch the parallel `common-explorer` instances first")
+    expect(guide).toContain("only when the biased sources it would audit are already in hand")
+    expect(author).toContain("once that evidence and a concrete claim or draft conclusion are in hand")
+    expect(core).toContain("the Input-Readiness Matrix in `## Team Orchestration`")
+    expect(designCore).toContain("otherwise after `common-explorer` returns it")
+  })
+
+  it("the retired same-wave pairing phrasing is gone from every touched surface", async () => {
+    const banned = [
+      "single parallel wave",
+      "one parallel wave",
+      "parallel single-wave",
+      "in the same parallel wave",
+      "in the same wave",
+      "add `consultant-auditor` in parallel",
+      "Pair the",
+      "bounded exploration wave",
+      "single-wave parallel",
+    ]
+    const files = [
+      "skill-src/consultation/policies/team-orchestration.md",
+      "skill-src/consultation/core.md",
+      "skill-src/consultation/modes/select.md",
+      "skill-src/consultation/modes/verify.md",
+      "skill-src/consultation/modes/research.md",
+      "skill-src/consultation/modes/guide.md",
+      "skill-src/consultation-design/core.md",
+      "assets/agents/consultant.md",
+      "assets/agents/architect.md",
+      "assets/agents/author.md",
+      "assets/agents/tech-lead.md",
+    ]
+    for (const file of files) {
+      const text = await readFile(new URL(`../../../${file}`, import.meta.url), "utf8")
+      for (const phrase of banned) {
+        expect(text.includes(phrase), `${file} still carries "${phrase}"`).toBe(false)
+      }
+    }
   })
 })

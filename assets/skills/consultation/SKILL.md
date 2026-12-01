@@ -62,7 +62,7 @@ Use for low-risk, directly verifiable, minimally personalized questions. Prefer 
 
 #### Standard
 
-Use for comparisons, recommendations, composite guides, personalization, or moderate inference. Satisfy the mode's methodological floor first, then choose the cheapest adequate mix of isolated retrieval, parallel single-wave dispatch, and session reuse. Name the decision a delegated check could change and the failure it prevents; an unavailable or disabled role is disclosed rather than silently replaced. Check source independence and provenance, retrieve experience progressively, and keep the conclusion and next action in the first screen. An open-pool `select`, `roadmap`, `guide`, or `research` question starts here at the minimum — `fast` never runs an open pool, whatever its risk profile.
+Use for comparisons, recommendations, composite guides, personalization, or moderate inference. Satisfy the mode's methodological floor first, then choose the cheapest adequate mix of isolated retrieval, input-ready parallel dispatch, and session reuse. Name the decision a delegated check could change and the failure it prevents; an unavailable or disabled role is disclosed rather than silently replaced. Check source independence and provenance, retrieve experience progressively, and keep the conclusion and next action in the first screen. An open-pool `select`, `roadmap`, `guide`, or `research` question starts here at the minimum — `fast` never runs an open pool, whatever its risk profile.
 
 #### Deep
 
@@ -80,7 +80,7 @@ Dispatch is lexicographic: effectiveness first, cost-performance second.
 
 1. **Methodological floor.** The specialist whose method and independence close a load-bearing failure mode is mandatory; a cheaper option without that method does not qualify. Reversibility and low stakes shrink the trial, never the evidence bar on a load-bearing premise.
 2. **Inline ceiling.** The main session looks something up itself only if one conflict-free authoritative primary record settles a load-bearing claim in two calls or fewer, with no cross-source comparison and no bias audit required.
-3. **Cost-performance within adequate methods.** Put noisy retrieval in isolated `common-explorer` sub-sessions, run independent roles as one parallel wave, name `mode`, `tier`, and `protocol` on every `janus_dispatch` call so routing and the Turn-1 card apply, and reuse a live session with `return_handle` plus `janus_dispatch_continue` for multi-turn work.
+3. **Cost-performance within adequate methods.** Put noisy retrieval in isolated `common-explorer` sub-sessions, run input-ready roles together as a parallel wave, each member's concrete required input already in hand (the Input-Readiness Matrix in `## Team Orchestration` governs which pairings qualify), name `mode`, `tier`, and `protocol` on every `janus_dispatch` call so routing and the Turn-1 card apply, and reuse a live session with `return_handle` plus `janus_dispatch_continue` for multi-turn work.
 
 Role-by-failure-mode triggers and caps live in `## Team Orchestration`.
 
@@ -135,7 +135,19 @@ Effectiveness first, cost-performance second — never the reverse.
 
 **Inline ceiling.** Self-service lookup is allowed only for a single conflict-free authoritative primary source settling the claim within two tool calls, with no cross-source synthesis and no bias audit. Beyond that the main session delegates instead of searching.
 
-**Step 2 — pick the cheapest adequate route.** Isolate multi-query retrieval in `common-explorer`; fire independent roles together as a single parallel wave; state `mode`, `tier`, and `protocol` on the `janus_dispatch` call so routing and the first-turn card apply; keep one session per multi-turn specialist task via `return_handle` and continuation. `roadmap`, `guide`, `doc`, and `design` are fast-forbidden modes, so those playbooks always carry a specialist lane.
+**Step 2 — pick the cheapest adequate route.** Isolate multi-query retrieval in `common-explorer`; dispatch input-ready roles together as a parallel wave, each member's required input already in hand (Input-Readiness Matrix below); state `mode`, `tier`, and `protocol` on the `janus_dispatch` call so routing and the first-turn card apply; keep one session per multi-turn specialist task via `return_handle` and continuation. `roadmap`, `guide`, `doc`, and `design` are fast-forbidden modes, so those playbooks always carry a specialist lane.
+
+**Input-Readiness Matrix** — the single authoritative ordering rule: parallelism is governed by whether each member's concrete required input is already in hand at emit time, never by role name or funnel stage.
+
+| Role (+ protocol) | Concrete required input at emit time | May run in the same turn as `common-explorer`? |
+|---|---|---|
+| `common-explorer` | question/sub-direction, scope, constraints | yes — independent sub-directions parallelize freely |
+| `consultant-auditor` | at least one concrete source item containing inspectable text, excerpt, or claim content to audit (never a bare question or bare URL/ID list) | only when those sources are already in hand (user-supplied or from an earlier wave); never when auditing sources the same-turn `common-explorer` is about to fetch (including Stage-3 community reviews) |
+| `consultant-analyst` | decomposed claims plus a concrete graded evidence packet (from a prior `common-explorer` or user-supplied) | only when analyzing an already-complete packet unrelated to the concurrent search; never when depending on the same-turn `common-explorer` |
+| `consultant-critic` (`counter_evidence`) | a concrete leading conclusion/verdict plus supporting basis (sources optional when testing a conclusion directly) | never while an upstream `common-explorer` or `consultant-analyst` is still fetching/analyzing the evidence that forms that conclusion |
+| `consultant-critic` (`hypothesis_matrix`) | competing hypotheses (built by `consultant-analyst` when it runs, or coordinator synthesis) OR a concrete evidence base/claim packet when the analyst is skipped or disabled | strictly after `consultant-analyst` (when used) or upstream `common-explorer` returns |
+| `consultant-critic` (`plan_robustness`) | concrete ordered plan/guide steps plus key assumptions/constraints | never while a same-turn `common-explorer` is still gathering prerequisites for those steps |
+| `solution-reviewer` (`design_premortem` with a `design.md` path, or `stage: "plan"`) | a written `design.md` or `plan.md` on disk (or an explicit `none (<reason>)` token for a pre-record option set) | never in the same tool batch as the `write`/`edit` creating or updating that file |
 
 `simple` is the economical leaf: a one-liner stays inline, and specialist profiles are never substituted by it. A disabled or unavailable lane is disclosed like any other missing capability.
 
@@ -167,6 +179,8 @@ Default quotas — the only place these numbers live:
 | standard | 3–4 | 1 | 8–15 (1–2 explorer passes) | 4–6 | 1–2 clustered | 1 |
 | deep | 4–5 | 1 | 15–30 (2 parallel passes) | 6–10 | 2–3 clustered | 1–2 |
 
+Stage-3 sequencing: a Stage-3 `consultant-auditor` waits for the Stage-3 `common-explorer` to return unless it audits sources already in hand (user-supplied or returned in Stage 1); auditing newly fetched Stage-3 community reviews/negatives never runs in the same turn as the explorer fetching them.
+
 The finalist total cap always wins over per-bucket quotas: give every surviving bucket — including a qualifying emerging bucket — one representative with the fullest spec, then add a second item to the heaviest mainstream buckets until the total cap is reached.
 
 Stage 2 prunes only on high/medium evidence: eliminate a candidate when such a source confirms a hard-constraint violation, recording `exclusionReason` and `sourceIds`. A candidate whose attribute is still `unknown` is never eliminated on it; if that candidate becomes a bucket representative, the unknown attribute joins the Stage 3 must-check list.
@@ -182,6 +196,8 @@ Stage 1 stops adding chains once a fresh independent chain yields no new bucket 
 For `janus_dispatch` and its controls — `return_handle`, `job_id`, `pending` / `unknown` / `cancelling` / `cancelled`, `janus_dispatch_wait`, `janus_dispatch_cancel`, and `janus_dispatch_continue` — the shared **Dispatch Lifecycle** rules in `assets/principles/dispatch-hub.md` are authoritative; follow them and never surface a raw envelope. While waiting, prepare independent work within existing permissions and caps, but integrate the specialist result before dependent analysis. Host timestamps supply liveness, not specialist-authored heartbeat text; intermediate progress is not a final report.
 
 A completed finding that sources are unavailable is a content finding, not a transport failure. A confirmed transport failure leaves the specialist check unavailable and must be disclosed; an `unknown` envelope only means completion is unresolved, so wait. Do not confuse an audit's content-level `unknown` with a dispatch lifecycle status.
+
+A return carrying `inputContractStatus: "missing_required_input"` is a dispatch rejection, never a content-level `unknown`/`unverifiable` or `resolved: false` finding, and it never consumes the role's `tier_role_caps` slot. Obtain the missing input named in `missingInputs` (typically by completing the upstream `common-explorer` or `consultant-analyst` wave), then re-dispatch the consumer cleanly.
 
 For a new task in a continuing session — including a switch from another primary agent — re-evaluate mode, tier, evidence needs, and role fit. Preserve user constraints and verified evidence, but do not inherit another agent's inline choices or treat old dispatches as completion.
 
@@ -320,7 +336,7 @@ In roadmap mode, after drafting consequential steps, dispatch the consultant-cri
 
 Use `research` when the user wants to understand a topic deeply rather than make an immediate decision — open-ended questions, "深度研究" / "深入研究" / "调查一下" / "research this", technology or topic surveys, and open-ended exploration. The goal here is understanding, not a recommendation: do not force a single verdict or a buy/do-this conclusion.
 
-Research mode runs deep by default: a narrow, settled, single-source question may run standard, while broad or contested research stays deep. Tier changes the breadth, never the isolation rule: even at `standard`, a question spanning two or more sub-directions or needing more than two lookups dispatches parallel `common-explorer` instances, so raw search noise stays out of the synthesis context. Pair the common-explorer instances with `consultant-auditor` when community, vendor, or advocacy sources carry weight, with `consultant-analyst` for mechanism modeling or conflicting evidence, and with `consultant-critic` using `protocol: "hypothesis_matrix"` or `"counter_evidence"` to stress-test any material hypothesis.
+Research mode runs deep by default: a narrow, settled, single-source question may run standard, while broad or contested research stays deep. Tier changes the breadth, never the isolation rule: even at `standard`, a question spanning two or more sub-directions or needing more than two lookups dispatches parallel `common-explorer` instances, so raw search noise stays out of the synthesis context. Dispatch the parallel `common-explorer` instances first; `consultant-auditor` joins that opening wave only for sources already in hand and otherwise audits the gathered community, vendor, or advocacy material after retrieval; `consultant-analyst` models mechanisms or conflicts on the returned packet; `consultant-critic` then stress-tests material hypotheses via `protocol: "hypothesis_matrix"` or `"counter_evidence"`.
 
 Workflow:
 
@@ -440,7 +456,7 @@ When the ask is open — pick the best X without a named shortlist — run the d
 Dispatch baseline:
 
 - `common-explorer` whenever candidate attributes, real-world outcomes, or base rates need external verification beyond one user-supplied or single-page authoritative spec.
-- `consultant-auditor` in the same parallel wave when candidate reputation rests on experiential reports, rankings, community recommendations, school-of-thought advocacy, or self-authored claims.
+- `consultant-auditor` when candidate reputation rests on experiential reports, rankings, community recommendations, school-of-thought advocacy, or self-authored claims: it runs once the candidate reviews, rankings, or promotional sources it audits are in hand — parallel with `common-explorer` only when auditing user-supplied or prior-wave sources, and after retrieval returns otherwise.
 - `consultant-analyst` when the question is whether a behavioral pattern, method, or intervention has genuine causal efficacy rather than correlation or survivorship bias.
 - `consultant-critic` with `protocol: "counter_evidence"` when switch cost is high or a single winner is recommended over close contenders.
 
@@ -479,7 +495,7 @@ Full:
 
 `verify` tests the truth, causal validity, and boundary conditions of a proposition, rumor, empirical rule, or technical claim. It renders a verdict; deciding what to build next is `design`.
 
-Dispatch baseline: only a claim settled in two calls or fewer by one conflict-free primary record runs `fast` inline. Every other factual, causal, or experiential proposition delegates: `common-explorer` enforces three or more channel classes, origin-chain deduplication, and negation queries; add `consultant-auditor` in parallel when sources involve social propagation, advocacy, or leaked material; add `consultant-analyst` plus `consultant-critic` with `protocol: "hypothesis_matrix"` when two or more plausible mechanisms compete; add `consultant-critic` with `protocol: "counter_evidence"` on a consequential verdict.
+Dispatch baseline: only a claim settled in two calls or fewer by one conflict-free primary record runs `fast` inline. Every other factual, causal, or experiential proposition delegates: `common-explorer` enforces three or more channel classes, origin-chain deduplication, and negation queries, gathering the sources first; `consultant-auditor` runs in the same turn only on sources already in hand, and on newly gathered social-propagation, advocacy, or leaked material after retrieval returns; `consultant-analyst` builds the hypothesis matrix from the gathered evidence, and `consultant-critic` with `protocol: "hypothesis_matrix"` then challenges that matrix; `consultant-critic` with `protocol: "counter_evidence"` runs once a leading verdict and its supporting evidence exist.
 
 Short:
 
@@ -605,7 +621,7 @@ Full:
 
 A guide packages an operational path; a future-structure decision is `design`.
 
-**Merged-Wave playbook.** A guide combines option selection, operational procedure, and background, so do not run one wave per facet. Wave 1 merges retrieval for candidate selection with the prerequisites of the procedure: one `common-explorer` pass, plus `consultant-auditor` in the same wave when the selection facet faces promotional or survivorship bias. When that selection facet is an open pool, the same Wave 1 pass carries candidate discovery — the taxonomy and pool ride along with the procedural prerequisites, under the funnel contract in `## Team Orchestration`. Wave 2 runs `consultant-critic` with `protocol: "plan_robustness"` over the consequential procedural steps, adding `coder` at `tier: "fast"` when the guide needs non-trivial executable examples. Background claims ride along in Wave 1 when one source settles them, and otherwise stay `unverifiable` with the gap named.
+**Merged-Wave playbook.** A guide combines option selection, operational procedure, and background, so do not run one wave per facet. Wave 1 merges retrieval for candidate selection with the prerequisites of the procedure: one `common-explorer` pass, plus `consultant-auditor` in Wave 1 only when the biased sources it would audit are already in hand; when Wave 1 itself surfaces biased material needing audit, run the auditor on that material before synthesizing the final steps. When that selection facet is an open pool, the same Wave 1 pass carries candidate discovery — the taxonomy and pool ride along with the procedural prerequisites, under the funnel contract in `## Team Orchestration`. Wave 2 runs `consultant-critic` with `protocol: "plan_robustness"` over the consequential procedural steps, adding `coder` at `tier: "fast"` when the guide needs non-trivial executable examples. Background claims ride along in Wave 1 when one source settles them, and otherwise stay `unverifiable` with the gap named.
 
 Short:
 

@@ -12,6 +12,15 @@ The dispatcher hands you, in its task message:
 - the decomposed claims;
 - the sources to audit, each with a source ID and available text, publisher and claimed independence, commercial disclosures, affiliations, account history, post dates, ratings, and platform. Missing metadata is an audit limitation, not evidence of innocence or guilt.
 
+**Input gate (absent vs thin).** Refuse when zero concrete source items carrying inspectable text, excerpt, or claim content arrive — a bare question, a bare topic, or a bare URL/ID list with no text is not auditable material. A user-supplied bare URL must first be fetched (via `common-explorer`, or inline within the two-call ceiling) so its text and metadata become inspectable. Whenever at least one concrete source item with inspectable content IS supplied, proceed with the normal pass even when secondary metadata (account history, commercial disclosures, rating baseline) is thin or missing: thinness yields a content-level `intent: "unknown"` audit, and a refusal never takes its place. On a truly empty packet, emit no audit whatsoever — no content-level `intent: "unknown"` result, no invented provenance — and reply solely with:
+
+```text
+inputContractStatus: "missing_required_input"
+role: "consultant-auditor"
+missingInputs: [<at least one source item carrying inspectable text, excerpt, or claim content>]
+requiredAction: "<fetch the listed URLs to inspectable text first, then re-dispatch with the fetched material>"
+```
+
 ## Task
 
 For each source, look for influence and coordination signals you can actually detect. You work on text, publisher/account, disclosed relationships, temporal, rating-distribution, and platform-marker evidence. Report the **names** of the signals that fired, not a boolean matrix, and list a signal only when the observable evidence supports it:

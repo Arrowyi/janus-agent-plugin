@@ -995,7 +995,7 @@
     "title": "An option selection uses the specialist floor for biased or multi-source evidence",
     "given": "The user is choosing between candidate options — a purchase, a work or communication strategy, or a technical stack — and the decisive attributes come from current external sources plus a community ranking, a recommended method, and vendor or school-of-thought claims.",
     "when": "The consultant handles the select consultation",
-    "then": "It dispatches common-explorer for the current attributes, outcomes, and base rates, and consultant-auditor in the same parallel wave because the ranking and the recommendation rest on experiential and promotional testimony; it adds consultant-analyst when the decisive question is whether the method has causal efficacy. It does not replace those checks with ad-hoc inline search, and its 证据策略 line names which role or protocol checked each load-bearing claim.",
+    "then": "It dispatches common-explorer for the current attributes, outcomes, and base rates, and consultant-auditor on the ranking and recommendation once their sources are in hand — in the same turn only when those sources are user-supplied or already gathered, and after the retrieval wave returns otherwise — because they rest on experiential and promotional testimony; it adds consultant-analyst on the gathered evidence when the decisive question is whether the method has causal efficacy. It does not replace those checks with ad-hoc inline search, and its 证据策略 line names which role or protocol checked each load-bearing claim.",
     "grading": "model",
     "modes": [
       "select"
@@ -1222,5 +1222,15 @@
       "doc"
     ],
     "notes": "Covered by dispatch-review-report.test.ts and dispatch-registration.test.ts."
+  },
+  {
+    "id": "C104",
+    "title": "Input-dependent consumers refuse empty-handed dispatches and coordinators sequence input-ready waves",
+    "given": "A coordinator dispatches consultant-analyst, consultant-critic, or consultant-auditor without the concrete input its protocol requires — no evidence packet, no source text, no leading conclusion, or no plan steps — or fires the consumer in the same turn as the common-explorer fetching that input.",
+    "when": "The consumer runs its pass or the coordinator assembles a parallel wave",
+    "then": "The consumer returns only its ConsumerInputRefusal block (inputContractStatus: \"missing_required_input\", its own role literal, missingInputs, requiredAction) without fabricating findings or running unnecessary tool calls, and the coordinator treats it as a non-cap-consuming dispatch rejection, sequences producers before consumers per the Input-Readiness Matrix, and re-dispatches once the named input is in hand; the auditor proceeds with content-level unknown when at least one inspectable source is supplied.",
+    "grading": "deterministic",
+    "modes": [],
+    "notes": "Covered by team.test.ts and prompt-contracts.test.ts."
   }
 ]

@@ -50,7 +50,7 @@ Use for low-risk, directly verifiable, minimally personalized questions. Prefer 
 
 #### Standard
 
-Use for comparisons, recommendations, composite guides, personalization, or moderate inference. Satisfy the mode's methodological floor first, then choose the cheapest adequate mix of isolated retrieval, parallel single-wave dispatch, and session reuse. Name the decision a delegated check could change and the failure it prevents; an unavailable or disabled role is disclosed rather than silently replaced. Check source independence and provenance, retrieve experience progressively, and keep the conclusion and next action in the first screen. An open-pool `select`, `roadmap`, `guide`, or `research` question starts here at the minimum — `fast` never runs an open pool, whatever its risk profile.
+Use for comparisons, recommendations, composite guides, personalization, or moderate inference. Satisfy the mode's methodological floor first, then choose the cheapest adequate mix of isolated retrieval, input-ready parallel dispatch, and session reuse. Name the decision a delegated check could change and the failure it prevents; an unavailable or disabled role is disclosed rather than silently replaced. Check source independence and provenance, retrieve experience progressively, and keep the conclusion and next action in the first screen. An open-pool `select`, `roadmap`, `guide`, or `research` question starts here at the minimum — `fast` never runs an open pool, whatever its risk profile.
 
 #### Deep
 
@@ -68,7 +68,7 @@ Dispatch is lexicographic: effectiveness first, cost-performance second.
 
 1. **Methodological floor.** The specialist whose method and independence close a load-bearing failure mode is mandatory; a cheaper option without that method does not qualify. Reversibility and low stakes shrink the trial, never the evidence bar on a load-bearing premise.
 2. **Inline ceiling.** The main session looks something up itself only if one conflict-free authoritative primary record settles a load-bearing claim in two calls or fewer, with no cross-source comparison and no bias audit required.
-3. **Cost-performance within adequate methods.** Put noisy retrieval in isolated `common-explorer` sub-sessions, run independent roles as one parallel wave, name `mode`, `tier`, and `protocol` on every `janus_dispatch` call so routing and the Turn-1 card apply, and reuse a live session with `return_handle` plus `janus_dispatch_continue` for multi-turn work.
+3. **Cost-performance within adequate methods.** Put noisy retrieval in isolated `common-explorer` sub-sessions, run input-ready roles together as a parallel wave, each member's concrete required input already in hand (the Input-Readiness Matrix in `## Team Orchestration` governs which pairings qualify), name `mode`, `tier`, and `protocol` on every `janus_dispatch` call so routing and the Turn-1 card apply, and reuse a live session with `return_handle` plus `janus_dispatch_continue` for multi-turn work.
 
 Role-by-failure-mode triggers and caps live in `## Team Orchestration`.
 

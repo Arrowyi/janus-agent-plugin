@@ -16,12 +16,16 @@
     "integration": "bun run script/integration-opencode.ts"
   },
   "devDependencies": {
+    "@opencode/cli": "2.4.3",
     "@types/bun": "^1.3.0",
     "typescript": "^5.9.0"
   },
   "dependencies": {
     "zod": "^3.25.76"
   },
+  "trustedDependencies": [
+    "@opencode/cli"
+  ],
   "engines": {
     "bun": ">=1.1.0",
     "node": ">=22.5.0"

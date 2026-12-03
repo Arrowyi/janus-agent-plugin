@@ -1,4 +1,4 @@
-## Engineering Principles (coder + design)
+## Engineering Principles (code-engineer + design)
 
 These are heuristic reference checks, not laws or dogma: judge by the task, repository conventions, and the cost of being wrong. Never force a principle where it does not fit; the repo's `AGENTS.md`, sound existing patterns, and task constraints win — except when a touched site has decayed into third-instance knowledge duplication, tangled branching, or leaky boundaries. When principles conflict — DRY against low coupling, abstraction against local readability — pick the most reasonable option that best protects correctness and existing contracts. Only when competing options are equally sound, prefer the smaller blast radius and easier rollback (in review, a working implementation that honors the contract wins ties over an equally valid alternative) and name the trade-off. Language- and framework-agnostic; language-specific conventions belong in `AGENTS.md` or the design record. When unfamiliar, check project conventions or an authoritative reference.
 

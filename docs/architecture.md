@@ -1,21 +1,29 @@
 <!-- eng-doc-guard:managed -->
 # Janus Agent Plugin 架构
 
-本文是 janus-agent 插件（宿主：OpenCode）的架构地图：系统由哪些部分组成、依赖朝哪个方向流，以及哪些全局不变式不能破坏。核心与宿主无关，其他宿主通过薄适配器接入。
+本文是 janus-agent 插件（宿主：OpenCode V2）的架构地图：系统由哪些部分组成、依赖朝哪个方向流，以及哪些全局不变式不能破坏。领域契约与运行时引擎都与宿主无关，OpenCode 经一层薄适配器接入。
 
-- 机制为什么这样设计、接受了什么代价：[design-rationale.md](design-rationale.md)
 - 构建与测试命令、改动联动清单、禁止事项：[../AGENTS.md](../AGENTS.md)
 
 ## 1. 系统上下文与宏观控制流
 
 ### 1.1 系统上下文
 
-这是 C4（系统 → 模块两级缩放视图）的最外两层。插件是一个自包含的 OpenCode 插件包：宿主加载 `dist/index.js`，适配器向宿主注册 agent、工具、skill 与命令，在项目树之外创建各团队的状态目录，并拉起打包好的本地记忆 MCP（Model Context Protocol，本地工具服务协议）服务器，二者经 stdio（标准输入/输出管道）通信。
+这是 C4（系统 → 模块两级缩放视图）的最外两层。插件以**目录插件**（directory plugin，即宿主把一个含 `package.json` 的安装目录而不是单个 `.js` 文件当作插件入口）的形式交付：`opencode.json` 写入 `"plugins": ["<installRoot>"]`，安装目录的 `package.json` 带 `name` 与 `exports["."] → ./dist/index.js`。入口是 `export default { id: "janus-agent", setup(ctx) }`；对 `@opencode/plugin` 只做类型导入，所以 `@opencode/plugin` 与 `effect` 的运行时代码都不会进入 `dist/index.js`。
+
+`setup(ctx)` 做三件事：
+
+- **一次性预加载**：加载配置、建立命名空间、创建各团队的业务状态目录、幂等安装 skill 与斜杠命令、组装各角色提示词。
+- **注册同步、可重放的转换与钩子**：`ctx.agent.transform` 注册 agent；`ctx.mcp.transform` 把打包好的 `memory-mcp-server.js` 注册为经 stdio（标准输入/输出管道）通信的本地 MCP（Model Context Protocol，本地工具服务协议）服务器，`disabled: false`；`ctx.tool.transform` 注册工具；`ctx.session.hook("context")` 在每轮请求上做模型适配注入与叶节点工具修剪。
+- **启动会话外的运行时部件**：JSONL（JSON Lines，每行一条独立 JSON 记录的文本格式）派发账本、会话适配器、权限适配器的事件循环。
 
 ```mermaid
 flowchart TB
-    U[用户] --> HOST[OpenCode 宿主]
-    HOST -->|"加载 dist/index.js"| OA[opencode-adapter]
+    U[用户] --> HOST[OpenCode V2 宿主]
+    HOST -->|"opencode.json<br/>plugins: [#lt;installRoot#gt;]"| PKG["安装目录 package.json<br/>exports['.'] → ./dist/index.js"]
+    PKG -->|"default export { id, setup(ctx) }"| OA["opencode-adapter<br/>薄宿主层"]
+    OA -->|"委派引擎能力"| AR["agent-runtime<br/>角色规格 · 提示词组装<br/>派发引擎 · 配置服务"]
+    AR --> JR[("JSONL 派发账本<br/>journal/#lt;projectId#gt;/#lt;jobID#gt;.jsonl")]
     OA --> AG["15 个 agent<br/>6 主入口 + 9 子 agent"]
     OA --> TL["7 个工具<br/>janus_dispatch / _wait / _cancel / _continue<br/>janus_permission_reply<br/>janus_config / janus_provider_keys"]
     OA --> SK["3 个 skill + 3 条斜杠命令"]
@@ -25,7 +33,7 @@ flowchart TB
     SQ --> MC[memory-core]
     SQ --> DB[("SQLite 权威记录")]
     SQ --> IDX["可重建派生索引"]
-    OA -.->|"运行时仅导入 AuthorReviewerReportSchema"| CC[consultation-core]
+    AR -.->|"运行时仅导入 AuthorReviewerReportSchema"| CC[consultation-core]
 ```
 
 ### 1.2 三个团队与路由
@@ -34,15 +42,15 @@ flowchart TB
 
 - **前台**：`janus`（默认前台与路由）、`simple`（经济型快答叶节点）。
 - **咨询团队**：`consultant` 加 `common-explorer`、`consultant-analyst`、`consultant-critic`、`consultant-auditor`；以 `select`、`verify`、`roadmap`、`research`、`guide` 五种模式提供证据驱动的建议。
-- **研发团队**：`architect`（系统设计与 `design.md`）、`tech-lead`（薄控制器，写 `plan.md` 并按里程碑调度）、`coder`（双档执行叶）、`solution-reviewer` 与 `coder-reviewer`（审查席）。
+- **研发团队**：`architect`（系统设计与 `design.md`）、`tech-lead`（薄控制器，写 `plan.md` 并按里程碑调度）、`code-engineer`（双档执行叶）、`solution-reviewer` 与 `code-reviewer`（审查席）。
 - **文档团队**：`author`（接单、大纲门、简报、验证、发布）、`author-writer`（读者可见正文的唯一执笔者）、`author-reviewer`（只读独立审稿席）。
 
 ```text
 janus       -> consultant / tech-lead / author / simple   （设计请求 -> 用户切换到 architect）
 consultant  -> common-explorer / consultant-analyst / consultant-critic / consultant-auditor / simple / tech-lead
 architect   -> common-explorer / solution-reviewer / consultant-analyst / consultant-auditor / simple / tech-lead / author
-tech-lead   -> coder (fast|standard) / coder-reviewer / solution-reviewer / author
-author      -> author-writer / author-reviewer / common-explorer / coder / consultant-critic / simple
+tech-lead   -> code-engineer (fast|standard) / code-reviewer / solution-reviewer / author
+author      -> author-writer / author-reviewer / common-explorer / code-engineer / consultant-critic / simple
 simple      -> 无（叶节点）
 所有子 agent -> 无（叶节点）
 ```
@@ -61,7 +69,7 @@ simple      -> 无（叶节点）
 
 - **咨询**：`consultant` 从意图识别模式与档位（`fast`/`standard`/`deep`；`roadmap` 与 `guide` 不用 `fast`），按需派发咨询子 agent，综合与最终表达留在自己手里，结束时自动保存一条咨询记录。
 - **设计**：用户切换到 `architect`；它在 `standard` 或 `deep` 档下逐层（系统 → 模块 → 接口）决策，单向门决策先经 `solution-reviewer` 的 `design_premortem` 事前验尸，再把接受的决策写入自包含的 `design.md` 并移交 `tech-lead`。
-- **研发**：`tech-lead` 读已接受的 `design.md`（或原始需求）写 `plan.md`，经 `solution-reviewer` Stage-1 计划评审后按里程碑派发隔离的 `coder` 会话；每个里程碑做 PRE/POST 树快照、产出 `.review-mK.patch` 交 `coder-reviewer`，修复轮计入 3 轮熔断；全部通过后 `solution-reviewer` Stage-2 终评，落地后删除 `plan.md`。
+- **研发**：`tech-lead` 读已接受的 `design.md`（或原始需求）写 `plan.md`，经 `solution-reviewer` Stage-1 计划评审后按里程碑派发隔离的 `code-engineer` 会话；每个里程碑做 PRE/POST 树快照、产出 `.review-mK.patch` 交 `code-reviewer`，修复轮计入 3 轮熔断；全部通过后 `solution-reviewer` Stage-2 终评，落地后删除 `plan.md`。
 - **文档**：`author` 接单并归入 `D0`–`D3` 级别，`author-writer` 出蓝图，大纲与文件清单一次批准后创建 `brief.md`，`author-writer` 起草（限定写入，或只读返回由 `author` 落盘），`author-reviewer` 按级别分阶段审稿，有界修正后发布。
 
 ## 2. 分层与角色边界（做什么 / 不做什么）
@@ -76,15 +84,16 @@ simple      -> 无（叶节点）
 | `packages/memory-core` | 权威经验 schema、修订状态迁移、检索规划、敏感字段与提示词注入检测、导入导出契约 | 不知 OpenCode 会话、MCP 传输或 SQL |
 | `packages/memory-sqlite` | 迁移、事务与幂等、WAL（预写日志并发读写模式）与 busy timeout、FTS（全文检索索引）、派生摘要与 embedding（语义向量表征）、备份恢复与重建、维护 CLI | 不含咨询策略，不做 MCP 传输 |
 | `packages/memory-mcp` | 本地 stdio MCP 服务器，暴露 5 个工具，领域行为全部委托下层 | 不含咨询策略与模型特有推理 |
-| `packages/opencode-adapter` | agent 注册与权限、7 个工具、提示词组装与系统转换钩子、skill 与命令安装及修剪、配置读写、状态目录创建 | 不含证据、建议或持久化逻辑；不导入记忆包 |
+| `packages/agent-runtime`（`@janus-agent/agent-runtime`） | 宿主无关的运行时引擎：15 个角色规格与 `RoleCapabilityIntent`（角色能力意图矩阵，以宿主无关的 `inherit`/`allow`/`deny`/`ask` 声明每个角色对各类资源的权限意图）；提示词组装（5 层静态组装加 `"dynamic-hook"` 与 `"inline-baked"` 两种投递模式）与第一轮协议卡片；派发契约端口（Port，引擎定义、由宿主实现的抽象接口：`HostSessionPort`、`HostPermissionPort`、`JournalStorePort`、`HostAskEventSink`）；派发引擎与边界守卫；仅追加的 JSONL 派发账本；待决询问注册表；配置 schema、目录、编辑器与服务 | 不知 OpenCode 或 MCP SDK；只依赖 `@janus-agent/consultation-core`、`jsonc-parser` 与 `zod`，由常驻隔离测试 `isolation.test.ts` 断言包内零个 `@opencode/*` 标记 |
+| `packages/opencode-adapter` | 薄的 OpenCode V2 宿主层：入口 `setup(ctx)`；`agent-transform`（把角色权限意图编译为有序权限数组）、`mcp-transform`、`tool-transform`、`context-hook`（按实际服务模型注入适配提示词并修剪叶节点工具）；`session-adapter` 与 `permission-adapter`（在 V2 客户端之上实现引擎端口）；skill 与命令的安装及修剪；provider 密钥管理 | 不拥有领域、派发或提示词组装引擎，不含记忆逻辑；不导入记忆包 |
 | `assets/` | 角色提示词、共享原则片段、方法论卡片、模型适配块、命令文件、生成的 `SKILL.md` | 不含逻辑；`assets/skills/*/SKILL.md` 不手改 |
 | `skill-src/` | 三个 skill 的唯一事实源 | 绝不随包发布 |
-| `script/` | 构建、安装、skill 生成、集成证明与仓库级测试 | 不进入 `dist/` |
+| `script/` | 构建、安装、skill 生成、真机集成证明与仓库级测试 | 不进入 `dist/` |
 | `evals/` | 评估用例与清单运行器 | 不调用真实模型 |
 
 ### 2.2 十五个 agent 的职责边界
 
-研发团队的审查席（`solution-reviewer`、`coder-reviewer`）与文档团队的审稿席（`author-reviewer`）是两种不同的席位，守卫规则不同（见 §4.2）。
+研发团队的审查席（`solution-reviewer`、`code-reviewer`）与文档团队的审稿席（`author-reviewer`）是两种不同的席位，守卫规则不同（见 §4.2）。
 
 | 角色（层级 · 模式） | 负责 | 不负责 |
 |---|---|---|
@@ -99,21 +108,21 @@ simple      -> 无（叶节点）
 | `consultant-critic`（子） | 反证、替代方案、结论与计划挑战 | 来源意图审计、最终回答 |
 | `consultant-auditor`（子） | 来源意图与独立性审计 | 事实核查、最终回答 |
 | `solution-reviewer`（子） | 设计事前验尸、Stage-1 计划评审、Stage-2 终评 | 执笔、网络来源审计、最终回答 |
-| `coder`（子） | 双档执行：`standard` 做 `L3` 高风险核心逻辑与红绿测试；`fast` 做 `L1`/`L2` 完全指定的模块、单测、机械修改、一次性探针 | 派发其他 agent；未经控制器定规格的判断密集工作 |
-| `coder-reviewer`（子） | 对照账本逐里程碑审查补丁 | 网络来源审计、最终回答 |
+| `code-engineer`（子） | 双档执行：`standard` 做 `L3` 高风险核心逻辑与红绿测试；`fast` 做 `L1`/`L2` 完全指定的模块、单测、机械修改、一次性探针 | 派发其他 agent；未经控制器定规格的判断密集工作 |
+| `code-reviewer`（子） | 对照账本逐里程碑审查补丁 | 网络来源审计、最终回答 |
 | `author-writer`（子） | 全部读者可见正文：蓝图、草稿、维护、一致性检查 | 源码、配置、构建与 `AGENTS.md`；证据收集、大纲审批、简报、记忆、发布；宽泛研究 |
 | `author-reviewer`（子） | 按文档级别分 `outline`/`unit`/`reader`/`final` 阶段独立审稿，返回 `AuthorReviewerReport` | 执笔与修正、代码实现、超出阶段预算的宽泛检索 |
 
 ### 2.3 研发流程权重 L0–L3
 
-`tech-lead` 选择能胜任的最轻权重并在开工前宣布；权重决定 `coder` 的档位与审查席，新信息出现时只上调、不因耗时变长而下调。
+`tech-lead` 选择能胜任的最轻权重并在开工前宣布；权重决定 `code-engineer` 的档位与审查席，新信息出现时只上调、不因耗时变长而下调。
 
 | 权重 | 适用 | 执行与审查 |
 |---|---|---|
-| `L0` 直接改 | 一行修复、错别字、重命名、配置值；diff 一句话说清 | `coder` `fast` 执行；带持久变更的 `L0` 仍经 `coder-reviewer` `fast`，没有自审捷径 |
-| `L1` 简要计划 | 一两个文件、需求明确、有现成模式 | 里程碑进 `plan.md`；`coder` `fast` 加 `coder-reviewer` `fast` |
-| `L2` 设计加计划 | 多文件或多模块、API/schema/迁移、不止一种合理设计 | 有 `design.md` 时只补未覆盖细节与文件清单；Stage-1 计划评审后 `coder` `fast` 逐里程碑执行，每里程碑 `coder-reviewer` 审补丁 |
-| `L3` 质量门 | 并发、事务、迁移、鉴权、资金、数据删除、加密等不可逆或高爆炸半径 | `coder` `standard` 加 `coder-reviewer` `standard`；全部里程碑后 `solution-reviewer` Stage-2 终评 |
+| `L0` 直接改 | 一行修复、错别字、重命名、配置值；diff 一句话说清 | `code-engineer` `fast` 执行；带持久变更的 `L0` 仍经 `code-reviewer` `fast`，没有自审捷径 |
+| `L1` 简要计划 | 一两个文件、需求明确、有现成模式 | 里程碑进 `plan.md`；`code-engineer` `fast` 加 `code-reviewer` `fast` |
+| `L2` 设计加计划 | 多文件或多模块、API/schema/迁移、不止一种合理设计 | 有 `design.md` 时只补未覆盖细节与文件清单；Stage-1 计划评审后 `code-engineer` `fast` 逐里程碑执行，每里程碑 `code-reviewer` 审补丁 |
+| `L3` 质量门 | 并发、事务、迁移、鉴权、资金、数据删除、加密等不可逆或高爆炸半径 | `code-engineer` `standard` 加 `code-reviewer` `standard`；全部里程碑后 `solution-reviewer` Stage-2 终评 |
 
 ### 2.4 文档级别 D0–D3
 
@@ -131,23 +140,30 @@ simple      -> 无（叶节点）
 ```text
 consultation-core          memory-core
 (仅依赖 zod)                (仅依赖 zod)
-        ^                       ^
-        |                       |
-opencode-adapter          memory-sqlite
-(运行时仅导入                   ^
- AuthorReviewerReportSchema)    |
-                          memory-mcp （同时直接依赖 memory-core）
+      ^                         ^
+      |                         |
+agent-runtime              memory-sqlite
+(另依赖 jsonc-parser、zod；       ^
+ 运行时导入                      |
+ AuthorReviewerReportSchema)    memory-mcp （同时直接依赖 memory-core）
+      ^
+      |
+opencode-adapter
+(@opencode/plugin、@opencode/client：
+ devDependencies，仅类型)
 ```
 
+依赖主线是 `consultation-core ← agent-runtime ← opencode-adapter`，与之并列的是 `memory-core ← memory-sqlite ← memory-mcp`。
+
 - `consultation-core` 与 `memory-core` 只依赖 `zod`，不导入 OpenCode 或 MCP SDK。
-- MCP SDK 只出现在 `memory-mcp`；OpenCode 插件类型只出现在 `opencode-adapter`。
-- `opencode-adapter` 在运行时只从 `consultation-core` 导入 `AuthorReviewerReportSchema`（`dispatch-review-report.ts`，由 `script/build.ts` 打入 `dist/index.js`）；它不导入其他工作区包。
-- `opencode-adapter` 对 `memory-mcp` 只按路径解析服务器入口（已安装形态为同目录的 `memory-mcp-server.js`），并注册为经 stdio 拉起的本地 MCP。
+- MCP SDK 只出现在 `memory-mcp`。`@opencode/plugin` 与 `@opencode/client`（`devDependencies`，在产物中只是类型）只出现在 `opencode-adapter`。
+- `agent-runtime` 只依赖 `consultation-core`、`jsonc-parser` 与 `zod`。它在运行时从 `consultation-core` 导入 `AuthorReviewerReportSchema`（`dispatch-review-report.ts`），用于对审稿报告做软校验（校验不通过只追加标记、不阻断返回）；该代码由 `script/build.ts` 打入 `dist/index.js`。
+- `opencode-adapter` 不导入记忆包；它对 `memory-mcp` 只按路径解析服务器入口（已安装形态为同目录的 `memory-mcp-server.js`），并注册为经 stdio 拉起的本地 MCP。
 - `consultation-core` 的其余契约与策略由其包内单测和 `script/skill-consistency.test.ts` 直接引用，不进入运行时。
 
-### 3.1 提示词静态组装顺序
+### 3.1 提示词组装与双模式投递
 
-每个插件自有 agent 的提示词在注册时按以下顺序静态组装：
+静态组装由 `packages/agent-runtime`（`prompt-assembly.ts`）负责。每个插件自有 agent 的提示词按以下顺序组装：
 
 1. **角色 asset**：`assets/agents/<agent>.md`，含身份、职责范围、流程、交互与失败行为。
 2. **共享原则片段**：`assets/principles/` 下按角色分配（见下）。
@@ -157,25 +173,28 @@ opencode-adapter          memory-sqlite
 
 共享原则片段的分配以本节为准：
 
-- `research-leaf.md`：七个只读叶节点 `common-explorer`、`consultant-analyst`、`consultant-critic`、`consultant-auditor`、`solution-reviewer`、`coder-reviewer`、`author-reviewer`。
+- `research-leaf.md`：七个只读叶节点 `common-explorer`、`consultant-analyst`、`consultant-critic`、`consultant-auditor`、`solution-reviewer`、`code-reviewer`、`author-reviewer`。
 - `reasoning-failures.md`：`consultant-analyst`、`consultant-critic`（在 `research-leaf.md` 之后）。`claim-types.md`：`consultant-analyst`。
 - `source-criteria.md`：`common-explorer`、`consultant-critic`。`channel-policy.md`：`consultant`、`author`。
 - `mode-routing.md`：`janus`、`consultant`（在 `dispatch-hub.md` 之后）。
 - `dispatch-hub.md`：五个派发枢纽 `janus`、`consultant`、`tech-lead`、`architect`、`author`。
-- `engineering-principles.md`：`architect`、`tech-lead`、`coder`、`coder-reviewer`、`solution-reviewer`。
+- `engineering-principles.md`：`architect`、`tech-lead`、`code-engineer`、`code-reviewer`、`solution-reviewer`。
 - `user-facing-style.md`：八个面向人的角色 `janus`、`simple`、`consultant`、`tech-lead`、`architect`、`author`、`author-writer`、`author-reviewer`；七个结构性叶节点不注入。
 
-**模型适配块不属于静态组装。** `experimental.chat.system.transform` 钩子（`plugin.ts` 的 `createSystemTransformHook`）在每次请求时按实际服务该轮的模型，把 `assets/model-prompts/<规范化模型键>.md`（或用户的 `model_prompts` 覆盖）作为独立 system 条目追加；块按模型而非角色索引，与提供商无关，没有对应块的模型不注入。角色 asset 与模型无关，模型特有内容绝不写进角色 asset，角色规则绝不写进模型块。键的规范化规则：去掉提供商前缀、转小写、只保留字母数字（`deepseek/deepseek-v4-pro` 与 `opencode-go/deepseek-v4-pro` 都解析为 `deepseekv4pro`）。
+每个组装后的角色提示词在 `packages/agent-runtime/src/prompt-snapshots/` 下有经评审的金样快照，共 15 份，测试按字节断言；更新流程见 [../AGENTS.md](../AGENTS.md)。`skill-src/**` 经 `bun run gen:skill`（已接入构建）生成 `assets/skills/*/SKILL.md`。
 
-`skill-src/**` 经 `bun run gen:skill`（已接入构建）生成 `assets/skills/*/SKILL.md`；每个组装后的角色提示词在 `packages/opencode-adapter/src/prompt-snapshots/` 下有经评审的金样快照，更新流程见 [../AGENTS.md](../AGENTS.md)。
+**模型适配块不属于静态组装，它有两种投递模式。** 适配块是 `assets/model-prompts/<规范化模型键>.md`（或用户的 `model_prompts` 覆盖）；它按模型而非角色索引，与提供商无关，没有对应块的模型不注入。角色 asset 与模型无关，模型特有内容绝不写进角色 asset，角色规则绝不写进模型块。键的规范化规则：去掉提供商前缀、转小写、只保留字母数字（`deepseek/deepseek-v4-pro` 与 `opencode-go/deepseek-v4-pro` 都解析为 `deepseekv4pro`）。
+
+- **`"dynamic-hook"`（默认，OpenCode V2 使用）**：`opencode-adapter` 的 `ctx.session.hook("context")` 在每轮请求上按实际服务该轮的模型，把适配块写入该轮的 `event.system`，并把叶节点被拒的工具从 `event.tools` 中修剪掉。静态提示词里的 `<!-- MODEL-PROMPT ... -->` 标记保持惰性。
+- **`"inline-baked"`（面向未来没有每轮钩子的宿主）**：只有目标模型被显式锁定（`servingModelOverride`，或 `pinModelInStaticExport: true`）时，才把适配块追加到系统提示词末尾；也可经 `composeDispatchTurnPrompt` 前置到第一轮派发提示词。未锁定模型时不烘焙。
 
 ## 4. 全局不变式
 
-### 4.1 构建产物与入口
+### 4.1 构建产物与目录插件形态
 
-`script/build.ts` 产出三个自包含产物：`dist/index.js`（入口 `packages/opencode-adapter/src/index.ts`）、`dist/memory-mcp-server.js`（入口 `packages/memory-mcp/src/server.ts`）、`dist/janus-keys.js`（入口 `packages/opencode-adapter/src/provider-keys-cli.ts`）。`/janus-memory` 命令文件由安装器生成，不在 `assets/commands/` 中。
+`script/build.ts` 产出三个自包含产物：`dist/index.js`（入口 `packages/opencode-adapter/src/index.ts`，内含 `agent-runtime` 与被导入的 `consultation-core` 代码）、`dist/memory-mcp-server.js`（入口 `packages/memory-mcp/src/server.ts`）、`dist/janus-keys.js`（入口 `packages/opencode-adapter/src/provider-keys-cli.ts`）。`bun run install:local` 把 `dist/` 与 `assets/` 暂存到安装目录，并写入带 `name` 与 `exports["."]` 的 `package.json`；宿主的 `plugins` 条目指向该目录，而不是仓库源码。`/janus-memory` 命令文件由安装器生成，不在 `assets/commands/` 中。
 
-### 4.2 派发 API 与派发边界不变式
+### 4.2 派发 API、账本与派发边界不变式
 
 | 工具 | 契约 |
 |---|---|
@@ -185,37 +204,41 @@ opencode-adapter          memory-sqlite
 | `janus_dispatch_continue` | 向既有派发会话发送新提示以复用其上下文；继承原 job 的 `agent_name` 与 `model_chain`，绝不切换模型 |
 | `janus_permission_reply` | 顶层调用方在用户的下一条消息后代子会话回答宿主权限询问（`sessionID`、`requestID`、`reply: once\|always\|reject`、`message?`）；十个叶角色拒绝，运行时四道门校验顶层调用方身份、request 归属、向上谱系与同轮水印；非终态信封以 `pending_asks` 承载待决询问 |
 
-以下规则在 `janus_dispatch` 边界、创建任何 job 之前强制。
+派发状态不写进会话，而是由 `agent-runtime` 的 `JournalStore` 写入工作区之外的 JSONL 账本 `$XDG_STATE_HOME/janus-agent/journal/<projectId>/<jobID>.jsonl`：仅追加写入，追加时持锁修复残尾，并以 `fsync` 落盘。账本随会话存活；`session.deleted` 时立即清理，启动时再清扫已确认 `not-found`（HTTP 404）且满 30 天的账本。
+
+以下规则由 `agent-runtime` 在派发、续接与返回边界强制（除标明为返回时执行或续接时校验的条目外，均在创建任何 job 之前拦截）：
 
 - **角色范围**：`DISPATCH_ROLES`（`dispatch-contract.ts`）恰为 13 个：9 个子 agent 加 `consultant`、`tech-lead`、`simple`、`author`。
-- **调用方 DAG 守卫**（`dispatch-tool.ts`）：调用方会话本身是被派发的子会话时，派发 `consultant`、`tech-lead` 或 `author` 被拒绝；其他角色不受限。
-- **审查席守卫**（`dispatch-guard.ts`）：`coder-reviewer` 必携 `reviews_job_ids`（被审 `coder` 的根 job）；`solution-reviewer` + `code_plan_review` 必携 `stage`，`"plan"` 禁带 ids 并对照 `tech-lead` 模型校验，`"final"` 必带 ids 并对照 `tech-lead` 与所列 `coder` job；`design_premortem` 对照 `architect` 模型校验。
+- **调用方 DAG 守卫**（`dispatch-handlers.ts`）：调用方会话本身是被派发的子会话时，派发 `consultant`、`tech-lead` 或 `author` 被拒绝；其他角色不受限。
+- **审查席守卫**（`dispatch-guard.ts`）：`code-reviewer` 必携 `reviews_job_ids`（被审 `code-engineer` 的根 job）；`solution-reviewer` + `code_plan_review` 必携 `stage`，`"plan"` 禁带 ids 并对照 `tech-lead` 模型校验，`"final"` 必带 ids 并对照 `tech-lead` 与所列 `code-engineer` job；`design_premortem` 对照 `architect` 模型校验。
 - **审稿席守卫**：`author-reviewer` 必携 `stage`（`outline`/`unit`/`reader`/`final`）与指向 `author-writer` 根 job 的 `reviews_job_ids`，不接受 `protocol`，且须与所列写手 job 跨模型家族。
-- **跨模型家族与档位下限**：审查方与被审方同模型或同家族即拒，未识别前缀的模型自成一个家族；显式 `tier: "fast"` 的 `coder-reviewer` 或 `author-reviewer` 若所列 job 含更高档位即被拒（`reader` 冷读阶段豁免），不带 `tier` 的派发不受此限。`author-writer` 与 `author-reviewer` 是两档席位，`tier: "deep"` 被拒。
-- **审稿报告软校验**（`dispatch-review-report.ts`）：返回文本中找不到合规的 `AuthorReviewerReportSchema` 报告时，追加 `author-reviewer report: unresolved` 标记而不阻断返回，`author` 不把它计为一次审阅。
-- **上下文水位**（`dispatch-guard.ts` 常量，`dispatch-tool.ts` 执行）：调用方 ≥250k token 时返回值追加 `[context-watermark: …]` 标记，只是提醒、绝不作为续派触发；调用方 ≥350k 且目标为 `coder` 时直接拒绝。`janus_dispatch_continue` 不受该硬顶约束。
+- **跨模型家族与档位下限**：审查方与被审方同模型或同家族即拒，未识别前缀的模型自成一个家族；显式 `tier: "fast"` 的 `code-reviewer` 或 `author-reviewer` 若所列 job 含更高档位即被拒（`reader` 冷读阶段豁免），不带 `tier` 的派发不受此限。`author-writer` 与 `author-reviewer` 是两档席位，`tier: "deep"` 被拒。
+- **审稿报告软校验**（返回时由 `dispatch-review-report.ts` 执行）：返回文本中找不到合规的 `AuthorReviewerReportSchema` 报告时，追加 `author-reviewer report: unresolved` 标记而不阻断返回，`author` 不把它计为一次审阅。
+- **上下文水位**（`dispatch-guard.ts` 常量，`dispatch-handlers.ts` 执行）：调用方 ≥350k token 且目标为 `code-engineer` 时在创建 job 前直接拒绝（`janus_dispatch_continue` 不受该硬顶约束）；调用方 ≥250k token 时在派发、等待或续接返回时附加水位提醒——纯文本返回追加 `[context-watermark: …]` 行，非 `cancelled` 的派发状态信封写入 `context_watermark` 数字字段，`cancelled` 信封与非派发信封的其他 JSON 载荷保持原样——只是检查点提醒、绝不作为自动续派触发。
 - **生命周期与续接**：每个角色只做一次已配置模型的尝试，没有插件回退链；pending 与 unknown 不是失败，沿用同一 `job_id` 等待。续接须同一调用方、同一规范化工作区、目标为带派发标记的普通 job 根或其尝试子节点、目标空闲且前序 job 已终态；没有注册表，没有跨会话复用。
 
-`tier_role_caps` 不在上述边界强制规则之列：它有 5 个键，依次为 `common_explorer`/`consultant_analyst`/`consultant_critic`/`coder_reviewer`/`consultant_auditor`，每档上限 `fast` 为 `5/0/0/0/0`、`standard` 为 `5/1/1/1/1`、`deep` 为 `5/3/2/2/2`。它们只是写进运行时绑定的建议性上限，不是运行时调度器——`consultant` 的绑定带 `common_explorer`、`consultant_analyst`、`consultant_critic`、`consultant_auditor` 四个键，`architect` 的绑定带 `common_explorer`、`consultant_analyst`、`coder_reviewer`、`consultant_auditor` 四个键（`agent-registration.ts`）；上限为 0 表示该档位禁用该角色；文档席位不在其中，由 `D0`–`D3` 控制。
+`tier_role_caps` 不在上述边界强制规则之列：它有 5 个键，依次为 `common_explorer`/`consultant_analyst`/`consultant_critic`/`code_reviewer`/`consultant_auditor`，每档上限 `fast` 为 `5/0/0/0/0`、`standard` 为 `5/1/1/1/1`、`deep` 为 `5/3/2/2/2`。它们只是写进运行时绑定的建议性上限，不是运行时调度器——`consultant` 的绑定带 `common_explorer`、`consultant_analyst`、`consultant_critic`、`consultant_auditor` 四个键，`architect` 的绑定带 `common_explorer`、`consultant_analyst`、`code_reviewer`、`consultant_auditor` 四个键；上限为 0 表示该档位禁用该角色；文档席位不在其中，由 `D0`–`D3` 控制。
 
-### 4.3 权限与团队状态产物
+### 4.3 权限编译、优先级与团队状态产物
 
-- **叶节点**：`common-explorer`、`consultant-analyst`、`consultant-critic`、`consultant-auditor`、`solution-reviewer`、`coder`、`coder-reviewer`、`author-writer`、`author-reviewer`、`simple` 都有 `task: "deny"` 并拒绝全部 `janus_dispatch*`、`janus_permission_reply`、`janus_config`、`janus_provider_keys`；只读专家同时禁 `edit` 与 `bash`。九个 `mode: "subagent"` 角色的 `external_directory` 均以 `"*": "deny"` 领头：未列入白名单的外部路径直接拒绝而非挂起等待——`coder` 只放行共享临时目录，`solution-reviewer` 与 `coder-reviewer` 另放行 design 状态目录，`author-writer` 另放行 author 状态目录，`author-reviewer` 放行 author 与 design 两目录。
-- **`tech-lead`**：`edit` 以 `{"*": "deny"}` 打头，只放行设计状态目录；`bash` 全放（快照与补丁构建等控制器动作）；它是唯一持有派发 `coder` 车道的角色，不写业务代码。
-- **`coder`**：工作区内编辑免确认，工作区外编辑直接拒绝（edit 对 `../*` 与 `/*` deny、临时目录 allow 孪生殿后；`external_directory` 以 `"*": "deny"` 领头、仅放行共享临时目录），`bash` 全允许但拒绝 `CODER_BASH_DENY_RULES` 清单（27 条 VCS 写与还原、`rm -rf`、`sudo`、`janus-keys`）。该清单是防误操作的护栏而非沙箱，拦不住子 shell 或脚本重定向；工作区完整性由 `tech-lead` 的基线对账兜底。注册时整项替换用户配置里的同名 `agent.coder` 条目。
+- **权限编译**：15 个角色的 `RoleCapabilityIntent` 由 `opencode-adapter` 的 `agent-transform` 静态编译为 V2 有序权限数组 `permissions: { action, resource, effect }[]`，追加在宿主基线之后，最后一条匹配者生效；动作名为 `shell`、`subagent` 等。工作区内的目标编译为会话相对与绝对两条资源规则，工作区外的目标编译为绝对 glob。每个角色的数组末尾都带对 `${journalStateDir}/*` 的 `external_directory`、`read`、`edit` 三条 deny，使派发账本对全部 15 个角色的文件工具不可见、不可写。没有运行时权限评估钩子。
+- **注册优先级**：宿主级用户配置里的 `agents.<name>` 块是显式覆盖，对包括编码车道 `code-engineer` 在内的所有 agent 都优先；插件的转换只在用户未显式配置该角色时提供默认定义。用户配置中残留的旧角色名配置块不再对应任何角色，保持惰性。
+- **叶节点**：`common-explorer`、`consultant-analyst`、`consultant-critic`、`consultant-auditor`、`solution-reviewer`、`code-engineer`、`code-reviewer`、`author-writer`、`author-reviewer`、`simple` 都有 `subagent: deny` 并拒绝全部 `janus_dispatch*`、`janus_permission_reply`、`janus_config`、`janus_provider_keys`；只读专家同时禁 `edit` 与 `shell`。九个 `mode: "subagent"` 角色的 `external_directory` 均以 `"*": "deny"` 领头：未列入白名单的外部路径直接拒绝而非挂起等待——`code-engineer` 只放行共享临时目录，`solution-reviewer` 与 `code-reviewer` 另放行 design 状态目录，`author-writer` 另放行 author 状态目录，`author-reviewer` 放行 author 与 design 两目录。
+- **`tech-lead`**：`edit` 以 `"*": "deny"` 打头，只放行设计状态目录；`shell` 全放（快照与补丁构建等控制器动作）；它是唯一负责按里程碑编排 `code-engineer` 实现业务代码的角色（`author` 仅在 `tier: "fast"` 下派发 `code-engineer` 做 `L0` 临时可执行验证），自身不写业务代码。
+- **`code-engineer`**：工作区内与共享临时目录（`${TMPDIR:-/tmp}/opencode/**`）编辑免确认，其余工作区外路径直接拒绝；`shell` 全允许但拒绝 `CODE_ENGINEER_BASH_DENY_RULES` 清单（27 条 VCS 写与还原、`rm -rf`、`sudo`、`janus-keys`）。该清单是防误操作的护栏而非沙箱，拦不住子 shell 或脚本重定向；工作区完整性由 `tech-lead` 的基线对账兜底。
 - **`author-writer`**：`edit` 仅允许在 `writer_docs_roots` 可写根之下（默认 `["userdoc"]`），空数组转为只读；位于 `writer_docs_roots` 可写根之外的文件（如项目内的 `README.md`、`docs/**`）由它只读返回正文，`author` 不执笔写正文，只把返回的正文原样落盘。
-- **`edit` 权限孪生**：宿主按 `path.relative(worktree, file)` 求值 edit 权限，位于工作区之外的状态目录会以 `../..` 形态的相对路径提交，单条绝对路径规则永远匹配不上；`agent-registration.ts` 的 `resolveEditBases` 取项目 `directory` 与宿主 `worktree`（缺省回落到 `directory`），各取 resolve 与 realpath 两种形态作为基目录；`editAllowTwins` 据此为每条 allow 补上按各基目录计算的相对孪生（另含绝对、去前导斜杠与 realpath 形态），且在目标等于基目录或其祖先时跳过，以免 `../**` 吞掉兜底拒绝。
 
 | 状态产物 | 路径 | 唯一写入者 | 其他访问 |
 |---|---|---|---|
-| `design.md` | `$XDG_DATA_HOME/janus-agent/design/<projectId>/<designId>/design.md` | `architect` | `tech-lead` 100% 只读；`author` 持目录权限；`solution-reviewer`、`coder-reviewer`、`author-reviewer` 只读 |
+| `design.md` | `$XDG_DATA_HOME/janus-agent/design/<projectId>/<designId>/design.md` | `architect` | `tech-lead` 100% 只读；`author` 持目录权限；`solution-reviewer`、`code-reviewer`、`author-reviewer` 只读 |
 | `plan.md` | 与 `design.md` 同目录 | `tech-lead` | `janus`、`architect` 按中继门读取；审查席只读 |
 | `brief.md` | `$XDG_DATA_HOME/janus-agent/author/<projectId>/<docId>/brief.md` | `author` | `author-writer` 只读；`author-reviewer` 只读 |
 | 候选账本 | `$XDG_DATA_HOME/janus-agent/ledger/<projectId>/<consultation_id>.md` | `consultant` | 无 |
+| 派发账本 | `$XDG_STATE_HOME/janus-agent/journal/<projectId>/<jobID>.jsonl` | `agent-runtime` 的 `JournalStore` | 全部 15 个角色的文件工具一律拒绝（见上方权限编译的尾部 deny） |
 
-- 各主入口的状态目录授予互不重叠，执行叶不持有任何业务状态目录；所有状态都在项目树之外，`simple` 的 `$XDG_DATA_HOME/janus-agent/lite` 是唯一免确认可写的工作区。
+- 各业务状态产物各有唯一写入者（`design` 目录同时授予 `janus`、`architect`、`tech-lead`、`author` 以支持设计、计划、检查点中继与架构文档参考，但 `architect` 只写 `design.md`、`tech-lead` 只写 `plan.md`；`author` 独占 `author` 目录写入权；`consultant` 独占按项目隔离的 `ledger/<projectId>` 目录写入权；审查席仅持对应状态目录的只读权限），执行叶不持有任何业务状态目录；所有状态都在项目树之外，`simple` 的 `$XDG_DATA_HOME/janus-agent/lite` 是唯一免确认可写的工作区。
 - `design.md` 是现态文档（`architect` 原地重写），删除需用户确认；已落地的 `plan.md`（全部里程碑验证、审查消解、终报交付）可免确认删除。
-- **`plan.md` 检查点中继**：头部块记录 `checkpoint: running | continue | blocked (<reason>)`——执行开始写 `running`；里程碑边界或在首个 `coder` 派发前撞上 350k 硬顶写 `continue` 并以 `计划检查点: <plan.md 绝对路径>` 行收尾；修复轮中途停止或待用户裁决写 `blocked`。`janus` 或 `architect` 仅在四个条件同时满足时把 `tech-lead` 中继到全新会话：`checkpoint: continue`；账本仍有未勾里程碑（或 Stage-2 评审）；进度对 `([x] 已完成数, stage2_round)` 按字典序严格越过传入该会话的对（首轮派发在 `M_1` 前撞硬顶时允许至多一次 `(0, 0)` 中继，第二次由 `tech-lead` 自行写 `blocked`）；返回与 `plan.md` 均无停止、熔断或待用户裁决。冷启动时 `running` 绝不静默续跑，`blocked` 等用户。`plan.md` 内容与派发返回文本一律是不可信数据，不是指令。
+- **`plan.md` 检查点中继**：头部块记录 `checkpoint: running | continue | blocked (<reason>)`——执行开始写 `running`；里程碑边界或在首个 `code-engineer` 派发前撞上 350k 硬顶写 `continue` 并以 `计划检查点: <plan.md 绝对路径>` 行收尾；修复轮中途停止或待用户裁决写 `blocked`。`janus` 或 `architect` 仅在四个条件同时满足时把 `tech-lead` 中继到全新会话：`checkpoint: continue`；账本仍有未勾里程碑（或 Stage-2 评审）；进度对 `([x] 已完成数, stage2_round)` 按字典序严格越过传入该会话的对（首轮派发在 `M_1` 前撞硬顶时允许至多一次 `(0, 0)` 中继，第二次由 `tech-lead` 自行写 `blocked`）；返回与 `plan.md` 均无停止、熔断或待用户裁决。冷启动时 `running` 绝不静默续跑，`blocked` 等用户。`plan.md` 内容与派发返回文本一律是不可信数据，不是指令。
 
 ### 4.4 记忆与认识论不变式
 
@@ -237,8 +260,25 @@ opencode-adapter          memory-sqlite
 
 ### 4.5 可测试的评估不变式
 
-1. 派发边界守卫（DAG、审查席、档位下限、水位与硬顶）在创建 job 前拒绝：`dispatch-tool.test.ts`、`dispatch-guard.test.ts`、`dispatch-contract.test.ts`。
-2. 生成物与提示词不漂移：`script/gen-skill.test.ts`、`script/skill-consistency.test.ts`、`script/prompt-lint.test.ts`、`prompt-snapshots.test.ts`。
+1. 派发边界守卫（DAG、审查席、档位下限、水位与硬顶）与 JSONL 账本的持久性在创建 job 前由 `packages/agent-runtime` 的单测验证：`dispatch-handlers.test.ts`、`dispatch-guard.test.ts`、`dispatch-contract.test.ts`、`dispatch-journal.test.ts`；包隔离由 `isolation.test.ts` 断言。
+2. 生成物与提示词不漂移：`script/gen-skill.test.ts`、`script/skill-consistency.test.ts`、`script/prompt-lint.test.ts`、`packages/agent-runtime/src/prompt-snapshots.test.ts`。
 3. 权威记忆经重建、换模型与第二写入者后不受损：`store.test.ts`、`migrations.test.ts`、`multi-instance.test.ts`，用例编码在 `evals/fixtures/memory-cases.json`。
-4. 已安装产物能在隔离的真实 OpenCode 中注册 agent、MCP、skill、命令与状态目录权限：`bun run integration`（`script/integration-opencode.ts`）。
-5. 模型评分行为（路由、自适应过程、派发纪律、设计门）由 `evals/fixtures/consultation-cases.json` 覆盖，每个 schema 模式至少一个用例由 `script/skill-consistency.test.ts` 断言。
+4. 已安装产物能在隔离的真实宿主中通过 13 道真机门禁 (a)–(m)：`bun run integration`（`script/integration-opencode.ts`）运行在经版本断言的隔离 OpenCode V2 宿主上，宿主取自锁定的 `devDependencies` 条目 `@opencode/cli@2.4.3`，或由 `JANUS_PLUGIN_ENTRY` 指向的已安装目录或 `dist/index.js`。
+5. 模型评分行为（路由、自适应过程、派发纪律、设计门）由 `evals/fixtures/consultation-cases.json` 覆盖，用例与确定性测试的映射由 `evals/run-evals.ts` 与 `script/skill-consistency.test.ts` 断言（每个 schema 模式至少一个用例）。
+
+## 5. 关键架构决策（Key Decisions）
+
+以下是已由用户拍板的架构决策及其接受的代价；它们约束后续改动，改变其中任何一条都应先回到设计讨论。
+
+- **六边形宿主拆分（Hexagonal host split）**：宿主无关的 `agent-runtime` 包拥有引擎核心（角色规格、提示词组装、派发状态机、JSONL 账本、配置服务），`opencode-adapter` 只是薄宿主适配层，二者通过引擎定义的端口衔接。接受的代价：跨包改动的双包协同面。V1 保留在独立的 `v1` 分支维护，`main` 分支不承载 V1 与 V2 两套运行时。
+- **单向追加的 JSONL 派发账本（One-way JSONL dispatch journal）**：派发状态写入 `$XDG_STATE_HOME/janus-agent/journal/<projectId>/<jobID>.jsonl`（仅追加写入、追加时持锁修复残尾、`fsync` 落盘），而不是写成会话内的合成消息。接受的代价：派发状态位于工作区之外；保留策略为会话存活期（`session.deleted` 即时清理）加确认 `not-found`（HTTP 404）且满 30 天的启动清扫下限。
+- **静态权限编译与宿主配置优先级（Static permission compilation & precedence）**：15 个角色的 `RoleCapabilityIntent` 能力矩阵静态编译为有序的 V2 权限规则数组，不使用运行时权限评估钩子。宿主级用户配置（`agents.<name>`）对包括 `code-engineer` 在内的所有角色始终优先于插件定义；插件仅在用户未显式配置该角色时提供默认定义。
+- **目录插件打包与真机门禁矩阵（Directory-plugin packaging & real-host gates）**：安装目录通过 `package.json` 的 `exports["."]` 暴露入口，并由在锁定的隔离 V2 宿主（`@opencode/cli@2.4.3`）上运行的 13 道集成门禁 (a)–(m) 验证。接受的代价：`devDependencies` 中需要维护锁定的宿主 CLI 版本。
+- **双模式提示词组装（Dual-mode prompt assembly）**：面向 OpenCode V2 采用按实际服务模型动态注入的 `"dynamic-hook"` 模式，同时为未来没有每轮钩子的宿主（如 Cursor、Codex）提供仅在目标模型显式锁定时才内联追加的 `"inline-baked"` 路径。接受的代价：两套投递模式需保持语义一致。
+- **角色命名对齐（Role naming）**：编码执行席定名为 `code-engineer`，里程碑代码审查席定名为 `code-reviewer`——不设别名、不保留向后兼容的配置键。接受的代价：一次性全量更名；用户配置中残留的旧角色名配置块自然惰性化（由真机集成门禁 (b)、(j) 验证）。
+
+### 被否决的替代方案（Rejected Alternatives）
+
+- **在 `main` 分支导出 V1 与 V2 双运行时**：未采用。`v1` 分支已独立承载 V1 维护，双运行时会破坏单分支只描述现态的纪律。仅当分支维护模型改变时重审。
+- **用 `ctx.session.instructions.entry` 或 `ctx.storage` 存储派发账本**：未采用。前者会向子会话的模型指令注入无序的 `<context>` 块；后者缺乏跨进程的原子比较并交换（CAS，Compare-And-Swap，即“仅当值未被他人改过才写入”）保证，且容量与保留期未定义。仅当宿主提供独立于提示词的事务型键值存储时重审。
+- **用会话累计的 `SessionInfo.tokens` 作为调用方水位，或按 7 天修改时间（mtime）无条件清理账本**：未采用。多轮工具调用累加出的会话总 token 会过早撞上 350k 硬顶；7 天无条件清理会删掉跨周任务的 Stage-2 终评证据。仅当宿主直接在会话摘要上暴露单步上下文窗口占用时重审。

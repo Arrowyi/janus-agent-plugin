@@ -7,17 +7,43 @@ try {
   await host.start()
   for (const status of [402, 429]) {
     provider.arm("author-writer", [{ kind: "error", status }])
-    const parent = await host.createParent()
-    await host.api(`/session/${parent}/prompt_async`, { agent: "author-writer", model: { providerID: "fixture", modelID: "author-writer" }, parts: [{ type: "text", text: "controlled error fixture" }] })
+    const parent = (
+      await host.createSession({
+        title: `controlled error ${status}`,
+        agent: "author-writer",
+        model: { providerID: "fixture", id: "author-writer" },
+      })
+    ).id
+    await host.prompt(parent, { text: "controlled error fixture" })
     const deadline = Date.now() + 120000
     let captured = false
     while (Date.now() < deadline) {
       const messages = await host.messages(parent)
-      const error = messages.find((m) => m.info.error !== undefined)?.info.error
-      if (error !== undefined) { console.log(JSON.stringify({ status, error })); captured = true; break }
+      const error = messages
+        .map((message) => (message as Record<string, unknown>)["error"])
+        .find((candidate) => candidate !== undefined)
+      if (error !== undefined) {
+        console.log(JSON.stringify({ status, error }))
+        captured = true
+        break
+      }
       await Bun.sleep(500)
     }
-    if (!captured) console.log(JSON.stringify({ status, terminal_error: "absent", provider_requests: provider.counts.get("author-writer") }))
-    await host.api(`/session/${parent}/abort`, {})
+    if (!captured) {
+      console.log(
+        JSON.stringify({
+          status,
+          terminal_error: "absent",
+          provider_requests: provider.counts.get("author-writer"),
+        }),
+      )
+    }
+    await host.interrupt(parent)
   }
-} finally { try { await host.cleanup() } finally { provider.stop() } }
+} finally {
+  try {
+    await host.cleanup()
+  } finally {
+    provider.stop()
+  }
+}

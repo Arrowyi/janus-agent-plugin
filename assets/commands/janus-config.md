@@ -33,9 +33,9 @@ User arguments: $ARGUMENTS
 - `10` / `key` / `密钥`: "Provider keys" overview. `key <provider>`: that provider's detail page. `切换 <provider> <name>` / `use <provider> <name>`: "Switch a key". `搜索 <关键字>` (in the key context): `janus_provider_keys` `search`.
 - `帮助` / `help` / `?`: "Help".
 - `退出` / `exit` / `0`: exit.
-- Any other free text: map it to the above by meaning. Examples: `关掉 author-writer` → set `author_writer_enabled` false; `coder 用 acme/x` → set `coder_model` `acme/x`; `深度档的反证者开 3 个` → set `tier_role_caps.deep.consultant_critic` 3. Ask one question only when it is genuinely ambiguous.
+- Any other free text: map it to the above by meaning. Examples: `关掉 author-writer` → set `author_writer_enabled` false; `code-engineer 用 acme/x` → set `code_engineer_model` `acme/x`; `深度档的反证者开 3 个` → set `tier_role_caps.deep.consultant_critic` 3. Ask one question only when it is genuinely ambiguous.
 
-Role names accept Chinese short forms: `入口`=janus, `快答`=simple, `顾问`=consultant, `架构`=architect, `主控`=tech-lead, `编码`=coder, `文档`=author, `检索`=common-explorer, `分析`=consultant-analyst, `反证`=consultant-critic, `审查`=coder-reviewer, `方案审查`=solution-reviewer, `审计`=consultant-auditor, `写作`=author-writer, `审稿`=author-reviewer. `轻量`/`初级`/`机械` name the coder's `fast` tier (configurable at `tier_models.fast.coder`), not a separate role. A role's fields use its name with `-` turned into `_`: `<role>_enabled`, `<role>_agent`, `<role>_model`. `consultant` has no `_enabled` field.
+Role names accept Chinese short forms: `入口`=janus, `快答`=simple, `顾问`=consultant, `架构`=architect, `主控`=tech-lead, `编码`=code-engineer, `文档`=author, `检索`=common-explorer, `分析`=consultant-analyst, `反证`=consultant-critic, `审查`=code-reviewer, `方案审查`=solution-reviewer, `审计`=consultant-auditor, `写作`=author-writer, `审稿`=author-reviewer. `轻量`/`初级`/`机械` name the code-engineer's `fast` tier (configurable at `tier_models.fast.code-engineer`), not a separate role. A role's fields use its name with `-` turned into `_`: `<role>_enabled`, `<role>_agent`, `<role>_model`. `consultant` has no `_enabled` field.
 
 ## Main menu
 
@@ -143,9 +143,9 @@ Output:
 - Examples:
   - `/janus-config`
   - `/janus-config 2`
-  - `/janus-config 查看 coder_model`
+  - `/janus-config 查看 code_engineer_model`
   - `/janus-config 设 author_writer_enabled false`
-  - `/janus-config 设 mode_models.design.coder-reviewer provider/model`
+  - `/janus-config 设 mode_models.design.code-reviewer provider/model`
   - `/janus-config 清除 team_caps.round_cap`
   - `/janus-config 已改`
   - `/janus-config 校验`

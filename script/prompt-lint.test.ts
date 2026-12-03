@@ -31,7 +31,7 @@ const DEFAULT_AGENT_BUDGET = 1500
 // Word budgets are soft anti-bloat guardrails, not rigid dogma: guarantee prompt quality and rule clarity first, then optimize word count; raise a budget deliberately when compression would hurt clarity.
 const AGENT_BUDGETS: Record<string, number> = {
   "consultant.md": 4500,
-  "coder.md": 3600,
+  "code-engineer.md": 3600,
   "tech-lead.md": 3600,
   // architect.md: the gated 计划检查点 relay rule — with its untrusted-data guard and the
   // self-limiting (0, 0) carve-out bound — is dense dispatch-safety content; compression would cut rules.
@@ -39,7 +39,7 @@ const AGENT_BUDGETS: Record<string, number> = {
   // (decision packet + design.md path-or-none token + repo paths-or-none token),
   // plus the input-ready explorer/auditor ordering and the write-before-review turn boundary.
   "architect.md": 1710,
-  // author.md: the evidence-gathering step carries the input-ready critic/coder
+  // author.md: the evidence-gathering step carries the input-ready critic/code-engineer
   // sequencing; compression would blur when each dispatch may fire.
   "author.md": 1530,
 }
@@ -260,8 +260,8 @@ describe("prompt layering discipline", () => {
     /\bconsultant-critic\b/i,
     /\bconsultant-auditor\b/i,
     /\bsolution-reviewer\b/i,
-    /\bcoder\b/i,
-    /\bcoder-reviewer\b/i,
+    /\bcode-engineer\b/i,
+    /\bcode-reviewer\b/i,
     /\bauthor-writer\b/i,
     /\bauthor-reviewer\b/i,
   ]
@@ -315,7 +315,7 @@ describe("prompt layering discipline", () => {
       "把握：",
     ]
 
-    for (const file of ["tech-lead.md", "solution-reviewer.md", "coder.md", "coder-reviewer.md"]) {
+    for (const file of ["tech-lead.md", "solution-reviewer.md", "code-engineer.md", "code-reviewer.md"]) {
       const text = await readText(join(ASSETS, "agents", file))
       for (const marker of markers) {
         if (text.includes(marker)) {

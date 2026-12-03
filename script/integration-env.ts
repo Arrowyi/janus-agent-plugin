@@ -1,10 +1,10 @@
 /**
- * Clean-room environment builder for the OpenCode integration proof.
+ * Clean-room environment builder for the OpenCode V2 integration proof.
  *
  * Produces a child-process environment that isolates HOME / XDG paths and
  * scrubs developer-local configuration overrides and external skill sources.
- * The explicit `plugin` entry in the generated opencode.json remains the only
- * way the plugin is loaded; `OPENCODE_PURE` is intentionally avoided.
+ * V2 loads plugins from the `plugins` config array; the clean-room env keeps
+ * the explicit plugin directory as the only way the plugin is loaded.
  */
 
 export type SandboxPaths = {
@@ -17,7 +17,7 @@ export type SandboxPaths = {
 
 /**
  * Environment keys that can bridge back to the developer machine and must be
- * removed before spawning the OpenCode server under test.
+ * removed before spawning the OpenCode V2 server under test.
  */
 export const CLEANROOM_BLOCKED_KEYS = [
   "JANUS_CONFIG",
@@ -27,15 +27,17 @@ export const CLEANROOM_BLOCKED_KEYS = [
   "OPENCODE_PURE",
   "OPENCODE_DISABLE_DEFAULT_PLUGINS",
   "OPENCODE_DISABLE_PROJECT_CONFIG",
+  "OPENCODE_SERVER_PASSWORD",
 ] as const
 
 /**
- * Build a sanitized environment for the OpenCode child process.
+ * Build a sanitized environment for the OpenCode V2 child process.
  *
  * - Sandboxes HOME and XDG_* to the supplied paths.
  * - Disables autoupdate, model fetching, and external skill loading.
- * - Removes any parent env keys that point to developer-local config.
- * - Preserves everything else, including `JANUS_PLUGIN_ENTRY`.
+ * - Removes any parent env keys that point to developer-local config or a
+ *   leaked server password (the host module sets its own).
+ * - Preserves everything else.
  */
 export function buildCleanRoomEnv(
   parent: NodeJS.ProcessEnv,

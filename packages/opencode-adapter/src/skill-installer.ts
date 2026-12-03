@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
-import { resolveAsset } from "./asset-paths.ts"
+import { resolveAsset } from "@janus-agent/agent-runtime"
 
 const USER_MODIFIED_MARKER = "<!-- user-modified -->"
 

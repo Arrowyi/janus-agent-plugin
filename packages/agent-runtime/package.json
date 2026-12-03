@@ -1,0 +1,12 @@
+{
+  "name": "@janus-agent/agent-runtime",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Host-neutral runtime primitives shared by the Janus agent family: asset path resolution, memory namespaces, JSONC handling, the plugin config schema/catalog/editor, and the config action service.",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@janus-agent/consultation-core": "workspace:*",
+    "jsonc-parser": "^3.3.1",
+    "zod": "^3.25.76"
+  }
+}

@@ -1,7 +1,7 @@
 import { chmod, copyFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
-import { stripJsonc } from "./jsonc.ts"
+import { stripJsonc } from "@janus-agent/agent-runtime"
 import { resolveOpencodeConfigDir } from "./skill-installer.ts"
 
 /**

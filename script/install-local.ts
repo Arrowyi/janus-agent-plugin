@@ -22,7 +22,7 @@ import {
   installModelsCommand,
   pruneRetiredCommands,
 } from "../packages/opencode-adapter/src/command-installer.ts"
-import { loadPluginConfig } from "../packages/opencode-adapter/src/plugin-config.ts"
+import { loadPluginConfig } from "@janus-agent/agent-runtime"
 import { resolveOpencodeConfigDir } from "../packages/opencode-adapter/src/skill-installer.ts"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -31,6 +31,7 @@ const DIST_DIR = join(repoRoot, "dist")
 const ASSETS_DIR = join(repoRoot, "assets")
 
 export const REQUIRED_INSTALLED_FILES = [
+  "package.json",
   "dist/index.js",
   "dist/memory-mcp-server.js",
   "dist/janus-keys.js",
@@ -40,13 +41,13 @@ export const REQUIRED_INSTALLED_FILES = [
   "assets/agents/consultant.md",
   "assets/agents/architect.md",
   "assets/agents/tech-lead.md",
-  "assets/agents/coder.md",
+  "assets/agents/code-engineer.md",
   "assets/agents/author.md",
   "assets/agents/common-explorer.md",
   "assets/agents/consultant-analyst.md",
   "assets/agents/consultant-critic.md",
   "assets/agents/consultant-auditor.md",
-  "assets/agents/coder-reviewer.md",
+  "assets/agents/code-reviewer.md",
   "assets/agents/solution-reviewer.md",
   "assets/agents/author-writer.md",
   "assets/agents/author-reviewer.md",
@@ -130,21 +131,38 @@ function stage(installRoot: string): void {
   cpSync(ASSETS_DIR, join(installRoot, "assets"), { recursive: true })
 }
 
+/**
+ * The staged install-root manifest. V2 loads a local plugin only from a
+ * directory whose `package.json` carries `exports["."]` resolving to the
+ * plugin entry (`main` is ignored), so both fields ship together.
+ */
+export interface InstallPackageManifest {
+  readonly name: string
+  readonly version: string
+  readonly type: "module"
+  readonly main: string
+  readonly exports: { readonly ".": string }
+  readonly private: true
+}
+
+export const PLUGIN_ENTRY = "./dist/index.js"
+
+export function installPackageManifest(version: string): InstallPackageManifest {
+  return {
+    name: "@janus-agent/opencode-adapter",
+    version,
+    type: "module",
+    main: "dist/index.js",
+    exports: { ".": PLUGIN_ENTRY },
+    private: true,
+  }
+}
+
 function writeManifests(installRoot: string): void {
   const version = readPackageVersion()
   writeFileSync(
     join(installRoot, "package.json"),
-    `${JSON.stringify(
-      {
-        name: "@janus-agent/opencode-adapter",
-        version,
-        type: "module",
-        main: "dist/index.js",
-        private: true,
-      },
-      null,
-      2,
-    )}\n`,
+    `${JSON.stringify(installPackageManifest(version), null, 2)}\n`,
   )
   writeFileSync(
     join(installRoot, "build-meta.json"),
@@ -200,12 +218,49 @@ async function syncCommands(): Promise<void> {
   console.log(`synced commands into ${join(resolveOpencodeConfigDir(process.env), "commands")}`)
 }
 
-function missingFiles(installRoot: string): string[] {
-  return REQUIRED_INSTALLED_FILES.filter((rel) => !existsSync(join(installRoot, rel)))
+/**
+ * Verify the staged install is complete and V2-loadable: every required file
+ * exists, and the staged `package.json` carries both `main` and the
+ * `exports["."]` the directory loader resolves. Returns one problem per line;
+ * empty means the manifest is sound.
+ */
+export function verifyInstalledManifest(installRoot: string): string[] {
+  const problems: string[] = []
+  for (const rel of REQUIRED_INSTALLED_FILES) {
+    if (!existsSync(join(installRoot, rel))) problems.push(`missing: ${rel}`)
+  }
+
+  const packagePath = join(installRoot, "package.json")
+  if (existsSync(packagePath)) {
+    try {
+      const manifest = JSON.parse(readFileSync(packagePath, "utf8")) as {
+        main?: unknown
+        exports?: Record<string, unknown>
+      }
+      if (manifest.main !== "dist/index.js") {
+        problems.push(`package.json main must be "dist/index.js"`)
+      }
+      if (manifest.exports?.["."] !== PLUGIN_ENTRY) {
+        problems.push(`package.json exports["."] must be "${PLUGIN_ENTRY}"`)
+      }
+    } catch (error) {
+      problems.push(
+        `package.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+  return problems
+}
+
+/** The `"plugins"` config hint: V2 takes the install directory, not the entry file. */
+export function pluginsConfigHint(installRoot: string): string {
+  return `  "plugins": ${JSON.stringify([installRoot])}`
 }
 
 async function main(): Promise<void> {
-  const installRoot = resolveInstallRoot(process.env)
+  // V2 takes the install directory, so keep the printed hint absolute even when
+  // JANUS_INSTALL_DIR is relative.
+  const installRoot = resolve(resolveInstallRoot(process.env))
   console.log(`install root: ${installRoot}`)
 
   await runBuild()
@@ -213,10 +268,10 @@ async function main(): Promise<void> {
   writeManifests(installRoot)
   const shim = writeKeysShim(installRoot)
 
-  const missing = missingFiles(installRoot)
-  if (missing.length > 0) {
+  const problems = verifyInstalledManifest(installRoot)
+  if (problems.length > 0) {
     console.error("FAIL: installed artifact is incomplete:")
-    for (const rel of missing) console.error(`  missing: ${rel}`)
+    for (const problem of problems) console.error(`  ${problem}`)
     process.exit(1)
   }
   await syncCommands()
@@ -228,8 +283,8 @@ async function main(): Promise<void> {
   console.log(`  ${shim} help`)
   console.log(`  alias janus-keys='${shim}'   # add to ~/.zshrc to type just janus-keys`)
   console.log("")
-  console.log("Point your OpenCode config at the installed bundle:")
-  console.log(`  "plugin": ["${entry}"]`)
+  console.log("Point your OpenCode config at the installed plugin directory:")
+  console.log(pluginsConfigHint(installRoot))
   console.log("")
   console.log("Verify the installed artifact:")
   console.log(`  JANUS_PLUGIN_ENTRY=${entry} bun run integration`)

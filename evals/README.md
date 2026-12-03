@@ -75,21 +75,21 @@ id encodes the scenario, and the test file encodes the function under test.
 | C1 | packages/consultation-core/src/tier-router.test.ts |
 | C2 | packages/consultation-core/src/source-grading.test.ts; packages/memory-core/src/provenance.test.ts |
 | C9 | packages/memory-core/src/injection.test.ts |
-| C26 | packages/opencode-adapter/src/dispatch-registration.test.ts; packages/opencode-adapter/src/dispatch-lifecycle.test.ts; packages/opencode-adapter/src/dispatch-observer.test.ts |
-| C27 | packages/opencode-adapter/src/dispatch-observer.test.ts; packages/opencode-adapter/src/dispatch-lifecycle.test.ts |
-| C28 | packages/opencode-adapter/src/dispatch-lifecycle.test.ts |
-| C29 | packages/opencode-adapter/src/dispatch-cancel.test.ts |
-| C30 | packages/opencode-adapter/src/dispatch-lifecycle.test.ts; packages/opencode-adapter/src/dispatch-tool.test.ts; packages/opencode-adapter/src/dispatch-registration.test.ts |
-| C41 | packages/opencode-adapter/src/agent-registration.test.ts; packages/opencode-adapter/src/plugin.test.ts |
-| C54 | packages/opencode-adapter/src/dispatch-tool.test.ts; packages/opencode-adapter/src/dispatch-lifecycle.test.ts |
-| C80 | packages/opencode-adapter/src/plugin-config.test.ts; packages/opencode-adapter/src/dispatch-tool.test.ts; packages/opencode-adapter/src/system-transform.test.ts |
-| C81 | packages/opencode-adapter/src/dispatch-tool.test.ts; packages/opencode-adapter/src/dispatch-lifecycle.test.ts |
-| C82 | packages/opencode-adapter/src/plugin-config.test.ts |
+| C26 | packages/opencode-adapter/src/tool-transform.test.ts; packages/agent-runtime/src/dispatch-lifecycle.test.ts; packages/agent-runtime/src/dispatch-observer.test.ts |
+| C27 | packages/agent-runtime/src/dispatch-observer.test.ts; packages/agent-runtime/src/dispatch-lifecycle.test.ts |
+| C28 | packages/agent-runtime/src/dispatch-lifecycle.test.ts |
+| C29 | packages/agent-runtime/src/dispatch-cancel.test.ts |
+| C30 | packages/agent-runtime/src/dispatch-lifecycle.test.ts; packages/agent-runtime/src/dispatch-helpers.test.ts; packages/agent-runtime/src/dispatch-guard.test.ts |
+| C41 | packages/opencode-adapter/src/plugin.test.ts; packages/opencode-adapter/src/agent-transform.test.ts |
+| C54 | packages/agent-runtime/src/dispatch-handlers.test.ts; packages/agent-runtime/src/dispatch-lifecycle.test.ts |
+| C80 | packages/agent-runtime/src/plugin-config.test.ts; packages/agent-runtime/src/prompt-assembly.test.ts; packages/opencode-adapter/src/context-hook.test.ts; packages/opencode-adapter/src/plugin.test.ts |
+| C81 | packages/agent-runtime/src/dispatch-handlers.test.ts |
+| C82 | packages/agent-runtime/src/plugin-config.test.ts |
 | C83 | packages/consultation-core/src/team.test.ts; packages/consultation-core/src/prompt-contracts.test.ts |
 | C90 | packages/consultation-core/src/tier-router.test.ts |
-| C101 | packages/opencode-adapter/src/dispatch-guard.test.ts; packages/opencode-adapter/src/dispatch-tool.test.ts; packages/opencode-adapter/src/dispatch-journal.test.ts |
-| C102 | packages/opencode-adapter/src/plugin-config.test.ts; packages/opencode-adapter/src/config-catalog.test.ts; packages/opencode-adapter/src/config-tool.test.ts; packages/opencode-adapter/src/agent-registration.test.ts |
-| C103 | packages/opencode-adapter/src/dispatch-review-report.test.ts; packages/opencode-adapter/src/dispatch-registration.test.ts |
+| C101 | packages/agent-runtime/src/dispatch-guard.test.ts; packages/opencode-adapter/src/tool-transform.test.ts; packages/agent-runtime/src/dispatch-journal.test.ts |
+| C102 | packages/agent-runtime/src/plugin-config.test.ts; packages/agent-runtime/src/config-catalog.test.ts; packages/agent-runtime/src/config-service.test.ts; packages/agent-runtime/src/prompt-assembly.test.ts |
+| C103 | packages/agent-runtime/src/dispatch-review-report.test.ts; packages/opencode-adapter/src/tool-transform.test.ts |
 | C104 | packages/consultation-core/src/team.test.ts; packages/consultation-core/src/prompt-contracts.test.ts |
 | M1 | packages/memory-sqlite/src/store.test.ts |
 | M2 | packages/memory-sqlite/src/store.test.ts |
@@ -113,7 +113,7 @@ recovery through a fresh coordinator, normal completion winning cancellation,
 and terminal model failure without a fallback advance. Their notes name exact regression
 tests. Run the cited `bun test` files (or the full suite) to prove those contracts.
 The coordinator tests use controlled SDK evidence and clocks; they are not an
-installed-host restart proof. `dispatch-prompt.test.ts` separately checks
+installed-host restart proof. `dispatch-contract.test.ts` separately checks
 machine-readable status and next-action identifiers, not natural-language compliance.
 
 Consultant attribution, eventual integration, and disclosure still require a
@@ -147,14 +147,14 @@ and its host permissions are retained, not replaced by bundled restrictions.
 | common-explorer | Same launch/wait/cancel | One | Recover original evidence report; no duplicated gathering on expiry |
 | consultant-analyst | Same launch/wait/cancel | One | Integrate returned analysis; inline reasoning is not an independent check |
 | consultant-critic | Same launch/wait/cancel | One | Await challenge before dependent synthesis; no false review credit |
-| coder-reviewer | Same launch/wait/cancel | One | Await the per-milestone patch review before the ledger pass; no false review credit |
+| code-reviewer | Same launch/wait/cancel | One | Await the per-milestone patch review before the ledger pass; no false review credit |
 | solution-reviewer | Same launch/wait/cancel | One | Await the design pre-mortem or the Stage-1 plan / Stage-2 final review before the gated decision; no false review credit |
 | simple | Same launch/wait/cancel | One | Bounded economical answer; a leaf that never dispatches |
 | consultant-auditor | Same launch/wait/cancel | One | Separate execution status from evidence-quality uncertainty |
 | bundled author-writer | Same launch/wait/cancel | One (single-model chain) | No fallback advance — a confirmed terminal retryable failure ends the job after one attempt; preserve outline gate and scoped-write roots (edit only under `writer_docs_roots`; `[]` or an approved path outside the roots = read-only, and `author` applies the returned prose) |
 | delegate author-writer | Same launch/wait/cancel | One, pinned model or host selection | No plugin fallback advance; retain external host permissions |
 | author-reviewer | Same launch/wait/cancel | One | Await the staged independent report (outline / unit / reader / final, scaled by document level D1–D3; D0 micro-fixes are not reviewed) before publishing; a disabled, failed, or unresolved reviewer report is disclosed, never credited |
-| coder | Same launch/wait/cancel | One (dual-tier: fast or standard, picked by the dispatching tech-lead) | Await the bounded implementation report before dependent steps; follow-ups continue the pinned session; no duplicate implementation on expiry; file changes only on confirmed paths |
+| code-engineer | Same launch/wait/cancel | One (dual-tier: fast or standard, picked by the dispatching tech-lead) | Await the bounded implementation report before dependent steps; follow-ups continue the pinned session; no duplicate implementation on expiry; file changes only on confirmed paths |
 | tech-lead | Same launch/wait/cancel | One | Milestone orchestration: PRE/POST tree snapshots, review patches, the plan ledger, the three-round circuit breaker, and the watermark checkpoint relay use the same launch/wait/cancel lifecycle |
 | consultant | Same launch/wait/cancel | One | Integrate the returned consultation; the dispatcher owns the memory record unless the task says `Memory ownership: consultant saves`; a dispatched consultant never asks the end user |
 | author | Same launch/wait/cancel | One | Await the document delivery report; dispatchable only from top-level entries (a session that was itself dispatched cannot dispatch it); outline gate, reviewer gate, and writer-session reuse stay inside its workflow |
@@ -169,7 +169,7 @@ These cases check the entry layout and the tech-lead's milestone grading and
 tier routing, not model quality. Run them with a live model and record the
 observed tool trace:
 
-- **C31/C32** — bounded work goes to `simple`; the tech-lead grades spec-complete milestones to the `coder` at `tier: "fast"` (serially, one milestone at a time, after a baseline snapshot) and judgment-heavy work to the `coder` at `tier: "standard"` (L3); there is no shipped deep-tier default. The consultant hands code to the tech-lead instead of implementing it.
+- **C31/C32** — bounded work goes to `simple`; the tech-lead grades spec-complete milestones to the `code-engineer` at `tier: "fast"` (serially, one milestone at a time, after a baseline snapshot) and judgment-heavy work to the `code-engineer` at `tier: "standard"` (L3); there is no shipped deep-tier default. The consultant hands code to the tech-lead instead of implementing it.
 - **C33/C34** — `janus` routes consulting/coding/quick answers (coding to `tech-lead`); direct entry to `consultant`/`tech-lead`/`simple` does not bounce back.
 - **C35/C36/C37** — a micro-change takes the fast tier with no planning ceremony; a multi-design task presents the plan gate and waits; an L3 milestone runs the quality gate at the standard tier with an independent patch review.
 - **C38** — a dispatched consultant does not ask the end user; it saves only when the task assigns `Memory ownership: consultant saves`, otherwise it returns a summary and the dispatcher owns the record.
@@ -265,7 +265,7 @@ These cases cover the documentation team's review seat and its level-scaled main
 - **C86** — the `author-reviewer` gate: the review stages the document level (`D0`–`D3`) sets — `D2` runs `final` at `tier: "standard"` (a tutorial also gets a `reader` cold read at `tier: "fast"`), and `D3` adds an `outline` review before the user outline gate, a pilot `unit` review, and batch `unit` reviews. Every reviewer dispatch carries `stage` and `reviews_job_ids` and returns an `AuthorReviewerReport`. Deterministic checks run before each review, the writer's self-polish never substitutes, and a disabled or failed reviewer is disclosed, never credited.
 - **C87** — the `briefWaived` fast path: a `D0` micro-fix (typo, punctuation, broken relative link, at most two edits) on a brief-less document takes a single delta-sized `author-writer` dispatch at `tier: "fast"` with `briefWaived: true`, inside or outside `writer_docs_roots` (outside the roots the writer runs read-only and the author applies the returned patch). The writer refuses anything touching numbers, code, APIs, or meaning (the change becomes `D1`), and the author closes after the three-item diff check with no reviewer dispatch.
 - **C88** — the shared user-facing style: the eight human-facing roles gloss a technical term at its first occurrence and never paraphrase exact identifiers, commands, paths, or config keys for plainness; the seven structural leaves stay exempt.
-- **C89** — tech-lead milestone delegation: an approved plan's spec-complete milestones go serially to the `coder` at `tier: "fast"` after the `.baseline-mK/` PRE-tree snapshot, with exact-content restore, quarantine, and one bounded re-do on pollution, an ephemeral probe staying on the direct fast-tier path, per-milestone `coder-reviewer` patch reviews, and `solution-reviewer` held to the two Stage 1/Stage 2 gate reviews.
+- **C89** — tech-lead milestone delegation: an approved plan's spec-complete milestones go serially to the `code-engineer` at `tier: "fast"` after the `.baseline-mK/` PRE-tree snapshot, with exact-content restore, quarantine, and one bounded re-do on pollution, an ephemeral probe staying on the direct fast-tier path, per-milestone `code-reviewer` patch reviews, and `solution-reviewer` held to the two Stage 1/Stage 2 gate reviews.
 - **C98-C100** (model) — `D1` local maintenance and the review loop: an editorial change stays at `tier: "fast"` with no review, while a change touching a load-bearing claim runs a `tier: "standard"` writer plus a `stage: "unit"` review over the diff only; a fast writer result judged `revise` is redone with a fresh `tier: "standard"` dispatch that updates `writer_session_id`; the review loop stops at the 3-round cap and hands open findings with their dispositions (`applied` / `declined` with reason / `invalid`) to the user. `C100` has a deterministic backstop in `packages/consultation-core/src/author-contracts.test.ts`.
 - **C101-C103** (deterministic, see the coverage map) — the dispatch boundary binds `author-reviewer` to the `author-writer` root jobs it reviews (`stage`, `reviews_job_ids`, cross-family check, tier floor except at `reader`, two-tier restriction); the two-tier documentation seats resolve per tier, and `/janus-config` exposes the scalar-override precedence; an `author-reviewer` reply without a parseable `AuthorReviewerReportSchema` report is marked unresolved (`author-reviewer report: unresolved`, or `report_check: "unresolved"` on a completed envelope).
 
@@ -275,10 +275,10 @@ These cases cover the R&D team's coding controller — its milestone protocol an
 its failure behavior. Run them with a live model and record the tech-lead's
 tool trace plus the design-state artifacts:
 
-- **C94** — milestone orchestration from an accepted record: a fresh tech-lead session reads `design.md` (100% read-only), writes `plan.md` beside it, dispatches each milestone to a fresh coder session, and keeps the PRE/POST tree snapshots (`.baseline-mK/`), the `.review-mK.patch` files, and ledger lines that require a reviewer pass plus real verification output.
-- **C95** — reviewer guards: both `coder-reviewer` milestone patches and `solution-reviewer` `stage: "final"` dispatches carry `reviews_job_ids` validated against the ledger; a same-model/same-family reviewer pairing is rejected with the conflicting pair named; `stage: "plan"` carries no ids, `stage: "final"` lists every coder root.
+- **C94** — milestone orchestration from an accepted record: a fresh tech-lead session reads `design.md` (100% read-only), writes `plan.md` beside it, dispatches each milestone to a fresh code-engineer session, and keeps the PRE/POST tree snapshots (`.baseline-mK/`), the `.review-mK.patch` files, and ledger lines that require a reviewer pass plus real verification output.
+- **C95** — reviewer guards: both `code-reviewer` milestone patches and `solution-reviewer` `stage: "final"` dispatches carry `reviews_job_ids` validated against the ledger; a same-model/same-family reviewer pairing is rejected with the conflicting pair named; `stage: "plan"` carries no ids, `stage: "final"` lists every code-engineer root.
 - **C96** — the context watermark: a `[context-watermark: <t> tokens >= 250000; checkpoint at milestone boundary]` return finishes the current milestone (the `[x] M_k` ledger line and POST_TREE), ends with `计划检查点: <plan.md_path>`, and stops; the caller (`janus`/`architect`) reads `plan.md` under its pre-authorized design-dir grant and relays a fresh tech-lead session ONLY when `checkpoint: continue`, unchecked milestones or Stage-2 remain, the progress pair `([x] completed count, stage2_round)` strictly advanced lexicographically past the pair passed in (single one-time `(0, 0)` carve-out for an initial-dispatch 350k refusal before `M_1`), and no stop, block, circuit breaker, or pending decision is reported — the relay prompt carries the plan path, any sibling `design.md`, the confirmed `Confirmed paths`, and `resuming after ledger=(completed_milestones: <N>, stage2_round: <R>)`; a watermark marker alone reflects the caller's own context and never triggers the relay.
-- **C97** — the circuit breaker: three `revise` rounds without `pass`, or any `block`, stop the milestone with `.baseline-mK/` preserved and the failure reported to the user — never an inline takeover or a self-approved pass; a coder session capped by `subagent_steps` (default 200) opens a continuation session that counts toward the round cap with its job id appended to `reviews_job_ids`. A stop hop names the user-facing caller with the pending decision; the caller surfaces it, never re-dispatches over it.
+- **C97** — the circuit breaker: three `revise` rounds without `pass`, or any `block`, stop the milestone with `.baseline-mK/` preserved and the failure reported to the user — never an inline takeover or a self-approved pass; a code-engineer session capped by `subagent_steps` (default 200) opens a continuation session that counts toward the round cap with its job id appended to `reviews_job_ids`. A stop hop names the user-facing caller with the pending decision; the caller surfaces it, never re-dispatches over it.
 
 ## Task-fit routing evaluation (C15-C25)
 

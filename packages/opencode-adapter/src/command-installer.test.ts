@@ -13,7 +13,7 @@ import {
   installModelsCommand,
   pruneRetiredCommands,
 } from "./command-installer.ts"
-import { resolveAsset } from "./asset-paths.ts"
+import { resolveAsset } from "@janus-agent/agent-runtime"
 
 const directories: string[] = []
 afterEach(async () => {

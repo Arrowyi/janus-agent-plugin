@@ -8,7 +8,7 @@ import {
   installConsultationSkills,
   resolveOpencodeConfigDir,
 } from "./skill-installer.ts"
-import { resolveAsset } from "./asset-paths.ts"
+import { resolveAsset } from "@janus-agent/agent-runtime"
 
 describe("resolveOpencodeConfigDir", () => {
   const savedEnv: Record<string, string | undefined> = {}

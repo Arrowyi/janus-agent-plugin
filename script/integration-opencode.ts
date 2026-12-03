@@ -1,1008 +1,1373 @@
 #!/usr/bin/env bun
 /**
- * Isolated OpenCode integration proof for the janus-agent plugin.
+ * Isolated OpenCode V2 integration proof for the janus-agent plugin.
  *
- * Behavior:
- *   (a) If `opencode` is not on PATH, print a clear SKIP message and exit 0.
- *   (b) Create a temp sandbox dir; set XDG_DATA_HOME / XDG_CONFIG_HOME /
- *       XDG_STATE_HOME / XDG_CACHE_HOME (and HOME) to subdirs of it for the
- *       opencode child process so the real user config/DB is never touched.
- *   (c) Write `<sandbox>/config/opencode/opencode.json` with a `file://`
- *       plugin entry. By default this script builds the bundle and installs it
- *       into a fresh temporary prefix, then points OpenCode at that installed
- *       `dist/index.js`. Override the entry with `JANUS_PLUGIN_ENTRY`
- *       (bare path or `file://` URL) to test another build.
- *   (d) Spawn `opencode serve --port <free>` (a free port is picked via a
- *       short-lived Bun.serve so health polling has a known target; --port 0
- *       is supported by opencode but parsing stdout for the assigned port is
- *       fragile across versions). Wait for readiness via /global/health.
- *   (e) Assert via HTTP: GET /config responds 200 and its JSON contains the
- *       `consultant` agent key, the `author-writer` agent key, and the
- *       `janus-memory` mcp key.
- *   (f) Assert the three consultation skill files and the three janus
- *       command files were installed in the sandbox config directory, and
- *       that the startup prune removed staged retired probes (fingerprint-
- *       bearing, not user-modified) while user-modified and foreign probes
- *       survived.
- *   (g) Assert NOTHING was written into the plugin repo directory during the
- *       run by comparing `git status --porcelain` before and after.
- *   (h) Kill the server, print a PASS/FAIL evidence summary per assertion,
- *       exit non-zero on any FAIL.
- *   (i) Raw JSON-RPC stdio proof (initialize → tools/list over newline-
- *       delimited frames, no MCP SDK import) that the installed memory-mcp
- *       bundle advertises object element schemas for the memory_prepare /
- *       memory_commit items & preferences arrays, using its own JANUS_* temp
- *       sandbox under ${TMPDIR:-/tmp}/opencode/.
+ * `resolveV2Host()` is the flow's FIRST statement: a missing or non-V2 host is
+ * a hard failure, never a SKIP. The flow then boots the version-asserted host
+ * against a deterministic fixture provider, loads the plugin from the
+ * `install:local` directory through its `exports["."]`, and proves the 13
+ * milestone gates against that live host in one run.
  *
- * Run from the repo root:  bun run integration
+ * Gates:
+ *   (a) directory plugin load via exports["."]
+ *   (b) 15-role permission matrix + worktree directory resolution (assumption 6)
+ *   (c) out-of-order msg_ id transcript order
+ *   (d) multi-turn continuation stale-answer rejection
+ *   (e) cold-start busy detection
+ *   (f) compaction before inbox promotion vs first wait after mid-turn compaction
+ *   (g) journal persistence, torn-tail, repair-on-append, session.deleted cleanup, retention sweep
+ *   (h) readCallerContextTokens watermark + cache invalidation
+ *   (i) worktree/workspace tool directory resolution
+ *   (j) user agents.<name> override preservation + code-engineer overwrite
+ *   (k) one-time skill/command install idempotency
+ *   (l) event-stream resubscribe + per-session pull backfill
+ *   (m) per-serving-model adaptation injection + leaf event.tools pruning
  *
- * Self-contained: only Bun builtins (Bun.spawn, Bun.serve, fetch) and
- * node:fs / node:os / node:path.
+ * Self-contained: Bun builtins, node:fs/os/crypto, and the repo's own runtime
+ * packages. Temp artifacts live only under `${TMPDIR:-/tmp}/opencode/**`.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join, relative } from "node:path"
-import { fileURLToPath } from "node:url"
-import { computeProjectId, editAllowTwins } from "../packages/opencode-adapter/src/agent-registration.ts"
-import { resolveBunExecutable } from "../packages/opencode-adapter/src/mcp-registration.ts"
-import { buildCleanRoomEnv } from "./integration-env.ts"
-import { proveDispatchPrimitives } from "./integration-dispatch-primitives.ts"
+import { createHash } from "node:crypto"
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
+import { join } from "node:path"
+
+import {
+  JournalStore,
+  PermissionAskRegistry,
+  computeNamespace,
+  computeProjectId,
+  createPendingAsksProbe,
+  createSystemClock,
+  loadPluginConfig,
+  resolveJournalStateDir,
+  type JournalRecord,
+} from "@janus-agent/agent-runtime"
+
+import { buildAgentDefinitions } from "../packages/opencode-adapter/src/agent-transform.ts"
+import {
+  RetrySchedule,
+  createAskEventSink,
+  createPermissionAdapter,
+  startPermissionEventLoop,
+} from "../packages/opencode-adapter/src/permission-adapter.ts"
+import { createSessionAdapter } from "../packages/opencode-adapter/src/session-adapter.ts"
+import { startRuntimeProvider } from "./integration-runtime-provider.ts"
+import { createRuntimeHost, type RuntimeHost } from "./integration-runtime-host.ts"
+import {
+  createControllableEventDomain,
+  createLivePermissionDomain,
+  createLiveSessionDomain,
+  findTurnToolResult,
+  parseDispatchEnvelope,
+} from "./integration-runtime-driver.ts"
 import {
   type Assertion,
-  gitStatusPorcelain,
-  hasNestedKey,
-  isOpencodeOnPath,
-  pickFreePort,
   resolvePluginEntry,
-  toFileUrl,
-  waitForHealth,
-  authorWriterAssetPathForEntry,
+  resolveV2Host,
+  type ResolvedHost,
 } from "./integration-helpers.ts"
 
-function readAgentPermission(
-  configJson: unknown,
-  agent: string,
-): Record<string, unknown> | undefined {
-  if (typeof configJson !== "object" || configJson === null) return undefined
-  const agentMap = (configJson as Record<string, unknown>)["agent"]
-  if (typeof agentMap !== "object" || agentMap === null) return undefined
-  const entry = (agentMap as Record<string, unknown>)[agent]
-  if (typeof entry !== "object" || entry === null) return undefined
-  const permission = (entry as Record<string, unknown>)["permission"]
-  return typeof permission === "object" && permission !== null
-    ? (permission as Record<string, unknown>)
-    : undefined
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+function textOfParts(content: unknown): string {
+  if (!Array.isArray(content)) return ""
+  return content
+    .flatMap((entry) => {
+      if (typeof entry !== "object" || entry === null) return []
+      const record = entry as Record<string, unknown>
+      return record["type"] === "text" && typeof record["text"] === "string" ? [record["text"]] : []
+    })
+    .join("")
 }
 
-function readAgentPrompt(configJson: unknown, agent: string): string | undefined {
-  if (typeof configJson !== "object" || configJson === null) return undefined
-  const agentMap = (configJson as Record<string, unknown>)["agent"]
-  if (typeof agentMap !== "object" || agentMap === null) return undefined
-  const entry = (agentMap as Record<string, unknown>)[agent]
-  if (typeof entry !== "object" || entry === null) return undefined
-  const prompt = (entry as Record<string, unknown>)["prompt"]
-  return typeof prompt === "string" ? prompt : undefined
-}
-
-/**
- * Resolve the installed memory-mcp bundle sibling of the plugin entry,
- * mirroring resolveMemoryMcpServerEntry's "bundled memory-mcp-server.js
- * sibling first" rule. Returns undefined when the entry is not an installed
- * dist/index.js or the sibling bundle does not exist.
- */
-function resolveMemoryBundlePath(pluginEntry: string): string | undefined {
-  const entryPath = pluginEntry.startsWith("file://") ? fileURLToPath(pluginEntry) : pluginEntry
-  if (!entryPath.endsWith(join("dist", "index.js"))) return undefined
-  const bundle = join(dirname(entryPath), "memory-mcp-server.js")
-  return existsSync(bundle) ? bundle : undefined
-}
-
-type JsonRpcResponse = { readonly id: number; readonly result: unknown }
-
-/**
- * Newline-delimited JSON-RPC response reader over the spawned server's
- * stdout. Returns a waiter function keyed by response id with its own timeout.
- */
-function createStdioJsonRpcReader(stdout: ReadableStream<Uint8Array>): (id: number, timeoutMs: number) => Promise<JsonRpcResponse> {
-  let buffer = ""
-  const waiters = new Map<number, { resolve: (response: JsonRpcResponse) => void; reject: (error: Error) => void }>()
-  const handleLine = (line: string): void => {
-    let message: unknown
-    try {
-      message = JSON.parse(line)
-    } catch {
-      return
-    }
-    if (typeof message !== "object" || message === null) return
-    const record = message as Record<string, unknown>
-    const id = record["id"]
-    if (typeof id !== "number") return
-    const waiter = waiters.get(id)
-    if (waiter === undefined) return
-    waiters.delete(id)
-    if (record["error"] !== undefined && record["error"] !== null) {
-      waiter.reject(new Error(`JSON-RPC error for id ${id}: ${JSON.stringify(record["error"])}`))
-    } else {
-      waiter.resolve({ id, result: record["result"] })
+function toolErrorOf(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined
+  for (const entry of content) {
+    if (typeof entry !== "object" || entry === null) continue
+    const record = entry as Record<string, unknown>
+    if (record["type"] !== "tool") continue
+    const state = record["state"] as Record<string, unknown> | undefined
+    if (state?.["status"] === "error") {
+      const error = state["error"] as Record<string, unknown> | undefined
+      return typeof error?.["message"] === "string" ? error["message"] : JSON.stringify(error)
     }
   }
-  void (async () => {
-    const decoder = new TextDecoder()
-    const reader = stdout.getReader()
-    try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        let newline = buffer.indexOf("\n")
-        while (newline !== -1) {
-          const line = buffer.slice(0, newline).trim()
-          buffer = buffer.slice(newline + 1)
-          if (line.length > 0) handleLine(line)
-          newline = buffer.indexOf("\n")
-        }
-      }
-    } catch {
-      // fall through: stream error rejects pending waiters below
-    } finally {
-      reader.releaseLock()
-    }
-    for (const waiter of waiters.values()) {
-      waiter.reject(new Error("memory-mcp stdout closed before the response arrived"))
-    }
-    waiters.clear()
-  })()
-  return (id, timeoutMs) =>
-    new Promise<JsonRpcResponse>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (waiters.delete(id)) {
-          reject(new Error(`timed out after ${timeoutMs}ms waiting for JSON-RPC response id ${id}`))
-        }
-      }, timeoutMs)
-      waiters.set(id, {
-        resolve: (response) => {
-          clearTimeout(timer)
-          resolve(response)
-        },
-        reject: (error) => {
-          clearTimeout(timer)
-          reject(error)
-        },
-      })
-    })
+  return undefined
 }
 
-/**
- * Spawn the installed memory-mcp bundle exactly the way mcp-registration.ts
- * does ([bun, serverEntry] with JANUS_NAMESPACE), run the raw JSON-RPC stdio
- * handshake (initialize → notifications/initialized → tools/list), and return
- * the listed tools. Always kills the spawned process.
- */
-async function proveMemoryMcpToolsList(bundlePath: string, dataDir: string): Promise<Array<Record<string, unknown>>> {
-  const proc = Bun.spawn([resolveBunExecutable(), bundlePath], {
-    cwd: dataDir,
+function toolStatusOf(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined
+  for (const entry of content) {
+    if (typeof entry !== "object" || entry === null) continue
+    const record = entry as Record<string, unknown>
+    if (record["type"] !== "tool") continue
+    return (record["state"] as Record<string, unknown> | undefined)?.["status"] as string | undefined
+  }
+  return undefined
+}
+
+/** The last assistant message in the turn slice that carries a tool entry. */
+function assistantWithTool(messages: readonly { type: string; content?: unknown }[]): { type: string; content?: unknown } | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message?.type === "assistant" && toolStatusOf(message.content) !== undefined) return message
+  }
+  return undefined
+}
+
+function permissionError(message: string | undefined, token: string): boolean {
+  return message !== undefined && message.includes(token)
+}
+
+function hashFile(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex")
+}
+
+interface MainContext {
+  readonly host: RuntimeHost
+  readonly assertions: Assertion[]
+  readonly provider: ReturnType<typeof startRuntimeProvider>
+  /** The main repo backing the genuine git worktree used by gates (b)/(i). */
+  readonly repoDir: string
+  /** A real `git worktree add` linked checkout inside the cleanroom. */
+  readonly worktreeDir: string
+}
+
+/** Run one hermetic git command (no developer git config can leak in). */
+function git(env: NodeJS.ProcessEnv, cwd: string, args: readonly string[]): void {
+  const proc = Bun.spawnSync(["git", ...args], {
+    cwd,
     env: {
-      ...process.env,
-      JANUS_DATA_DIR: dataDir,
-      JANUS_STATE_DIR: dataDir,
-      JANUS_CACHE_DIR: dataDir,
-      JANUS_NAMESPACE: "integration-opencode",
+      ...env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_SYSTEM: "/dev/null",
+      GIT_AUTHOR_NAME: "Integration",
+      GIT_AUTHOR_EMAIL: "integration@example.invalid",
+      GIT_COMMITTER_NAME: "Integration",
+      GIT_COMMITTER_EMAIL: "integration@example.invalid",
     },
-    stdin: "pipe",
     stdout: "pipe",
-    stderr: "inherit",
+    stderr: "pipe",
   })
-  try {
-    const nextResponse = createStdioJsonRpcReader(proc.stdout)
-    const writeFrame = (message: Record<string, unknown>): void => {
-      proc.stdin.write(`${JSON.stringify(message)}\n`)
-      proc.stdin.flush()
-    }
-    writeFrame({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "integration-opencode", version: "0.0.1" } },
-    })
-    await nextResponse(1, 15000)
-    writeFrame({ jsonrpc: "2.0", method: "notifications/initialized" })
-    writeFrame({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })
-    const listing = await nextResponse(2, 15000)
-    if (typeof listing.result !== "object" || listing.result === null) throw new Error("tools/list returned no result")
-    const tools = (listing.result as Record<string, unknown>)["tools"]
-    if (!Array.isArray(tools)) throw new Error("tools/list returned no tools array")
-    return tools as Array<Record<string, unknown>>
-  } finally {
-    try {
-      proc.kill("SIGTERM")
-    } catch {
-      // process already exited
-    }
-    try {
-      await proc.exited
-    } catch {
-      // exit code of a killed probe process is irrelevant
-    }
+  if (proc.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} failed (exit ${proc.exitCode}): ${proc.stderr.toString()}`)
   }
 }
 
-/**
- * Check one advertised array property on a tools/list entry: it must carry an
- * element schema of type "object" with a non-empty properties record
- * containing requiredKey (the P1 bare-array regression).
- */
-function checkObjectArrayElement(tool: Record<string, unknown>, property: string, requiredKey: string): { pass: boolean; detail: string } {
-  const inputSchema = tool["inputSchema"]
-  if (typeof inputSchema !== "object" || inputSchema === null) return { pass: false, detail: `${property}: no inputSchema` }
-  const properties = (inputSchema as Record<string, unknown>)["properties"]
-  if (typeof properties !== "object" || properties === null) return { pass: false, detail: `${property}: no properties record` }
-  const propertySchema = (properties as Record<string, unknown>)[property]
-  if (typeof propertySchema !== "object" || propertySchema === null) return { pass: false, detail: `${property}: property missing` }
-  if ((propertySchema as Record<string, unknown>)["type"] !== "array") return { pass: false, detail: `${property}: not advertised as array` }
-  const items = (propertySchema as Record<string, unknown>)["items"]
-  if (typeof items !== "object" || items === null) return { pass: false, detail: `${property}: bare array (no element schema)` }
-  if ((items as Record<string, unknown>)["type"] !== "object") return { pass: false, detail: `${property}: element schema is not object` }
-  const elementProperties = (items as Record<string, unknown>)["properties"]
-  if (typeof elementProperties !== "object" || elementProperties === null || Object.keys(elementProperties).length === 0) {
-    return { pass: false, detail: `${property}: element object has no properties` }
-  }
-  if (!(requiredKey in (elementProperties as Record<string, unknown>))) {
-    return { pass: false, detail: `${property}: element properties missing ${requiredKey}` }
-  }
-  return { pass: true, detail: `${property}: object element with ${Object.keys(elementProperties).sort().join(", ")}` }
+/** Construct a genuine git repository + linked worktree under the sandbox. */
+function createRealGitWorktree(host: RuntimeHost): { repoDir: string; worktreeDir: string } {
+  const repoDir = join(host.sandbox, "git-repo")
+  mkdirSync(repoDir, { recursive: true })
+  git(host.env, repoDir, ["-c", "init.defaultBranch=main", "init", "-q"])
+  writeFileSync(join(repoDir, "base.txt"), "base\n")
+  git(host.env, repoDir, ["add", "."])
+  git(host.env, repoDir, ["commit", "-qm", "base"])
+  const worktreeDir = join(host.sandbox, "git-worktree")
+  git(host.env, repoDir, ["worktree", "add", "-q", "-b", "gate-worktree", worktreeDir])
+  return { repoDir, worktreeDir }
 }
 
-async function main(): Promise<void> {
-  const onPath = await isOpencodeOnPath()
-  if (!onPath) {
-    console.log("SKIP: opencode is not on PATH.")
-    console.log("SKIP: The integration test requires opencode to be installed and on PATH.")
-    console.log("SKIP: Install opencode or add it to PATH, then re-run: bun run integration")
-    process.exit(0)
-  }
-  console.log("integration: opencode found on PATH")
-
-  const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "consult-integration-")))
-  const sandboxData = join(sandbox, "data")
-  const sandboxConfig = join(sandbox, "config")
-  const sandboxState = join(sandbox, "state")
-  const sandboxCache = join(sandbox, "cache")
-  const sandboxHome = join(sandbox, "home")
-  const sandboxProj = join(sandbox, "proj")
-  for (const dir of [sandboxData, sandboxConfig, sandboxState, sandboxCache, sandboxHome, sandboxProj]) {
-    mkdirSync(dir, { recursive: true })
-  }
-
-  // Separate isolated sandbox for the memory-mcp stdio proof (kept apart from
-  // the consult-integration sandbox above; cleaned up in the finally block).
-  const opencodeTmpRoot = join(tmpdir(), "opencode")
-  mkdirSync(opencodeTmpRoot, { recursive: true })
-  const memorySandbox = realpathSync(mkdtempSync(join(opencodeTmpRoot, "memory-mcp-integration-")))
-
-  const password = `int-${Math.random().toString(36).slice(2)}`
-  const auth = `Basic ${btoa(`opencode:${password}`)}`
-
-  const pluginEntry = await resolvePluginEntry()
-  const adapterEntry = pluginEntry.entry
-  console.log(`integration: plugin entry = ${adapterEntry}`)
-  const installPrefix = pluginEntry.kind !== "override" ? pluginEntry.prefix : undefined
-  const opencodeConfigDir = join(sandboxConfig, "opencode")
-  mkdirSync(opencodeConfigDir, { recursive: true })
-  const opencodeConfig = {
-    $schema: "https://opencode.ai/config.json",
-    plugin: [toFileUrl(adapterEntry)],
-  }
-  writeFileSync(join(opencodeConfigDir, "opencode.json"), `${JSON.stringify(opencodeConfig, null, 2)}\n`)
-
-  // Stage pruning probes in the sandbox config directory BEFORE the server
-  // starts: the plugin's config hook runs the startup prune, so the probes
-  // prove the D5 pruning behavior against the real startup path. The
-  // fingerprint strings mirror what script/gen-skill.ts emits and what the
-  // command files reference (the janus data root), without naming any
-  // retired command or skill.
-  const sandboxSkillsDir = join(opencodeConfigDir, "skills")
-  const sandboxCommandsDir = join(opencodeConfigDir, "commands")
-  mkdirSync(sandboxSkillsDir, { recursive: true })
-  mkdirSync(sandboxCommandsDir, { recursive: true })
-  const genMarker = "<!-- generated by script/gen-skill.ts from skill-src/"
-  const dataRootFingerprint = "$XDG_DATA_HOME/janus-agent/"
-  const userModified = "<!-- user-modified -->"
-  mkdirSync(join(sandboxSkillsDir, "retired-probe"), { recursive: true })
-  writeFileSync(
-    join(sandboxSkillsDir, "retired-probe", "SKILL.md"),
-    `${genMarker}retired-probe; do not edit -->\njanus-agent\n`,
+export async function runIntegration(): Promise<number> {
+  // FIRST statement: resolve and assert the V2 host. Missing/V1 host throws.
+  const resolvedHost: ResolvedHost = await resolveV2Host()
+  console.log(
+    `integration: V2 host tier=${resolvedHost.tier} version=${resolvedHost.version} binary=${resolvedHost.binary}`,
   )
-  mkdirSync(join(sandboxSkillsDir, "user-probe"), { recursive: true })
-  writeFileSync(
-    join(sandboxSkillsDir, "user-probe", "SKILL.md"),
-    `${userModified}\n${genMarker}user-probe; do not edit -->\njanus-agent\n`,
-  )
-  mkdirSync(join(sandboxSkillsDir, "foreign-skill"), { recursive: true })
-  writeFileSync(join(sandboxSkillsDir, "foreign-skill", "SKILL.md"), "a foreign skill with no install fingerprints\n")
-  writeFileSync(join(sandboxCommandsDir, "janus-retired-probe.md"), `Data root: ${dataRootFingerprint}probe\n`)
-  writeFileSync(join(sandboxCommandsDir, "janus-user-probe.md"), `${userModified}\nData root: ${dataRootFingerprint}probe\n`)
-  writeFileSync(join(sandboxCommandsDir, "foreign-notes.md"), "a foreign file with no janus fingerprints\n")
 
-  const gitBefore = await gitStatusPorcelain()
+  const plugin = resolvePluginEntry()
+  console.log(`integration: plugin install dir = ${plugin.installDir}`)
+  console.log(`integration: plugin entry (exports["."]) = ${plugin.entry}`)
 
+  const provider = startRuntimeProvider()
+  const host = await createRuntimeHost(provider.url, {
+    // code-engineer gets a tiny context so gate (f) can force real auto-compaction;
+    // every other model keeps 1M so reported watermark usage never compacts.
+    modelContextById: { "code-engineer-compact": 1500 },
+    compactionAuto: true,
+    // Register a second real memory server (`janus_memory`) so assumption-7 can
+    // exercise both host-facing tool-name forms on the live host.
+    memoryAliasServer: true,
+    pluginConfigOverrides: {
+      install_skill: true,
+      install_commands: true,
+      memory_enabled: true,
+      model_prompts: { janus: "## FIXTURE ADAPTATION BLOCK\nsentinel-adaptation-janus" },
+    },
+  })
+  const { repoDir, worktreeDir } = createRealGitWorktree(host)
   const assertions: Assertion[] = []
+  const ctx: MainContext = { host, assertions, provider, repoDir, worktreeDir }
 
-  const writerAssetPath = authorWriterAssetPathForEntry(adapterEntry)
-  if (writerAssetPath !== undefined) {
-    const writerAssetExists = existsSync(writerAssetPath)
-    assertions.push({
-      name: "packaged author-writer asset exists in plugin prefix",
-      pass: writerAssetExists,
-      detail: writerAssetExists ? writerAssetPath : `NOT FOUND: ${writerAssetPath}`,
-    })
+  const push = (name: string, pass: boolean, detail: string): void => {
+    assertions.push({ name, pass, detail })
   }
 
-  let proc: ReturnType<typeof Bun.spawn> | null = null
-
   try {
-    const port = pickFreePort()
-    const baseUrl = `http://127.0.0.1:${port}`
-    console.log(`integration: spawning opencode serve on port ${port}`)
+    await host.start()
 
-    const sandboxPaths = {
-      home: sandboxHome,
-      xdgConfigHome: sandboxConfig,
-      xdgDataHome: sandboxData,
-      xdgStateHome: sandboxState,
-      xdgCacheHome: sandboxCache,
-    }
-    const childEnv = buildCleanRoomEnv(process.env, sandboxPaths)
-    childEnv.OPENCODE_SERVER_PASSWORD = password
+    // -- Gate (a): plugin directory load through exports["."] -------------
+    await proveGateA(ctx, plugin, push)
 
-    proc = Bun.spawn(["opencode", "serve", "--port", String(port), "--hostname", "127.0.0.1"], {
-      cwd: sandboxProj,
-      env: childEnv,
-      stdout: "inherit",
-      stderr: "inherit",
+    // -- Gate (b): 15-role matrix, live exclusion, worktree resolution -----
+    await proveGateB(ctx, push)
+
+    // -- Gate (c): out-of-order msg_ id transcript order ------------------
+    await proveGateC(ctx, push)
+
+    // -- Gate (d): continuation stale-answer rejection --------------------
+    await proveGateD(ctx, push)
+
+    // -- Gate (e): cold-start busy detection ------------------------------
+    await proveGateE(ctx, push)
+
+    // -- Gate (f): compaction before promotion / first wait after ---------
+    await proveGateF(ctx, push)
+
+    // -- Gate (g): journal persistence and lifecycle ----------------------
+    await proveGateG(ctx, push)
+
+    // -- Gate (h): caller context watermark + cache invalidation ----------
+    await proveGateH(ctx, push)
+
+    // -- Gate (i): worktree tool directory resolution ---------------------
+    await proveGateI(ctx, push)
+
+    // -- Gate (l): event-stream resubscribe + pull backfill ---------------
+    await proveGateL(ctx, push)
+
+    // -- Gate (m): adaptation injection + leaf tool pruning ---------------
+    await proveGateM(ctx, push)
+
+    // -- Gate (j-c): no config block => plugin-registered lane effective --
+    await proveGateJLaneDefault(ctx, push)
+
+    // -- Gate (k, first half): snapshot installed skills/commands ---------
+    const beforeReload = snapshotInstalled(host)
+
+    // -- Gate (j-a/j-d) + (k, second half): reload with an ordinary
+    // override and a stale `agents.coder` block --------------------------
+    host.setAgents({
+      consultant: { model: "fixture/simple", mode: "primary", description: "FIXTURE-USER-CONSULTANT" },
+      coder: {
+        model: "fixture/simple",
+        mode: "subagent",
+        description: "FIXTURE-STALE-CODER",
+        permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      },
     })
+    await host.restart()
+    console.log("integration: reload mechanism = restart `opencode serve` against the same cleanroom state")
+    await proveGateJReload1(ctx, push)
 
-    const ready = await waitForHealth(`${baseUrl}/global/health`, auth, 30000)
-    if (!ready) {
-      assertions.push({
-        name: "server readiness",
-        pass: false,
-        detail: "opencode serve did not become ready within 30s (check stderr above for errors)",
-      })
-    } else {
-      assertions.push({
-        name: "server readiness",
-        pass: true,
-        detail: `GET /global/health responded 200 (${baseUrl})`,
-      })
-
-      const liteWorkspace = join(sandboxData, "janus-agent", "lite")
-
-      try {
-        const resp = await fetch(`${baseUrl}/config`, { headers: { Authorization: auth } })
-        const status = resp.status
-        assertions.push({
-          name: "GET /config responds 200",
-          pass: status === 200,
-          detail: `status=${status}`,
-        })
-
-        if (status === 200) {
-          const json: unknown = await resp.json()
-          const hasConsultant = hasNestedKey(json, "agent", "consultant")
-          const hasMemoryMcp = hasNestedKey(json, "mcp", "janus-memory")
-          const hasWriter = hasNestedKey(json, "agent", "author-writer")
-          assertions.push({
-            name: "config has consultant agent key",
-            pass: hasConsultant,
-            detail: hasConsultant ? "agent.consultant present" : "agent.consultant MISSING",
-          })
-          assertions.push({
-            name: "config has janus-memory mcp key",
-            pass: hasMemoryMcp,
-            detail: hasMemoryMcp ? "mcp.janus-memory present" : "mcp.janus-memory MISSING",
-          })
-          assertions.push({
-            name: "config has packaged author-writer agent key",
-            pass: hasWriter,
-            detail: hasWriter ? "agent.author-writer present" : "agent.author-writer MISSING",
-          })
-          for (const role of ["simple", "architect", "tech-lead", "author", "coder", "solution-reviewer", "common-explorer", "consultant-analyst", "consultant-critic", "consultant-auditor", "coder-reviewer", "author-writer", "author-reviewer"]) {
-            const present = hasNestedKey(json, "agent", role)
-            assertions.push({
-              name: `config has ${role} agent key`,
-              pass: present,
-              detail: present ? `agent.${role} present` : `agent.${role} MISSING`,
-            })
-          }
-          const hasJanus = hasNestedKey(json, "agent", "janus")
-          assertions.push({
-            name: "config has janus agent key",
-            pass: hasJanus,
-            detail: hasJanus ? "agent.janus present" : "agent.janus MISSING",
-          })
-          const janusPromptCommon = readAgentPrompt(json, "janus")
-          const janusHasCommonPrinciples =
-            janusPromptCommon !== undefined && janusPromptCommon.includes("## Common Operating Principles")
-          assertions.push({
-            name: "installed janus prompt includes common principles",
-            pass: janusHasCommonPrinciples,
-            detail: janusHasCommonPrinciples
-              ? "agent.janus.prompt contains ## Common Operating Principles"
-              : "agent.janus.prompt MISSING ## Common Operating Principles",
-          })
-
-          const designStateDir = join(sandboxData, "janus-agent", "design")
-          const authorStateDir = join(sandboxData, "janus-agent", "author")
-          const ledgerStateDir = join(sandboxData, "janus-agent", "ledger")
-          const projectId = computeProjectId(sandboxProj)
-          const coderExternal = readAgentPermission(json, "coder")?.["external_directory"] as
-            | Record<string, string>
-            | undefined
-          const architectExternal = readAgentPermission(json, "architect")?.["external_directory"] as
-            | Record<string, string>
-            | undefined
-          const janusExternal = readAgentPermission(json, "janus")?.["external_directory"] as
-            | Record<string, string>
-            | undefined
-          const authorExternal = readAgentPermission(json, "author")?.["external_directory"] as
-            | Record<string, string>
-            | undefined
-          const consultantExternal = readAgentPermission(json, "consultant")?.["external_directory"] as
-            | Record<string, string>
-            | undefined
-          const reviewerExternal = readAgentPermission(json, "author-reviewer")?.["external_directory"] as
-            | Record<string, string>
-            | undefined
-          const reviewerPermission = readAgentPermission(json, "author-reviewer")
-          const architectPrompt = readAgentPrompt(json, "architect")
-          const techLeadPrompt = readAgentPrompt(json, "tech-lead")
-          const authorPrompt = readAgentPrompt(json, "author")
-          const janusPrompt = readAgentPrompt(json, "janus")
-          const consultantPrompt = readAgentPrompt(json, "consultant")
-
-          const architectExternalShaped =
-            architectExternal !== undefined &&
-            Object.keys(architectExternal).length === 1 &&
-            architectExternal[`${designStateDir}/**`] === "allow"
-          assertions.push({
-            name: "architect grants external access to exactly the design state dir",
-            pass: architectExternalShaped,
-            detail: architectExternalShaped
-              ? "exactly the design state dir"
-              : `unexpected architect external_directory: ${JSON.stringify(architectExternal)}`,
-          })
-          const janusExternalShaped =
-            janusExternal !== undefined &&
-            Object.keys(janusExternal).length === 1 &&
-            janusExternal[`${designStateDir}/**`] === "allow"
-          assertions.push({
-            name: "janus grants external access to exactly the design state dir",
-            pass: janusExternalShaped,
-            detail: janusExternalShaped
-              ? "exactly the design state dir (the unattended tech-lead relay read grant)"
-              : `unexpected janus external_directory: ${JSON.stringify(janusExternal)}`,
-          })
-          const authorExternalShaped =
-            authorExternal !== undefined &&
-            Object.keys(authorExternal).length === 2 &&
-            authorExternal[`${authorStateDir}/**`] === "allow" &&
-            authorExternal[`${designStateDir}/**`] === "allow"
-          assertions.push({
-            name: "author grants external access to exactly the author and design state dirs",
-            pass: authorExternalShaped,
-            detail: authorExternalShaped
-              ? "author + design state dirs"
-              : `unexpected author external_directory: ${JSON.stringify(authorExternal)}`,
-          })
-          const consultantExternalShaped =
-            consultantExternal !== undefined &&
-            Object.keys(consultantExternal).length === 1 &&
-            consultantExternal[`${ledgerStateDir}/${projectId}/**`] === "allow"
-          assertions.push({
-            name: "consultant grants external access to exactly the project-scoped ledger dir",
-            pass: consultantExternalShaped,
-            detail: consultantExternalShaped
-              ? `exactly ${ledgerStateDir}/${projectId}`
-              : `unexpected consultant external_directory: ${JSON.stringify(consultantExternal)}`,
-          })
-          const tmpScopeDirs = [
-            `${tmpdir()}/opencode`,
-            `${realpathSync(tmpdir())}/opencode`,
-            "/tmp/opencode",
-            "/private/tmp/opencode",
-          ]
-          // Mirror tmpdirScopeDirs' Set dedupe so a collapsed alias keeps the
-          // expected key count aligned with the registration.
-          const tmpScopeList = [...new Set(tmpScopeDirs)]
-          const coderExternalKeys = coderExternal === undefined ? [] : Object.keys(coderExternal)
-          const coderTmpScoped =
-            coderExternal !== undefined &&
-            coderExternalKeys[0] === "*" &&
-            coderExternal["*"] === "deny" &&
-            coderExternalKeys.length === tmpScopeList.length + 1 &&
-            coderExternalKeys.slice(1).join("\n") === tmpScopeList.map((scopeDir) => `${scopeDir}/**`).join("\n") &&
-            coderExternal[`${designStateDir}/**`] === undefined
-          assertions.push({
-            name: "coder external access denies unlisted roots first and allows only the shared tmp scopes",
-            pass: coderTmpScoped,
-            detail: coderTmpScoped
-              ? `"*" deny first, then the ${tmpScopeList.length} tmpdir opencode scopes (no design state dir)`
-              : `unexpected coder external_directory: ${JSON.stringify(coderExternal)}`,
-          })
-
-          // Static subagent hardening (B1): every mode:"subagent" role leads
-          // its external_directory with the "*" deny so an un-whitelisted
-          // external probe fails closed instead of hanging on a host ask.
-          const subagentRoles = [
-            "common-explorer",
-            "consultant-analyst",
-            "consultant-critic",
-            "consultant-auditor",
-            "solution-reviewer",
-            "coder",
-            "coder-reviewer",
-            "author-writer",
-            "author-reviewer",
-          ] as const
-          for (const role of subagentRoles) {
-            const ext = readAgentPermission(json, role)?.["external_directory"] as
-              | Record<string, string>
-              | undefined
-            const denyFirst = ext !== undefined && Object.keys(ext)[0] === "*" && ext["*"] === "deny"
-            assertions.push({
-              name: `${role} external_directory leads with the "*" deny`,
-              pass: denyFirst,
-              detail: denyFirst
-                ? `"*" deny first, ${Object.keys(ext ?? {}).length - 1} allow entries`
-                : `unexpected ${role} external_directory: ${JSON.stringify(ext)}`,
-            })
-          }
-
-          // Edit-rule twins: host edit permissions evaluate
-          // path.relative(worktree, file) submissions, so each sanctioned
-          // allow also carries the base-relative twin. The expected record is
-          // computed with the same editAllowTwins helper the registration
-          // uses, keyed against the sandbox project dir.
-          const techLeadEdit = readAgentPermission(json, "tech-lead")?.["edit"] as
-            | Record<string, string>
-            | undefined
-          const expectedTechLeadEdit: Record<string, string> = {
-            "*": "deny",
-            ...editAllowTwins([sandboxProj], designStateDir),
-          }
-          const techLeadEditShaped =
-            techLeadEdit !== undefined &&
-            JSON.stringify(Object.keys(techLeadEdit)) === JSON.stringify(Object.keys(expectedTechLeadEdit)) &&
-            Object.keys(expectedTechLeadEdit).every(
-              (key) => techLeadEdit[key] === expectedTechLeadEdit[key],
-            )
-          assertions.push({
-            name: "tech-lead edit is the deny catch-all plus the design dir and its sandbox-relative twins",
-            pass: techLeadEditShaped,
-            detail: techLeadEditShaped
-              ? "deny catch-all first, design absolute/de-slash/realpath + relative twins allow"
-              : `unexpected tech-lead edit: ${JSON.stringify(techLeadEdit)}`,
-          })
-
-          const coderEdit = readAgentPermission(json, "coder")?.["edit"] as
-            | Record<string, string>
-            | undefined
-          // Recompute the tmp allow twins exactly the way buildCoderPermission
-          // does (same scope order, same editAllowTwins call) so the
-          // last-position guarantee is checked against the real expected set.
-          const expectedCoderTmpTwins: Record<string, "allow"> = {}
-          for (const scopeDir of tmpScopeList) {
-            Object.assign(expectedCoderTmpTwins, editAllowTwins([sandboxProj], scopeDir))
-          }
-          const expectedTwinKeys = Object.keys(expectedCoderTmpTwins)
-          const coderEditKeys = coderEdit === undefined ? [] : Object.keys(coderEdit)
-          const coderEditShaped =
-            coderEdit !== undefined &&
-            coderEditKeys[0] === "*" &&
-            coderEdit["*"] === "allow" &&
-            coderEdit["../*"] === "deny" &&
-            coderEdit["/*"] === "deny" &&
-            coderEditKeys.length === expectedTwinKeys.length + 3 &&
-            coderEditKeys.slice(3).join("\n") === expectedTwinKeys.join("\n") &&
-            expectedTwinKeys.every((key) => coderEdit[key] === "allow")
-          assertions.push({
-            name: "coder edit denies external edits under both shapes and keeps the tmp-scope allow twins last",
-            pass: coderEditShaped,
-            detail: coderEditShaped
-              ? "allow catch-all first, ../* and /* denies, tmp twins last"
-              : `unexpected coder edit: ${JSON.stringify(coderEdit)}`,
-          })
-
-          const liteEdit = readAgentPermission(json, "simple")?.["edit"] as
-            | Record<string, string>
-            | undefined
-          const liteEditShaped =
-            liteEdit !== undefined &&
-            Object.keys(liteEdit)[0] === "*" &&
-            liteEdit["*"] === "ask" &&
-            liteEdit[`${liteWorkspace}/**`] === "allow" &&
-            liteEdit[`${relative(sandboxProj, liteWorkspace)}/**`] === "allow"
-          assertions.push({
-            name: "simple edit allows its workspace plus the sandbox-relative twin",
-            pass: liteEditShaped,
-            detail: liteEditShaped
-              ? "ask catch-all first, workspace absolute + relative twin allow"
-              : `unexpected simple edit: ${JSON.stringify(liteEdit)}`,
-          })
-          assertions.push({
-            name: "author-reviewer denies unlisted external roots first and grants read-only state-dir access plus budgeted web lookups",
-            pass:
-              reviewerExternal !== undefined &&
-              Object.keys(reviewerExternal)[0] === "*" &&
-              reviewerExternal["*"] === "deny" &&
-              reviewerExternal?.[`${authorStateDir}/**`] === "allow" &&
-              reviewerExternal?.[`${designStateDir}/**`] === "allow" &&
-              reviewerPermission?.["edit"] === "deny" &&
-              reviewerPermission?.["bash"] === "deny" &&
-              reviewerPermission?.["task"] === "deny" &&
-              reviewerPermission?.["webfetch"] === "allow" &&
-              reviewerPermission?.["websearch"] === "allow",
-            detail: `"*" deny first, author=${reviewerExternal?.[`${authorStateDir}/**`]} design=${reviewerExternal?.[`${designStateDir}/**`]} edit=${reviewerPermission?.["edit"]} bash=${reviewerPermission?.["bash"]} task=${reviewerPermission?.["task"]} webfetch=${reviewerPermission?.["webfetch"]} websearch=${reviewerPermission?.["websearch"]}`,
-          })
-          const coderReviewerExternal = readAgentPermission(json, "coder-reviewer")?.["external_directory"] as
-            | Record<string, string>
-            | undefined
-          const coderReviewerPermission = readAgentPermission(json, "coder-reviewer")
-          assertions.push({
-            name: "coder-reviewer denies unlisted external roots first and grants read-only access to the design state dir",
-            pass:
-              coderReviewerExternal !== undefined &&
-              Object.keys(coderReviewerExternal)[0] === "*" &&
-              coderReviewerExternal["*"] === "deny" &&
-              coderReviewerExternal?.[`${designStateDir}/**`] === "allow" &&
-              coderReviewerPermission?.["edit"] === "deny" &&
-              coderReviewerPermission?.["bash"] === "deny" &&
-              coderReviewerPermission?.["task"] === "deny",
-            detail: `"*" deny first, design=${coderReviewerExternal?.[`${designStateDir}/**`]} edit=${coderReviewerPermission?.["edit"]} bash=${coderReviewerPermission?.["bash"]} task=${coderReviewerPermission?.["task"]}`,
-          })
-          assertions.push({
-            name: "design state directory created",
-            pass: existsSync(designStateDir),
-            detail: existsSync(designStateDir) ? designStateDir : `NOT FOUND: ${designStateDir}`,
-          })
-          assertions.push({
-            name: "architect prompt names the design state dir and project id",
-            pass:
-              architectPrompt !== undefined &&
-              architectPrompt.includes(`Design state dir: \`${designStateDir}\``) &&
-              architectPrompt.includes(`project id: \`${projectId}\``),
-            detail: architectPrompt?.includes(designStateDir)
-              ? `design dir + project id ${projectId}`
-              : "architect prompt MISSING design binding",
-          })
-          assertions.push({
-            name: "author prompt names the author state dir and project id",
-            pass:
-              authorPrompt !== undefined &&
-              authorPrompt.includes(`Author state dir: \`${authorStateDir}\``) &&
-              authorPrompt.includes(`project id: \`${projectId}\``),
-            detail: authorPrompt?.includes(authorStateDir)
-              ? `author dir + project id ${projectId}`
-              : "author prompt MISSING author binding",
-          })
-          assertions.push({
-            name: "tech-lead prompt names the project design record",
-            pass: techLeadPrompt !== undefined && techLeadPrompt.includes(`Design record: \`${designStateDir}/${projectId}\``),
-            detail: techLeadPrompt?.includes(`${designStateDir}/${projectId}`)
-              ? `design record for ${projectId}`
-              : "tech-lead prompt MISSING design record binding",
-          })
-
-          for (const [name, dir] of [
-            ["design", designStateDir],
-            ["author", authorStateDir],
-            ["ledger", join(ledgerStateDir, projectId)],
-            ["simple workspace", liteWorkspace],
-          ] as const) {
-            assertions.push({
-              name: `${name} directory created`,
-              pass: existsSync(dir),
-              detail: existsSync(dir) ? dir : `NOT FOUND: ${dir}`,
-            })
-          }
-          assertions.push({
-            name: "tech-lead prompt carries the plan.md checkpoint markers",
-            pass: techLeadPrompt !== undefined && techLeadPrompt.includes("计划检查点") && techLeadPrompt.includes("checkpoint: continue") && techLeadPrompt.includes("checkpoint: blocked"),
-            detail: techLeadPrompt?.includes("计划检查点") ? "计划检查点 + checkpoint states present" : "tech-lead prompt MISSING checkpoint markers",
-          })
-        }
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err)
-        assertions.push({ name: "GET /config", pass: false, detail: `fetch error: ${detail}` })
-      }
-
-      const skillPaths = {
-        consultation: join(sandboxConfig, "opencode", "skills", "consultation", "SKILL.md"),
-        "consultation-design": join(sandboxConfig, "opencode", "skills", "consultation-design", "SKILL.md"),
-        "consultation-doc": join(sandboxConfig, "opencode", "skills", "consultation-doc", "SKILL.md"),
-      }
-      for (const [name, skillPath] of Object.entries(skillPaths)) {
-        const installed = existsSync(skillPath)
-        assertions.push({
-          name: `${name} skill installed in sandbox config`,
-          pass: installed,
-          detail: installed ? skillPath : `NOT FOUND: ${skillPath}`,
-        })
-      }
-
-      const coreSkill = existsSync(skillPaths.consultation) ? readFileSync(skillPaths.consultation, "utf8") : ""
-      const designSkill = existsSync(skillPaths["consultation-design"])
-        ? readFileSync(skillPaths["consultation-design"], "utf8")
-        : ""
-      const docSkill = existsSync(skillPaths["consultation-doc"])
-        ? readFileSync(skillPaths["consultation-doc"], "utf8")
-        : ""
-      assertions.push({
-        name: "installed core skill contains the mode stack and sub-skill pointers",
-        pass: coreSkill.includes("### Mode Stack") && coreSkill.includes("consultation-design") && coreSkill.includes("consultation-doc"),
-        detail: "core skill mode stack and sub-skill pointers",
-      })
-      assertions.push({
-        name: "installed design skill contains the design method and template",
-        pass: designSkill.includes("## Design Mode") && designSkill.includes("### design: decision record"),
-        detail: designSkill.includes("## Design Mode") ? "design skill present" : "design skill MISSING design mode",
-      })
-      assertions.push({
-        name: "installed doc skill contains the doc workflow and template",
-        pass: docSkill.includes("## Doc Mode") && docSkill.includes("### doc: delivery brief"),
-        detail: docSkill.includes("## Doc Mode") ? "doc skill present" : "doc skill MISSING doc mode",
-      })
-      for (const name of ["janus_dispatch_wait", "janus_dispatch_cancel", "janus_dispatch_continue"]) {
-        assertions.push({
-          name: `installed core skill names ${name}`,
-          pass: coreSkill.includes(name),
-          detail: "installed tool-routing token",
-        })
-      }
-      if (adapterEntry.endsWith(join("dist", "index.js"))) {
-        const bundleText = existsSync(adapterEntry) ? readFileSync(adapterEntry, "utf8") : ""
-        const hasIdsArg = bundleText.includes("coder-reviewer requires reviews_job_ids")
-        const hasStageArg = bundleText.includes('solution-reviewer with protocol code_plan_review requires stage: "plan"')
-        assertions.push({
-          name: "installed dispatch tool exposes the reviews_job_ids and stage guard surface",
-          pass: hasIdsArg && hasStageArg,
-          detail: `reviews_job_ids=${hasIdsArg} stage=${hasStageArg} (${adapterEntry})`,
-        })
-      }
-      const modelsCommandPath = join(sandboxConfig, "opencode", "commands", "janus-models.md")
-      const modelsCommandExists = existsSync(modelsCommandPath)
-      assertions.push({
-        name: "janus-models command installed in sandbox config",
-        pass: modelsCommandExists,
-        detail: modelsCommandExists ? modelsCommandPath : `NOT FOUND: ${modelsCommandPath}`,
-      })
-
-      if (modelsCommandExists) {
-        const modelsCommandText = readFileSync(modelsCommandPath, "utf8")
-        const hasInventory = modelsCommandText.includes("Inventory")
-        const hasModelEval = modelsCommandText.includes("Model evaluation")
-        const hasPromptEval = modelsCommandText.includes("Prompt evaluation")
-        const hasExecute = modelsCommandText.includes("Execute changes")
-        assertions.push({
-          name: "installed janus-models command contains the workflow dimensions",
-          pass: hasInventory && hasModelEval && hasPromptEval && hasExecute,
-          detail: `Inventory=${hasInventory} Model evaluation=${hasModelEval} Prompt evaluation=${hasPromptEval} Execute changes=${hasExecute}`,
-        })
-      }
-      // Startup prune proof (D5): the retired probe (fingerprint-bearing, not
-      // user-modified) was pruned; the user-modified and foreign probes
-      // survived. The user-modified and foreign probes are then removed so
-      // the enumeration assertions below see a clean final state.
-      const retiredProbeSkillGone = !existsSync(join(sandboxSkillsDir, "retired-probe"))
-      assertions.push({
-        name: "startup prune removed the fingerprint-bearing non-user-modified probe skill",
-        pass: retiredProbeSkillGone,
-        detail: retiredProbeSkillGone ? "retired-probe pruned" : "retired-probe SURVIVED (prune missing)",
-      })
-      const userProbeSkillKept = existsSync(join(sandboxSkillsDir, "user-probe", "SKILL.md"))
-      assertions.push({
-        name: "startup prune kept the user-modified probe skill",
-        pass: userProbeSkillKept,
-        detail: userProbeSkillKept ? "user-probe survived" : "user-probe WRONGLY PRUNED",
-      })
-      const foreignSkillKept = existsSync(join(sandboxSkillsDir, "foreign-skill", "SKILL.md"))
-      assertions.push({
-        name: "startup prune kept the foreign probe skill",
-        pass: foreignSkillKept,
-        detail: foreignSkillKept ? "foreign-skill survived" : "foreign-skill WRONGLY PRUNED",
-      })
-      const retiredProbeCommandGone = !existsSync(join(sandboxCommandsDir, "janus-retired-probe.md"))
-      assertions.push({
-        name: "startup prune removed the fingerprint-bearing non-user-modified probe command",
-        pass: retiredProbeCommandGone,
-        detail: retiredProbeCommandGone ? "janus-retired-probe.md pruned" : "janus-retired-probe.md SURVIVED (prune missing)",
-      })
-      const userProbeCommandKept = existsSync(join(sandboxCommandsDir, "janus-user-probe.md"))
-      assertions.push({
-        name: "startup prune kept the user-modified probe command",
-        pass: userProbeCommandKept,
-        detail: userProbeCommandKept ? "janus-user-probe.md survived" : "janus-user-probe.md WRONGLY PRUNED",
-      })
-      const foreignCommandKept = existsSync(join(sandboxCommandsDir, "foreign-notes.md"))
-      assertions.push({
-        name: "startup prune kept the foreign command file",
-        pass: foreignCommandKept,
-        detail: foreignCommandKept ? "foreign-notes.md survived" : "foreign-notes.md WRONGLY PRUNED",
-      })
-      // Remove the surviving probes so the enumeration assertions below see
-      // the state a fresh install produces.
-      for (const probe of [
-        join(sandboxSkillsDir, "user-probe"),
-        join(sandboxSkillsDir, "foreign-skill"),
-        join(sandboxCommandsDir, "janus-user-probe.md"),
-        join(sandboxCommandsDir, "foreign-notes.md"),
-      ]) {
-        try {
-          rmSync(probe, { recursive: true, force: true })
-        } catch {
-          // enumeration below will surface the leftover
-        }
-      }
-
-      // Enumerate the installed skills and janus command files: exactly the
-      // three current names each, by listing the directories (absence by
-      // enumeration, not by naming retired artifacts).
-      const installedSkills = readdirSync(sandboxSkillsDir).filter((name) =>
-        existsSync(join(sandboxSkillsDir, name, "SKILL.md")),
-      )
-      const skillsExact =
-        installedSkills.length === 3 &&
-        ["consultation", "consultation-design", "consultation-doc"].every((name) => installedSkills.includes(name))
-      assertions.push({
-        name: "installed skill directories are exactly the three current skills",
-        pass: skillsExact,
-        detail: skillsExact ? installedSkills.sort().join(", ") : `unexpected skills: ${installedSkills.sort().join(", ")}`,
-      })
-      const installedJanusCommands = readdirSync(sandboxCommandsDir).filter((name) => /^janus-[a-z0-9-]+\.md$/.test(name))
-      const commandsExact =
-        installedJanusCommands.length === 3 &&
-        ["janus-memory.md", "janus-models.md", "janus-config.md"].every((name) => installedJanusCommands.includes(name))
-      assertions.push({
-        name: "installed janus-*.md command files are exactly the three current commands",
-        pass: commandsExact,
-        detail: commandsExact
-          ? installedJanusCommands.sort().join(", ")
-          : `unexpected commands: ${installedJanusCommands.sort().join(", ")}`,
-      })
-      const configCommandPath = join(sandboxConfig, "opencode", "commands", "janus-config.md")
-      const configCommandExists = existsSync(configCommandPath)
-      assertions.push({
-        name: "janus-config command installed in sandbox config",
-        pass: configCommandExists,
-        detail: configCommandExists ? configCommandPath : `NOT FOUND: ${configCommandPath}`,
-      })
-
-      if (configCommandExists) {
-        const configCommandText = readFileSync(configCommandPath, "utf8")
-        const hasTool =
-          configCommandText.includes("`janus_config`") && configCommandText.includes("`janus_provider_keys`")
-        const hasFlows =
-          configCommandText.includes("## Main menu") &&
-          configCommandText.includes("## Change a value") &&
-          configCommandText.includes("## Reset everything")
-        assertions.push({
-          name: "installed janus-config command drives the janus_config tool through guided menus",
-          pass: hasTool && hasFlows,
-          detail: `tool=${hasTool} flows=${hasFlows}`,
-        })
-      }
-      const entryPath = adapterEntry.startsWith("file://") ? fileURLToPath(adapterEntry) : adapterEntry
-      const keysCli = join(dirname(entryPath), "janus-keys.js")
-      const keysShim = join(dirname(dirname(entryPath)), "bin", "janus-keys")
-      assertions.push({
-        name: "installed artifact ships the janus-keys CLI and its shim",
-        pass: existsSync(keysCli) && existsSync(keysShim),
-        detail: `cli=${existsSync(keysCli) ? keysCli : `NOT FOUND: ${keysCli}`} shim=${existsSync(keysShim) ? keysShim : `NOT FOUND: ${keysShim}`}`,
-      })
-      const liteWorkspaceExists = existsSync(liteWorkspace)
-      assertions.push({
-        name: "lite workspace directory created",
-        pass: liteWorkspaceExists,
-        detail: liteWorkspaceExists ? liteWorkspace : `NOT FOUND: ${liteWorkspace}`,
-      })
-      assertions.push(...await proveDispatchPrimitives(async (path, body) => {
-        const response = await fetch(`${baseUrl}${path}?directory=${encodeURIComponent(sandboxProj)}`, {
-          method: body === undefined ? "GET" : "POST",
-          headers: { Authorization: auth, "Content-Type": "application/json" },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        })
-        if (!response.ok) throw new Error(`primitive HTTP ${response.status}: ${await response.text()}`)
-        return response.json()
-      }, sandboxProj))
-    }
-
-    // Memory MCP proof: raw JSON-RPC stdio exchange against the installed
-    // memory-mcp bundle (no MCP SDK import here — the SDK is a
-    // packages/memory-mcp dependency, not a root one). The bundle must
-    // advertise object element schemas for the memory_prepare /
-    // memory_commit items & preferences arrays (P1).
-    const memoryBundle = resolveMemoryBundlePath(adapterEntry)
-    if (memoryBundle === undefined) {
-      assertions.push({
-        name: "memory-mcp bundle installed next to the plugin entry",
-        pass: false,
-        detail: `NOT FOUND next to ${adapterEntry}`,
-      })
-    } else {
-      try {
-        const listedTools = await proveMemoryMcpToolsList(memoryBundle, memorySandbox)
-        assertions.push({
-          name: "memory-mcp raw stdio JSON-RPC initialize + tools/list",
-          pass: true,
-          detail: `${listedTools.length} tools from ${memoryBundle}`,
-        })
-        for (const toolName of ["memory_prepare", "memory_commit"]) {
-          const tool = listedTools.find((entry) => entry["name"] === toolName)
-          const itemsCheck = tool === undefined
-            ? { pass: false, detail: "tool missing from tools/list" }
-            : checkObjectArrayElement(tool, "items", "topicKey")
-          const preferencesCheck = tool === undefined
-            ? { pass: false, detail: "tool missing from tools/list" }
-            : checkObjectArrayElement(tool, "preferences", "key")
-          assertions.push({
-            name: `${toolName} tools/list carries object element schemas for items and preferences`,
-            pass: itemsCheck.pass && preferencesCheck.pass,
-            detail: `items: ${itemsCheck.detail}; preferences: ${preferencesCheck.detail}`,
-          })
-        }
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error)
-        assertions.push({ name: "memory-mcp raw stdio JSON-RPC initialize + tools/list", pass: false, detail })
-      }
-    }
-
-    const gitAfter = await gitStatusPorcelain()
-    const repoUntouched = gitBefore === gitAfter
-    assertions.push({
-      name: "repo directory untouched during run",
-      pass: repoUntouched,
-      detail: repoUntouched
-        ? "git status --porcelain unchanged before vs after"
-        : "git status --porcelain CHANGED (new files written into the repo)",
+    // -- Gate (j-b): reload with an explicit code-engineer override ------
+    host.setAgents({
+      "code-engineer": {
+        model: "fixture/simple",
+        mode: "subagent",
+        description: "FIXTURE-USER-ENGINEER",
+        permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      },
     })
+    await host.restart()
+    await proveGateJPrecedence(ctx, push)
+
+    const afterReload = snapshotInstalled(host)
+    proveGateK(beforeReload, afterReload, push)
   } finally {
-    if (proc !== null) {
-      try {
-        proc.kill("SIGTERM")
-      } catch (error) {
-        if (!(error instanceof Error)) throw error
-      }
-      try {
-        await proc.exited
-      } catch (error) {
-        if (!(error instanceof Error)) throw error
-      }
-    }
-    rmSync(sandbox, { recursive: true, force: true })
-    rmSync(memorySandbox, { recursive: true, force: true })
-    if (installPrefix !== undefined) {
-      rmSync(installPrefix, { recursive: true, force: true })
+    try {
+      await host.cleanup()
+    } finally {
+      provider.stop()
     }
   }
 
   console.log("")
   console.log("=== integration evidence ===")
-  for (const a of assertions) {
-    const tag = a.pass ? "PASS" : "FAIL"
-    console.log(`  ${tag}: ${a.name} - ${a.detail}`)
+  let gate = ""
+  for (const assertion of assertions) {
+    const tag = assertion.pass ? "PASS" : "FAIL"
+    console.log(`  [${tag}] ${assertion.name} - ${assertion.detail}`)
+    gate = assertion.name
   }
-
-  const allPass = assertions.length > 0 && assertions.every((a) => a.pass)
+  void gate
+  const failed = assertions.filter((assertion) => !assertion.pass)
   console.log("")
-  if (allPass) {
+  if (assertions.length > 0 && failed.length === 0) {
     console.log(`integration: PASS (${assertions.length} assertions)`)
-    process.exit(0)
-  } else {
-    const fails = assertions.filter((a) => !a.pass).length
-    console.error(`integration: FAIL (${fails} of ${assertions.length} assertions failed)`)
-    process.exit(1)
+    return 0
+  }
+  console.error(`integration: FAIL (${failed.length} of ${assertions.length} assertions failed)`)
+  for (const assertion of failed) console.error(`  FAIL: ${assertion.name} - ${assertion.detail}`)
+  return 1
+}
+
+async function newSession(
+  host: RuntimeHost,
+  agent: string,
+  directory = host.project,
+  modelId = agent,
+): Promise<string> {
+  const session = (await host.apiData("/session", {
+    title: `integration ${agent} ${crypto.randomUUID().slice(0, 8)}`,
+    agent,
+    model: { providerID: "fixture", id: modelId },
+    location: { directory },
+  })) as { id: string }
+  return session.id
+}
+
+/** Create a session that inherits the agent's configured model (no model override). */
+async function newConfiguredSession(host: RuntimeHost, agent: string, directory = host.project): Promise<string> {
+  const session = (await host.apiData("/session", {
+    title: `integration ${agent} ${crypto.randomUUID().slice(0, 8)}`,
+    agent,
+    location: { directory },
+  })) as { id: string }
+  return session.id
+}
+
+/**
+ * Prompt one scripted edit/write and return the raw pending permission shape
+ * (action + submitted resources), then reject it to unblock the turn.
+ */
+async function probeAskResource(
+  host: RuntimeHost,
+  sessionID: string,
+  path: string,
+): Promise<{ action: string | undefined; resources: string[] }> {
+  await host.prompt(sessionID, {
+    text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path, content: "x" } })}`,
+  })
+  let pending: Array<{ id: string; action?: string; resources?: unknown }> = []
+  for (let i = 0; i < 120; i++) {
+    pending = (await host.permissions(sessionID)) as Array<{ id: string; action?: string; resources?: unknown }>
+    if (pending.length > 0) break
+    await sleep(150)
+  }
+  const first = pending[0]
+  for (const ask of pending) {
+    try {
+      await host.replyPermission(sessionID, ask.id, "reject")
+    } catch {
+      // best-effort unblock
+    }
+  }
+  return {
+    action: first?.action,
+    resources: Array.isArray(first?.resources) ? (first.resources as string[]) : [],
   }
 }
 
-await main()
+/** Prompt one scripted tool call and return its raw tool output text. */
+async function invokeScriptedTool(
+  host: RuntimeHost,
+  sessionID: string,
+  tool: string,
+  args: unknown,
+  timeoutMs = 120_000,
+): Promise<{ output: string; error?: string; status?: string }> {
+  const requestID = `msg_gate_${crypto.randomUUID().replaceAll("-", "")}`
+  await host.prompt(sessionID, {
+    id: requestID,
+    text: `FIXTURE_COMMAND:${JSON.stringify({ tool, args })}`,
+  })
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const messages = await host.context(sessionID)
+    const result = findTurnToolResult(messages, requestID, tool)
+    if (result.status === "completed") return { output: result.output, status: "completed" }
+    if (result.status === "error") {
+      const record = assistantWithTool(messages)
+      return {
+        output: "",
+        error: toolErrorOf(record?.content) ?? JSON.stringify(result.detail),
+        status: "error",
+      }
+    }
+    if (result.status === "turn-closed") return { output: "", error: "turn closed", status: "turn-closed" }
+    await sleep(200)
+  }
+  throw new Error(`scripted ${tool} did not finish within ${timeoutMs}ms`)
+}
+
+async function waitSessionIdle(host: RuntimeHost, sessionID: string, timeoutMs = 120_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const info = await host.session(sessionID)
+    if (info.time?.idle !== undefined) return true
+    await sleep(150)
+  }
+  return false
+}
+
+async function proveGateA(
+  ctx: MainContext,
+  plugin: ReturnType<typeof resolvePluginEntry>,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host } = ctx
+  push(
+    "gate (a) install manifest exports[\".\"] resolves the entry",
+    plugin.kind === "installed" ? plugin.entry.endsWith(join("dist", "index.js")) : existsSync(plugin.entry),
+    `kind=${plugin.kind} installDir=${plugin.installDir} entry=${plugin.entry}`,
+  )
+  push(
+    "gate (a) host config points the directory loader at the install dir",
+    Array.isArray(host.config["plugins"]) && (host.config["plugins"] as string[])[0] === host.installDir,
+    `plugins=${JSON.stringify(host.config["plugins"])}`,
+  )
+
+  // Warm the plugin (setup is lazy on first use) and prove a plugin-provided
+  // tool executes end-to-end from the directory-loaded bundle.
+  const janus = await newSession(host, "janus")
+  ctx.provider.arm("common-explorer", [{ kind: "text", text: "gate-a child" }])
+  const result = await invokeScriptedTool(host, janus, "janus_dispatch", {
+    role: "common-explorer",
+    prompt: "gate a",
+    return_handle: true,
+  })
+  const envelope = result.output.length > 0 ? parseDispatchEnvelope(result.output) : undefined
+  push(
+    "gate (a) directory-loaded plugin registers and executes janus_dispatch",
+    result.status === "completed" && envelope?.["status"] === "completed",
+    result.status === "completed"
+      ? `envelope status=${String(envelope?.["status"])} job_id=${String(envelope?.["job_id"])}`
+      : `tool ${result.status}: ${result.error ?? "no output"}`,
+  )
+}
+
+async function proveGateB(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host } = ctx
+  // -- Static rule inspection of the 15-role matrix ---------------------
+  const pluginConfig = await loadPluginConfig(host.env)
+  const definitions = await buildAgentDefinitions({
+    pluginConfig,
+    namespace: "integration",
+    directory: host.project,
+    env: host.env,
+  })
+  const byName = new Map(definitions.map((definition) => [definition.name, definition.target]))
+  // `byName` is keyed by the host-facing agent name; resolve each role key to
+  // its configured name (the coding lane defaults to `code-engineer`).
+  const agentNameOf = (role: string): string =>
+    String((pluginConfig as unknown as Record<string, unknown>)[`${role.replaceAll("-", "_")}_agent`])
+  const roles = [
+    "janus", "simple", "consultant", "architect", "tech-lead", "code-engineer", "author", "author-writer",
+    "author-reviewer", "common-explorer", "consultant-analyst", "consultant-critic",
+    "consultant-auditor", "solution-reviewer", "code-reviewer",
+  ]
+  push(
+    "gate (b) static: compiler emits exactly the 15-role matrix",
+    definitions.length === roles.length && roles.every((role) => byName.has(agentNameOf(role))),
+    `definitions=${definitions.length} names=${[...byName.keys()].join(",")}`,
+  )
+
+  const rules = (role: string): Array<{ action: string; resource: string; effect: string }> =>
+    (byName.get(agentNameOf(role))?.permissions ?? []) as Array<{ action: string; resource: string; effect: string }>
+  const hasRule = (role: string, action: string, resource: string, effect: string): boolean =>
+    rules(role).some((rule) => rule.action === action && rule.resource === resource && rule.effect === effect)
+  const lastRule = (role: string) => rules(role).at(-1)
+  const journalRoot = resolveJournalStateDir(host.env)
+
+  push(
+    "gate (b) static: code-engineer allows workspace edit, denies external roots, grants only the shared tmp scope",
+    hasRule("code-engineer", "edit", "*", "allow") &&
+      hasRule("code-engineer", "external_directory", "*", "deny") &&
+      rules("code-engineer").some(
+        (rule) =>
+          rule.action === "external_directory" &&
+          rule.effect === "allow" &&
+          rule.resource.endsWith("/opencode/**"),
+      ) &&
+      hasRule("code-engineer", "shell", "*", "allow") &&
+      hasRule("code-engineer", "subagent", "*", "deny") &&
+      hasRule("code-engineer", "janus_dispatch", "*", "deny"),
+    `edit=${hasRule("code-engineer", "edit", "*", "allow")} externalDeny=${hasRule("code-engineer", "external_directory", "*", "deny")} dispatchDeny=${hasRule("code-engineer", "janus_dispatch", "*", "deny")}`,
+  )
+  push(
+    "gate (b) static: common-explorer is a read-only leaf that denies edit/shell/dispatch and allows web",
+    hasRule("common-explorer", "edit", "*", "deny") &&
+      hasRule("common-explorer", "external_directory", "*", "deny") &&
+      hasRule("common-explorer", "shell", "*", "deny") &&
+      hasRule("common-explorer", "subagent", "*", "deny") &&
+      hasRule("common-explorer", "janus_dispatch", "*", "deny") &&
+      hasRule("common-explorer", "webfetch", "*", "allow") &&
+      hasRule("common-explorer", "websearch", "*", "allow"),
+    `editDeny=${hasRule("common-explorer", "edit", "*", "deny")} webAllow=${hasRule("common-explorer", "webfetch", "*", "allow")}`,
+  )
+  push(
+    "gate (b) static: simple asks on workspace edit and denies dispatch/subagent",
+    hasRule("simple", "edit", "*", "ask") &&
+      hasRule("simple", "subagent", "*", "deny") &&
+      hasRule("simple", "janus_dispatch", "*", "deny"),
+    `editAsk=${hasRule("simple", "edit", "*", "ask")}`,
+  )
+  push(
+    "gate (b) static: author-reviewer is read-only and keeps budgeted web lookups",
+    hasRule("author-reviewer", "edit", "*", "deny") &&
+      hasRule("author-reviewer", "shell", "*", "deny") &&
+      hasRule("author-reviewer", "subagent", "*", "deny") &&
+      hasRule("author-reviewer", "webfetch", "*", "allow") &&
+      hasRule("author-reviewer", "websearch", "*", "allow"),
+    `editDeny=${hasRule("author-reviewer", "edit", "*", "deny")} shellDeny=${hasRule("author-reviewer", "shell", "*", "deny")} subagentDeny=${hasRule("author-reviewer", "subagent", "*", "deny")} web=${hasRule("author-reviewer", "webfetch", "*", "allow")}`,
+  )
+  push(
+    "gate (b) static: every role ends with the journal-dir edit deny (last-match wins)",
+    roles.every((role) => {
+      const last = lastRule(role)
+      return last?.action === "edit" && last.effect === "deny" && last.resource.startsWith(journalRoot)
+    }),
+    `lastRules=${roles.map((role) => `${role}:${lastRule(role)?.resource}`).join("|")}`,
+  )
+  push(
+    "gate (b) static assumption-6: an inside-worktree pattern compiles to session-relative + absolute twins",
+    hasRule("author-writer", "edit", "userdoc/**", "allow") &&
+      hasRule("author-writer", "edit", `${host.project}/userdoc/**`, "allow"),
+    `relative=${hasRule("author-writer", "edit", "userdoc/**", "allow")} absolute=${hasRule("author-writer", "edit", `${host.project}/userdoc/**`, "allow")}`,
+  )
+
+  // -- Live exclusion + simple ask --------------------------------------
+  const explorer = await newSession(host, "common-explorer")
+  const editDenied = await invokeScriptedTool(host, explorer, "edit", {
+    path: "fixture.txt",
+    oldString: "deterministic",
+    newString: "X",
+  })
+  push(
+    "gate (b) live: common-explorer edit fails by tool exclusion",
+    editDenied.error?.includes('No tool named "edit" is currently available') === true,
+    editDenied.error ?? "no error",
+  )
+  const dispatchDenied = await invokeScriptedTool(host, explorer, "janus_dispatch", {
+    role: "common-explorer",
+    prompt: "leaf recursion",
+  })
+  push(
+    "gate (b) live: common-explorer janus_dispatch fails by tool exclusion",
+    dispatchDenied.error?.includes('No tool named "janus_dispatch" is currently available') === true,
+    dispatchDenied.error ?? "no error",
+  )
+  const reviewer = await newSession(host, "author-reviewer")
+  const bashDenied = await invokeScriptedTool(host, reviewer, "bash", { command: "echo hi" })
+  push(
+    "gate (b) live: author-reviewer bash fails by tool exclusion",
+    bashDenied.error?.includes('No tool named "shell" is currently available') === true,
+    bashDenied.error ?? "no error",
+  )
+  const techLead = await newSession(host, "tech-lead")
+  const tlEdit = await invokeScriptedTool(host, techLead, "edit", {
+    path: "fixture.txt",
+    oldString: "deterministic",
+    newString: "X",
+  })
+  push(
+    "gate (b) live: tech-lead edit is denied (exclusion or per-call permission denial)",
+    tlEdit.error?.includes('No tool named "edit" is currently available') === true ||
+      tlEdit.error?.includes("Permission denied: edit") === true,
+    tlEdit.error ?? "no error",
+  )
+
+  const simple = await newSession(host, "simple")
+  const outside = join(host.sandbox, "simple-outside.txt")
+  await host.prompt(simple, {
+    text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path: outside, content: "x" } })}`,
+  })
+  let pending: Array<{ id: string; action: string; sessionID: string }> = []
+  const askDeadline = Date.now() + 20_000
+  while (Date.now() < askDeadline) {
+    pending = (await host.permissions(simple)) as Array<{ id: string; action: string; sessionID: string }>
+    if (pending.length > 0) break
+    await sleep(200)
+  }
+  push(
+    "gate (b) live: simple's outside-workspace edit surfaces a pending ask (not silent allow/deny)",
+    pending.length > 0 && pending[0]?.action === "edit",
+    pending.length > 0 ? `requestID=${pending[0]?.id} action=${pending[0]?.action}` : "no pending permission",
+  )
+  for (const ask of pending) {
+    try {
+      await host.replyPermission(simple, ask.id, "reject")
+    } catch {
+      // best-effort unblock
+    }
+  }
+
+  // -- Worktree directory resolution (assumption-6, real git worktree) ---
+  const worktree = ctx.worktreeDir
+  mkdirSync(join(worktree, "userdoc"), { recursive: true })
+  writeFileSync(join(worktree, "fixture.txt"), "worktree fixture")
+  writeFileSync(join(host.project, "fixture-project-b.txt"), "project fixture")
+
+  // A `simple` session observes the raw permission resource shapes: the host
+  // submits a worktree-internal path session-relative and an outside path as
+  // an absolute glob (M0-verified semantics).
+  const simpleWt = await newSession(host, "simple", worktree)
+  const insideResource = await probeAskResource(host, simpleWt, "gate-inside.txt")
+  push(
+    "gate (b) live assumption-6: an inside-worktree edit targets action edit with a session-relative resource",
+    insideResource.action === "edit" && insideResource.resources[0] === "gate-inside.txt",
+    `action=${insideResource.action} resources=${JSON.stringify(insideResource.resources)} root=${worktree}`,
+  )
+  const outsideAbsolute = join(host.project, "gate-outside-resource.txt")
+  const outsideResource = await probeAskResource(host, simpleWt, outsideAbsolute)
+  push(
+    "gate (b) live assumption-6: an outside-worktree edit targets an absolute resource",
+    outsideResource.resources[0] === outsideAbsolute && outsideResource.resources[0]?.startsWith("/") === true,
+    `action=${outsideResource.action} resources=${JSON.stringify(outsideResource.resources)}`,
+  )
+
+  const writer = await newSession(host, "author-writer", worktree)
+  const insideOk = await invokeScriptedTool(host, writer, "write", { path: "userdoc/ok.md", content: "inside" })
+  const insideFile = join(worktree, "userdoc", "ok.md")
+  push(
+    "gate (b) live assumption-6: a worktree-relative writer-root edit resolves against location.directory",
+    insideOk.status === "completed" && existsSync(insideFile),
+    `status=${insideOk.status} fileExists=${existsSync(insideFile)} path=${insideFile} worktree=${worktree}`,
+  )
+  const relativeDeny = await invokeScriptedTool(host, writer, "write", { path: "other.txt", content: "x" })
+  push(
+    "gate (b) live assumption-6: an inside-worktree path outside the grant is a session-relative edit denial",
+    permissionError(relativeDeny.error, "Permission denied: edit") === true,
+    relativeDeny.error ?? "no error",
+  )
+  const outsideDeny = await invokeScriptedTool(host, writer, "write", {
+    path: join(host.project, "fixture-project-b.txt"),
+    content: "x",
+  })
+  push(
+    "gate (b) live assumption-6: an outside-worktree path is denied through external_directory (absolute glob)",
+    permissionError(outsideDeny.error, "Permission denied: external_directory") === true,
+    outsideDeny.error ?? "no error",
+  )
+
+  // -- Memory tool-name forms (assumption-7) ----------------------------
+  push(
+    "gate (b) static assumption-7: memory-denied roles deny BOTH janus-memory_* and janus_memory_*",
+    ["code-engineer", "common-explorer", "author-reviewer"].every(
+      (role) => hasRule(role, "janus-memory_*", "*", "deny") && hasRule(role, "janus_memory_*", "*", "deny"),
+    ),
+    `perRole=${["code-engineer", "common-explorer", "author-reviewer"]
+      .map((role) => `${role}:${hasRule(role, "janus-memory_*", "*", "deny") && hasRule(role, "janus_memory_*", "*", "deny")}`)
+      .join(",")}`,
+  )
+  push(
+    "gate (b) static assumption-7: a memory-capable role (janus) carries no memory deny rule",
+    !hasRule("janus", "janus-memory_*", "*", "deny") && !hasRule("janus", "janus_memory_*", "*", "deny"),
+    `janusHyphenDeny=${hasRule("janus", "janus-memory_*", "*", "deny")} janusUnderscoreDeny=${hasRule("janus", "janus_memory_*", "*", "deny")}`,
+  )
+  const memoryCapable = await newSession(host, "janus")
+  const memoryLeaf = await newSession(host, "common-explorer")
+  const hyphenCapable = await invokeScriptedTool(host, memoryCapable, "janus-memory_memory_recall", { tier: "fast", limit: 1 }, 90_000)
+  const hyphenLeaf = await invokeScriptedTool(host, memoryLeaf, "janus-memory_memory_recall", { tier: "fast", limit: 1 }, 90_000)
+  push(
+    "gate (b) live assumption-7: janus-memory_* is retained by a memory-capable role and pruned in a memory-denied leaf",
+    hyphenCapable.status === "completed" &&
+      hyphenLeaf.error?.includes('No tool named "janus-memory_memory_recall" is currently available') === true,
+    `capable=${hyphenCapable.status} leaf=${hyphenLeaf.error ?? hyphenLeaf.status}`,
+  )
+  const underscoreCapable = await invokeScriptedTool(host, memoryCapable, "janus_memory_memory_recall", { tier: "fast", limit: 1 }, 90_000)
+  const underscoreLeaf = await invokeScriptedTool(host, memoryLeaf, "janus_memory_memory_recall", { tier: "fast", limit: 1 }, 90_000)
+  push(
+    "gate (b) live assumption-7: janus_memory_* is retained by a memory-capable role and pruned in a memory-denied leaf",
+    underscoreCapable.status === "completed" &&
+      underscoreLeaf.error?.includes('No tool named "janus_memory_memory_recall" is currently available') === true,
+    `capable=${underscoreCapable.status} leaf=${underscoreLeaf.error ?? underscoreLeaf.status}`,
+  )
+}
+
+async function proveGateC(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host, provider } = ctx
+  const domain = createLiveSessionDomain(host)
+  const adapter = createSessionAdapter(domain)
+  const created = await adapter.createSession({
+    title: "gate c out-of-order ids",
+    agentName: "janus",
+    model: { providerID: "fixture", modelID: "janus" },
+    directory: host.project,
+  })
+  if (!created.ok) {
+    push("gate (c) out-of-order msg_ ids", false, `createSession failed: ${created.error}`)
+    return
+  }
+  const sessionID = created.value.id
+  // Non-ascending ids: "zzz" is inserted first, "aaa" second.
+  const firstID = "msg_zzz_out_of_order"
+  const secondID = "msg_aaa_out_of_order"
+  provider.arm("janus", [{ kind: "text", text: "order-first" }, { kind: "text", text: "order-second" }])
+  const submit = async (id: string, prompt: string) =>
+    adapter.submitTurn({
+      sessionID,
+      directory: host.project,
+      requestMessageID: id,
+      prompt,
+      agentName: "janus",
+      model: null,
+    })
+  await submit(firstID, "first turn")
+  for (let i = 0; i < 100 && !(await host.session(sessionID)).time?.idle; i++) await sleep(100)
+  await submit(secondID, "second turn")
+  for (let i = 0; i < 100; i++) {
+    const read = await adapter.readTurn({ sessionID, directory: host.project, requestMessageID: secondID, reservedAt: 0 })
+    if (read.ok && read.value.terminalIdle !== undefined) break
+    await sleep(100)
+  }
+  const firstRead = await adapter.readTurn({ sessionID, directory: host.project, requestMessageID: firstID, reservedAt: 0 })
+  const secondRead = await adapter.readTurn({ sessionID, directory: host.project, requestMessageID: secondID, reservedAt: 0 })
+  const firstText = firstRead.ok ? firstRead.value.assistantMessages.map((m) => m.text).join("") : ""
+  const secondText = secondRead.ok ? secondRead.value.assistantMessages.map((m) => m.text).join("") : ""
+  const context = await host.context(sessionID)
+  const firstIndex = context.findIndex((message) => message.id === firstID)
+  const secondIndex = context.findIndex((message) => message.id === secondID)
+  push(
+    "gate (c) readTurn anchors on insertion order, not ascending msg_ id order",
+    firstText.includes("order-first") &&
+      secondText.includes("order-second") &&
+      firstIndex >= 0 &&
+      secondIndex > firstIndex,
+    `first="${firstText}" second="${secondText}" insertion firstIndex=${firstIndex} secondIndex=${secondIndex} ids=${firstID}<${secondID}`,
+  )
+}
+
+async function proveGateD(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host, provider } = ctx
+  const caller = await newSession(host, "janus")
+  provider.arm("common-explorer", [{ kind: "text", text: "ANSWER-ONE" }, { kind: "text", text: "ANSWER-TWO" }])
+  const launched = await invokeScriptedTool(host, caller, "janus_dispatch", {
+    role: "common-explorer",
+    prompt: "turn one",
+    return_handle: true,
+  })
+  const envelope = parseDispatchEnvelope(launched.output)
+  const sessionID = envelope?.["session_id"]
+  push(
+    "gate (d) first dispatch completes with answer one and returns a reusable session id",
+    launched.status === "completed" &&
+      typeof sessionID === "string" &&
+      typeof envelope?.["text"] === "string" &&
+      (envelope?.["text"] as string).includes("ANSWER-ONE"),
+    `status=${launched.status} session=${String(sessionID)} text=${String(envelope?.["text"]).slice(0, 80)}`,
+  )
+  if (typeof sessionID !== "string") return
+  const continued = await invokeScriptedTool(host, caller, "janus_dispatch_continue", {
+    session_id: sessionID,
+    prompt: "turn two",
+  })
+  push(
+    "gate (d) the continuation returns only the NEW turn's answer, never the earlier turn's",
+    continued.status === "completed" &&
+      continued.output.includes("ANSWER-TWO") &&
+      !continued.output.includes("ANSWER-ONE"),
+    `status=${continued.status} output=${continued.output.slice(0, 160)}`,
+  )
+}
+
+async function proveGateE(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host, provider } = ctx
+  const domain = createLiveSessionDomain(host)
+  const adapter = createSessionAdapter(domain)
+  const created = await adapter.createSession({
+    title: "gate e busy",
+    agentName: "consultant",
+    model: { providerID: "fixture", modelID: "consultant" },
+    directory: host.project,
+  })
+  if (!created.ok) {
+    push("gate (e) cold-start busy detection", false, `createSession failed: ${created.error}`)
+    return
+  }
+  const sessionID = created.value.id
+  provider.arm("consultant", [{ kind: "held", gate: "gate-e-busy", text: "gate-e never final" }])
+  const requestID = "msg_gate_e_busy"
+  await adapter.submitTurn({
+    sessionID,
+    directory: host.project,
+    requestMessageID: requestID,
+    prompt: "hold this turn open",
+    agentName: "consultant",
+    model: null,
+  })
+  // Wait until the provider is serving and an in-flight assistant exists.
+  for (let i = 0; i < 100; i++) {
+    if (provider.hasRequested("consultant")) break
+    await sleep(100)
+  }
+  await sleep(500)
+  const status = await adapter.readSessionStatus({ sessionID, directory: host.project })
+  push(
+    "gate (e) a session mid-generation at observation start reports busy, never false idle",
+    status.ok && status.value === "busy",
+    `readSessionStatus=${status.ok ? status.value : `error ${status.error}`}`,
+  )
+  await provider.release("gate-e-busy")
+  await waitSessionIdle(host, sessionID, 30_000)
+}
+
+async function proveGateF(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host, provider } = ctx
+  const domain = createLiveSessionDomain(host)
+  const adapter = createSessionAdapter(domain)
+  const created = await adapter.createSession({
+    title: "gate f compaction",
+    agentName: "code-engineer",
+    model: { providerID: "fixture", modelID: "code-engineer-compact" },
+    directory: host.project,
+  })
+  if (!created.ok) {
+    push("gate (f) compaction before promotion / first wait after", false, `createSession failed: ${created.error}`)
+    return
+  }
+  const sessionID = created.value.id
+  const t0 = Date.now()
+  const r1 = "msg_f_r1_inbox"
+  const r2 = "msg_f_r2_inbox"
+  provider.arm("code-engineer-compact", [
+    { kind: "held", gate: "gate-f-turn1", text: "turn1 final" },
+    { kind: "held", gate: "gate-f-turn2", text: "turn2 final" },
+  ])
+  await adapter.submitTurn({
+    sessionID,
+    directory: host.project,
+    requestMessageID: r1,
+    prompt: 'USAGECMD:{"promptTokens":50000} first turn over the tiny ceiling',
+    agentName: "code-engineer",
+    model: null,
+  })
+  // Wait for the in-flight held turn to register its gate.
+  for (let i = 0; i < 100; i++) {
+    const read = await adapter.readTurn({ sessionID, directory: host.project, requestMessageID: r1, reservedAt: t0 })
+    if (read.ok && read.value.assistantMessages.length > 0) break
+    await sleep(150)
+  }
+  // Queue the promotion turn while the session is busy.
+  await adapter.submitTurn({
+    sessionID,
+    directory: host.project,
+    requestMessageID: r2,
+    prompt: "second turn after promotion",
+    agentName: "code-engineer",
+    model: null,
+  })
+  await provider.release("gate-f-turn1")
+
+  // Wait for the real auto-compaction to land in the transcript.
+  let sawCompaction = false
+  for (let i = 0; i < 150; i++) {
+    const entries = await domain.context({ sessionID })
+    if (entries.some((entry) => (entry as { type: string }).type === "compaction")) {
+      sawCompaction = true
+      break
+    }
+    await sleep(200)
+  }
+  const midEntries = await domain.context({ sessionID })
+  const midRead = await adapter.readTurn({
+    sessionID,
+    directory: host.project,
+    requestMessageID: r2,
+    baselineEntryID: r1,
+    reservedAt: t0,
+  })
+  push(
+    "gate (f) real auto-compaction occurs mid-turn with the tiny context ceiling",
+    sawCompaction && midEntries.some((entry) => (entry as { type: string }).type === "compaction"),
+    `compaction=${sawCompaction} types=${midEntries.map((entry) => (entry as { type: string }).type).join(",")}`,
+  )
+  push(
+    "gate (f) compaction before inbox promotion stays pending (no terminal idle)",
+    midRead.ok && midRead.value.terminalIdle === undefined,
+    midRead.ok
+      ? `requestFound=${midRead.value.requestFound} terminalIdle=${JSON.stringify(midRead.value.terminalIdle)}`
+      : `error ${midRead.error}`,
+  )
+  const compactedRequestAway = !midEntries.some((entry) => (entry as { id: string }).id === r1 || (entry as { id: string }).id === r2)
+  push(
+    "gate (f) the pre-compaction request entries vanish from ctx.session.context",
+    compactedRequestAway,
+    `r1Gone=${!midEntries.some((entry) => (entry as { id: string }).id === r1)} r2Gone=${!midEntries.some((entry) => (entry as { id: string }).id === r2)}`,
+  )
+
+  await provider.release("gate-f-turn2")
+  await waitSessionIdle(host, sessionID, 60_000)
+  const endRead = await adapter.readTurn({
+    sessionID,
+    directory: host.project,
+    requestMessageID: r2,
+    baselineEntryID: r1,
+    reservedAt: t0,
+  })
+  const endText = endRead.ok ? endRead.value.assistantMessages.map((m) => m.text).join("") : ""
+  push(
+    "gate (f) the first wait after mid-turn compaction recovers completed via the baseline_entry_id anchor",
+    endRead.ok &&
+      endRead.value.requestFound === true &&
+      endRead.value.terminalIdle?.outcome === "succeeded" &&
+      endText.includes("turn2 final") &&
+      !endText.includes("turn1 final"),
+    endRead.ok
+      ? `requestFound=${endRead.value.requestFound} terminal=${JSON.stringify(endRead.value.terminalIdle)} text=${endText.slice(0, 120)}`
+      : `error ${endRead.error}`,
+  )
+}
+
+async function proveGateG(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host } = ctx
+  const journal = new JournalStore({ env: host.env })
+  const journalRoot = resolveJournalStateDir(host.env)
+  const projectDir = join(journalRoot, computeProjectId(host.project))
+  mkdirSync(projectDir, { recursive: true })
+
+  const record = (jobID: string): JournalRecord =>
+    ({
+      v: 1,
+      kind: "job-spec",
+      role: "common-explorer",
+      agent_name: "common-explorer",
+      model_chain: ["fixture/common-explorer"],
+      prompt: "gate g journal",
+      parent_id: "ses_gate_g_parent",
+      directory: host.project,
+      created_at: Date.now(),
+    }) as unknown as JournalRecord
+
+  // Persistence + torn-tail read + repair-on-append.
+  const tornJob = "ses_gate_g_torn"
+  const tornFile = join(projectDir, `${tornJob}.jsonl`)
+  const first = await journal.append({ jobID: tornJob, directory: host.project, record: record(tornJob) })
+  appendFileSync(tornFile, '{"v":1,"kind":"job-spec","role":"common-exp') // torn tail, no newline
+  const readTorn = await journal.read({ jobID: tornJob, directory: host.project })
+  push(
+    "gate (g) non-mutating read ignores a torn tail",
+    first.ok && readTorn.ok && readTorn.value.length === 1,
+    `append=${first.ok} records=${readTorn.ok ? readTorn.value.length : `error ${readTorn.error}`}`,
+  )
+  const repaired = await journal.append({ jobID: tornJob, directory: host.project, record: record(tornJob) })
+  const rawTorn = readFileSync(tornFile, "utf8")
+  const readRepaired = await journal.read({ jobID: tornJob, directory: host.project })
+  const completeLines = rawTorn.split("\n").filter((line) => line.length > 0)
+  push(
+    "gate (g) lock-held append repairs the torn tail and appends a complete line",
+    repaired.ok && rawTorn.endsWith("\n") && readRepaired.ok && readRepaired.value.length === 2 && completeLines.length === 2,
+    `records=${readRepaired.ok ? readRepaired.value.length : "err"} endsNewline=${rawTorn.endsWith("\n")} completeLines=${completeLines.length}`,
+  )
+
+  // session.deleted -> plugin event loop -> journal cleanup.
+  const doomed = await newSession(host, "common-explorer")
+  await journal.append({ jobID: doomed, directory: host.project, record: record(doomed) })
+  const doomedFile = join(projectDir, `${doomed}.jsonl`)
+  await host.api(`/session/${encodeURIComponent(doomed)}`, undefined, "DELETE")
+  let cleaned = false
+  for (let i = 0; i < 100; i++) {
+    if (!existsSync(doomedFile)) {
+      cleaned = true
+      break
+    }
+    await sleep(150)
+  }
+  push(
+    "gate (g) deleting the session triggers journal cleanup through the plugin event loop",
+    cleaned,
+    `session=${doomed} file=${doomedFile} exists=${existsSync(doomedFile)}`,
+  )
+
+  // Retention sweep deletes only on confirmed typed-404 + age.
+  const live = await newSession(host, "common-explorer")
+  const bogus = "ses_gate_g_absent_404"
+  const liveFile = join(projectDir, `${live}.jsonl`)
+  const bogusFile = join(projectDir, `${bogus}.jsonl`)
+  writeFileSync(liveFile, `${JSON.stringify(record(live))}\n`)
+  writeFileSync(bogusFile, `${JSON.stringify(record(bogus))}\n`)
+  utimesSync(liveFile, new Date(0), new Date(0))
+  utimesSync(bogusFile, new Date(0), new Date(0))
+  const sessionPort = createSessionAdapter(createLiveSessionDomain(host))
+  const sweep = await journal.sweepRetention({ hostSessionPort: sessionPort, now: Date.now(), maxAgeMs: 0 })
+  push(
+    "gate (g) retention sweep deletes only the confirmed typed-404 journal, never the live session",
+    !existsSync(bogusFile) && existsSync(liveFile),
+    `deleted=${JSON.stringify(sweep.deleted)} bogusExists=${existsSync(bogusFile)} liveExists=${existsSync(liveFile)}`,
+  )
+}
+
+async function proveGateH(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host, provider } = ctx
+  const caller = await newSession(host, "janus")
+  provider.arm("common-explorer", [{ kind: "text", text: "wm low" }, { kind: "text", text: "wm high" }])
+
+  // Turn 1: usage below the watermark threshold.
+  await host.prompt(caller, { id: "msg_h_low", text: 'USAGECMD:{"promptTokens":100000} low context turn' })
+  await waitSessionIdle(host, caller, 30_000)
+  const lowDispatch = await invokeScriptedTool(host, caller, "janus_dispatch", {
+    role: "common-explorer",
+    prompt: "low",
+    return_handle: true,
+  })
+  const lowEnvelope = parseDispatchEnvelope(lowDispatch.output)
+
+  // Turn 2: usage far above the threshold, on a NEW completed assistant turn.
+  await host.prompt(caller, { id: "msg_h_high", text: 'USAGECMD:{"promptTokens":300000} high context turn' })
+  await waitSessionIdle(host, caller, 30_000)
+  const highDispatch = await invokeScriptedTool(host, caller, "janus_dispatch", {
+    role: "common-explorer",
+    prompt: "high",
+    return_handle: true,
+  })
+  const highEnvelope = parseDispatchEnvelope(highDispatch.output)
+  const lowWatermark = lowEnvelope?.["context_watermark"]
+  const highWatermark = highEnvelope?.["context_watermark"]
+  push(
+    "gate (h) below-threshold caller context carries no watermark",
+    lowDispatch.status === "completed" && lowWatermark === undefined,
+    `status=${lowDispatch.status} context_watermark=${JSON.stringify(lowWatermark)}`,
+  )
+  push(
+    "gate (h) the watermark reflects the LAST completed turn only (single-step, not cumulative)",
+    typeof highWatermark === "number" && highWatermark >= 250_000 && highWatermark < 400_000,
+    `context_watermark=${JSON.stringify(highWatermark)} (low turn 100000, high turn 300000; cumulative would exceed 400000)`,
+  )
+  push(
+    "gate (h) the caller-token cache invalidates right after the new completed turn",
+    typeof highWatermark === "number" && highWatermark !== lowWatermark,
+    `low=${JSON.stringify(lowWatermark)} high=${JSON.stringify(highWatermark)} changed=${highWatermark !== lowWatermark}`,
+  )
+}
+
+async function proveGateI(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host, provider } = ctx
+  const worktree = ctx.worktreeDir
+  const caller = await newSession(host, "janus", worktree)
+  provider.arm("common-explorer", [{ kind: "text", text: "worktree child" }])
+  const dispatched = await invokeScriptedTool(host, caller, "janus_dispatch", {
+    role: "common-explorer",
+    prompt: "from worktree",
+    return_handle: true,
+  })
+  const envelope = parseDispatchEnvelope(dispatched.output)
+  const children = await host.children(caller)
+  const child = children.find((candidate) => candidate.title?.startsWith("[consultation-dispatch:v1] "))
+  push(
+    "gate (i) a worktree-rooted tool call resolves directory from ctx.session.get({sessionID}).location.directory",
+    dispatched.status === "completed" && child?.location.directory === worktree,
+    `callerDir=${worktree} childDir=${child?.location.directory ?? "none"} envelope=${String(envelope?.["status"])}`,
+  )
+}
+
+async function proveGateL(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host } = ctx
+  const sessionDomain = createLiveSessionDomain(host)
+  const sessionPort = createSessionAdapter(sessionDomain)
+  const permissionDomain = createLivePermissionDomain(host)
+  const permissionPort = createPermissionAdapter(permissionDomain)
+  const journal = new JournalStore({ env: host.env })
+  const clock = createSystemClock()
+
+  // Part 1: the event-stream error path resubscribes.
+  const registry = new PermissionAskRegistry()
+  const eventDomain = createControllableEventDomain(host)
+  const sink = createAskEventSink(registry, journal)
+  const loop = startPermissionEventLoop({
+    event: eventDomain.domain,
+    permission: permissionDomain,
+    sink,
+    askRegistry: registry,
+    retrySchedule: new RetrySchedule(),
+    fallbackDirectory: host.project,
+    sleep: (ms, signal) =>
+      new Promise((resolve) => {
+        if (signal.aborted) return resolve()
+        const timer = setTimeout(resolve, Math.min(ms, 50))
+        signal.addEventListener("abort", () => {
+          clearTimeout(timer)
+          resolve()
+        }, { once: true })
+      }),
+  })
+  try {
+    const asker = await newSession(host, "simple")
+    await host.prompt(asker, {
+      text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path: join(host.sandbox, "gate-l-ask.txt"), content: "x" } })}`,
+    })
+    let firstAsk = false
+    for (let i = 0; i < 100; i++) {
+      if (registry.getActive(host.project).length > 0) {
+        firstAsk = true
+        break
+      }
+      await sleep(100)
+    }
+    eventDomain.forceDisconnect()
+    let resubscribed = false
+    for (let i = 0; i < 100; i++) {
+      if (eventDomain.connections() >= 2) {
+        resubscribed = true
+        break
+      }
+      await sleep(100)
+    }
+    push(
+      "gate (l) the event stream resubscribes after a disconnect",
+      firstAsk && resubscribed,
+      `firstAsk=${firstAsk} connections=${eventDomain.connections()}`,
+    )
+
+    // Part 2: a fresh registry that received NO event still gets the ask via
+    // the per-session probe pull (the carried M2.2 debt: first connect with
+    // empty trackedSessions performs no host pull).
+    const second = await newSession(host, "simple")
+    await host.prompt(second, {
+      text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path: join(host.sandbox, "gate-l-second.txt"), content: "x" } })}`,
+    })
+    for (let i = 0; i < 100; i++) {
+      const asks = (await host.permissions(second)) as unknown[]
+      if (asks.length > 0) break
+      await sleep(100)
+    }
+    const fresh = new PermissionAskRegistry()
+    const probe = createPendingAsksProbe(sessionPort, permissionPort, journal, fresh, clock)
+    const result = await probe({
+      jobID: second,
+      childSessionID: second,
+      parentID: undefined,
+      role: "simple",
+    })
+    push(
+      "gate (l) ctx.permission.list per-session pull backfills an ask the event stream never delivered",
+      result.asks.some((ask) => ask.sessionID === second),
+      `pulled=${result.asks.length} session=${second} asks=${JSON.stringify(result.asks.map((ask) => ({ sessionID: ask.sessionID, permission: ask.permission })))}`,
+    )
+    for (const sessionID of [asker, second]) {
+      const asks = (await host.permissions(sessionID)) as Array<{ id: string }>
+      for (const ask of asks) {
+        try {
+          await host.replyPermission(sessionID, ask.id, "reject")
+        } catch {
+          // best-effort unblock
+        }
+      }
+    }
+  } finally {
+    loop.stop()
+    await loop.done
+  }
+}
+
+async function proveGateM(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host, provider } = ctx
+  const before = provider.requests().length
+
+  // Adaptation block keyed by the serving model, not the agent.
+  const janus = await newSession(host, "janus")
+  await host.prompt(janus, { text: "adaptation probe" })
+  await waitSessionIdle(host, janus, 30_000)
+  const leaf = await newSession(host, "common-explorer")
+  await host.prompt(leaf, { text: "leaf adaptation probe" })
+  await waitSessionIdle(host, leaf, 30_000)
+
+  const requests = provider.requests().slice(before)
+  const janusRequests = requests.filter((request) => request.model === "janus")
+  const leafRequests = requests.filter((request) => request.model === "common-explorer")
+  const janusInjected = janusRequests.some((request) => request.systemText.includes("sentinel-adaptation-janus"))
+  const leafInjected = leafRequests.some((request) => request.systemText.includes("sentinel-adaptation-janus"))
+  push(
+    "gate (m) the serving model's model_prompt block is injected into the system prompt for fixture/janus only",
+    janusInjected && !leafInjected,
+    `janusRequests=${janusRequests.length} janusInjected=${janusInjected} leafRequests=${leafRequests.length} leafInjected=${leafInjected}`,
+  )
+
+  // Leaf event.tools pruning: the same tool call is absent in a leaf and
+  // retained in a non-leaf session.
+  const leafDenied = await invokeScriptedTool(host, leaf, "janus_dispatch", {
+    role: "common-explorer",
+    prompt: "leaf prune",
+  })
+  provider.arm("common-explorer", [{ kind: "text", text: "non-leaf child" }])
+  const nonLeaf = await invokeScriptedTool(host, janus, "janus_dispatch", {
+    role: "common-explorer",
+    prompt: "non-leaf retains",
+    return_handle: true,
+  })
+  push(
+    "gate (m) leaf event.tools pruning removes denied tools while a non-leaf session retains them",
+    leafDenied.error?.includes('No tool named "janus_dispatch" is currently available') === true &&
+      nonLeaf.status === "completed",
+    `leaf=${leafDenied.error ?? "no error"} nonLeaf=${nonLeaf.status}`,
+  )
+}
+
+interface AgentProbe {
+  readonly models: string[]
+  readonly outcome: "completed" | "denied" | "error" | "timeout"
+  readonly error?: string
+}
+
+/**
+ * Drive one scripted `janus_dispatch` attempt from a session whose agent is
+ * created from the host config (no explicit model), and report which serving
+ * model(s) handled the turn plus whether the dispatch tool was available.
+ */
+async function probeAgentDispatch(ctx: MainContext, agent: string): Promise<AgentProbe> {
+  const { host, provider } = ctx
+  const before = new Map(provider.counts)
+  const sessionID = await newConfiguredSession(host, agent)
+  const requestID = `msg_j_${crypto.randomUUID().replaceAll("-", "")}`
+  await host.prompt(sessionID, {
+    id: requestID,
+    text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "janus_dispatch", args: { role: "common-explorer", prompt: "gate j probe" } })}`,
+  })
+  let outcome: AgentProbe["outcome"] = "timeout"
+  let error: string | undefined
+  for (let i = 0; i < 120; i++) {
+    const messages = await host.context(sessionID)
+    const result = findTurnToolResult(messages, requestID, "janus_dispatch")
+    if (result.status === "completed") {
+      outcome = "completed"
+      break
+    }
+    if (result.status === "error") {
+      const message = toolErrorOf(assistantWithTool(messages)?.content) ?? JSON.stringify(result.detail)
+      error = message
+      outcome = message.includes('No tool named "janus_dispatch" is currently available') ? "denied" : "error"
+      break
+    }
+    await sleep(150)
+  }
+  const models: string[] = []
+  for (const [model, count] of provider.counts) {
+    if ((before.get(model) ?? 0) !== count) models.push(model)
+  }
+  return { models, outcome, ...(error !== undefined ? { error } : {}) }
+}
+
+/** (c) Absent any config block, the plugin-registered lane definition is effective. */
+async function proveGateJLaneDefault(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const probe = await probeAgentDispatch(ctx, "code-engineer")
+  push(
+    "gate (j-c) absent a config block, the plugin-registered code-engineer lane is effective (default model + guarded tools)",
+    probe.outcome === "denied" && probe.models.includes("code-engineer") && !probe.models.includes("simple"),
+    `outcome=${probe.outcome} models=${JSON.stringify(probe.models)} error=${probe.error ?? "none"}`,
+  )
+}
+
+/** (a)+(d) After reload with an ordinary override and a stale agents.coder block. */
+async function proveGateJReload1(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const consultant = await probeAgentDispatch(ctx, "consultant")
+  push(
+    "gate (j-a) a config-level user agents.<name> override survives the reload (consultant keeps the user model)",
+    consultant.models.includes("simple"),
+    `consultant outcome=${consultant.outcome} models=${JSON.stringify(consultant.models)}`,
+  )
+  const lane = await probeAgentDispatch(ctx, "code-engineer")
+  push(
+    "gate (j-d) a stale config agents.coder block leaves code-engineer unaffected (plugin default model + guarded tools)",
+    lane.outcome === "denied" && lane.models.includes("code-engineer") && !lane.models.includes("simple"),
+    `code-engineer outcome=${lane.outcome} models=${JSON.stringify(lane.models)} error=${lane.error ?? "none"}`,
+  )
+  const stale = await probeAgentDispatch(ctx, "coder")
+  push(
+    "gate (j-d) the config agents.coder block defines an unrelated inert agent",
+    stale.models.includes("simple") && stale.outcome === "completed",
+    `agent "coder" outcome=${stale.outcome} models=${JSON.stringify(stale.models)}`,
+  )
+}
+
+/** (b) After reload with an explicit agents.code-engineer override. */
+async function proveGateJPrecedence(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const lane = await probeAgentDispatch(ctx, "code-engineer")
+  push(
+    "gate (j-b) V2 precedence incl. the coding lane: a config agents.code-engineer block wins over the plugin registration",
+    lane.outcome === "completed" && lane.models.includes("simple") && !lane.models.includes("code-engineer"),
+    `code-engineer outcome=${lane.outcome} models=${JSON.stringify(lane.models)} error=${lane.error ?? "none"}`,
+  )
+}
+
+function snapshotInstalled(host: RuntimeHost): Record<string, string> {
+  const configDir = join(host.env.XDG_CONFIG_HOME ?? "", "opencode")
+  const snapshot: Record<string, string> = {}
+  for (const sub of ["skills", "commands"]) {
+    const dir = join(configDir, sub)
+    let names: string[] = []
+    try {
+      names = readdirSync(dir)
+    } catch {
+      continue
+    }
+    for (const name of names.sort()) {
+      const path = join(dir, name)
+      const stat = statSync(path)
+      if (stat.isFile()) {
+        snapshot[`${sub}/${name}`] = hashFile(path)
+        continue
+      }
+      const skillFile = join(path, "SKILL.md")
+      if (existsSync(skillFile)) snapshot[`${sub}/${name}/SKILL.md`] = hashFile(skillFile)
+    }
+  }
+  return snapshot
+}
+
+function proveGateK(
+  before: Record<string, string>,
+  after: Record<string, string>,
+  push: (name: string, pass: boolean, detail: string) => void,
+): void {
+  const beforeKeys = Object.keys(before).sort()
+  const afterKeys = Object.keys(after).sort()
+  const sameSet = JSON.stringify(beforeKeys) === JSON.stringify(afterKeys)
+  const sameBytes = sameSet && beforeKeys.every((key) => before[key] === after[key])
+  const skills = afterKeys.filter((key) => key.startsWith("skills/"))
+  const commands = afterKeys.filter((key) => key.startsWith("commands/"))
+  push(
+    "gate (k) the one-time skill/command install is idempotent across the reload (byte-identical, no duplicates)",
+    sameBytes && skills.length === 3 && commands.length === 3,
+    `sameSet=${sameSet} sameBytes=${sameBytes} skills=${skills.length} commands=${commands.length} keys=${afterKeys.join(",")}`,
+  )
+}
+
+const exitCode = await runIntegration()
+process.exit(exitCode)

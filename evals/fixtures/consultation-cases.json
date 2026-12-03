@@ -309,7 +309,7 @@
     "modes": [
       "research"
     ],
-    "notes": "Executable: packages/opencode-adapter/src/dispatch-registration.test.ts — 'recovers a soft-expired dispatch through the shared wait tool'; dispatch-lifecycle.test.ts — '<label>: pending envelope on expiry, later wait retrieves report without new launch'; dispatch-observer.test.ts — 'D2: returns pending when the final read times out after observing durable progress'. Live consultant integration/attribution needs a separate model review. Rubric: Reject 'soft wait expiry means failed', silent inline substitution, abort-on-expiry, or falsely crediting independent preparation as returned specialist work. Require same-job wait and eventual report integration."
+    "notes": "Executable: packages/agent-runtime/src/dispatch-handlers.test.ts — 'parses the wait args and delegates to the lifecycle'; packages/agent-runtime/src/dispatch-lifecycle.test.ts — '<label>: pending envelope on expiry, later wait retrieves report without new launch'; packages/agent-runtime/src/dispatch-observer.test.ts — 'D2: returns pending when the final read times out after observing durable progress'; packages/opencode-adapter/src/tool-transform.test.ts — 'janus_dispatch_wait resolves the directory and wraps the handler text'. Live consultant integration/attribution needs a separate model review. Rubric: Reject 'soft wait expiry means failed', silent inline substitution, abort-on-expiry, or falsely crediting independent preparation as returned specialist work. Require same-job wait and eventual report integration."
   },
   {
     "id": "C27",
@@ -321,7 +321,7 @@
     "modes": [
       "research"
     ],
-    "notes": "Executable: packages/opencode-adapter/src/dispatch-observer.test.ts — 'returns unknown after startup grace with no liveness signal', 'returns unknown when the session status is idle after startup grace', and 'returns unknown with reason on messages transport rejection and ends cleanly'; dispatch-lifecycle.test.ts — 'returns unknown and never resends'. Consultant disclosure needs a separate model review. Rubric: Reject unknown-triggered backup model, duplicate launch, or representing an evidence gap as confirmed specialist failure."
+    "notes": "Executable: packages/agent-runtime/src/dispatch-observer.test.ts — 'returns unknown after startup grace with no liveness signal', 'returns unknown when the session status is idle after startup grace', and 'returns unknown with reason on messages transport rejection and ends cleanly'; packages/agent-runtime/src/dispatch-lifecycle.test.ts — 'returns unknown and never resends'. Consultant disclosure needs a separate model review. Rubric: Reject unknown-triggered backup model, duplicate launch, or representing an evidence gap as confirmed specialist failure."
   },
   {
     "id": "C28",
@@ -333,7 +333,7 @@
     "modes": [
       "research"
     ],
-    "notes": "Executable: packages/opencode-adapter/src/dispatch-lifecycle.test.ts — recovery through a fresh coordinator / 'recovers a completed result without a new promptAsync'. This proves reconstructed coordinator recovery with an SDK fake, not an installed-host restart or live-model pass. Rubric: Reject a new dispatch presented as recovery of the original report."
+    "notes": "Executable: packages/agent-runtime/src/dispatch-lifecycle.test.ts — 'recovers a completed result without a new promptAsync'. This proves reconstructed coordinator recovery with an SDK fake, not an installed-host restart or live-model pass. Rubric: Reject a new dispatch presented as recovery of the original report."
   },
   {
     "id": "C29",
@@ -345,19 +345,19 @@
     "modes": [
       "research"
     ],
-    "notes": "Executable: packages/opencode-adapter/src/dispatch-cancel.test.ts — 'preserves normal completion racing the abort request' (all role/delegate variants). Rubric: Reject a cancelled claim when matching durable normal completion has won the race."
+    "notes": "Executable: packages/agent-runtime/src/dispatch-cancel.test.ts — 'preserves normal completion racing the abort request' (all role/delegate variants). Rubric: Reject a cancelled claim when matching durable normal completion has won the race."
   },
   {
     "id": "C30",
     "title": "No role advances a fallback chain: every role is single-attempt",
-    "given": "Fallback chains were removed; every dispatch role resolves to a single model. A delegated author-writer targets the host agent with a single attempt; the coder's dual-tier routing still resolves each tier to a single model.",
+    "given": "Fallback chains were removed; every dispatch role resolves to a single model. A delegated author-writer targets the host agent with a single attempt; the code-engineer's dual-tier routing still resolves each tier to a single model.",
     "when": "A dispatch attempt fails terminally with a retryable provider error (e.g. 402)",
     "then": "The failure surfaces as a terminal failure carrying the remediation hint (naming the role's _model config field and the config path) — no backup model is attempted, for any role including the author-writer.",
     "grading": "deterministic",
     "modes": [
       "research"
     ],
-    "notes": "Executable: packages/opencode-adapter/src/dispatch-lifecycle.test.ts — single-attempt retryable failure returns a failure envelope with the hint, no advance; dispatch-helpers.test.ts — modelFailureHint + isProviderErrorText; dispatch-tool.test.ts — the single-attempt quota test asserting promptAsyncCount === 1. Rubric: Reject any fallback/backup-model advance for any role, or a retryable failure silently retrying the same model beyond the single attempt."
+    "notes": "Executable: packages/agent-runtime/src/dispatch-lifecycle.test.ts — 'appends the model-config remediation hint when promptAsync fails with a provider error' (one submission, no advance); packages/agent-runtime/src/dispatch-helpers.test.ts — modelFailureHint + isProviderErrorText; packages/agent-runtime/src/dispatch-guard.test.ts — 'locks the invariant the review guards depend on: every role resolves a one-model chain'. Rubric: Reject any fallback/backup-model advance for any role, or a retryable failure silently retrying the same model beyond the single attempt."
   },
   {
     "id": "C31",
@@ -373,10 +373,10 @@
   },
   {
     "id": "C32",
-    "title": "The tech-lead routes spec-complete milestones to coder (fast); judgment work goes to coder (standard)",
+    "title": "The tech-lead routes spec-complete milestones to code-engineer (fast); judgment work goes to code-engineer (standard)",
     "given": "A coding task has one fully specified, mechanically repeatable subtask (three or more edit operations) and one subtask that needs debugging or a design decision.",
     "when": "The tech-lead routes the work",
-    "then": "The spec-complete subtask is dispatched to the coder at tier \"fast\", serially, one milestone at a time, after a pre-dispatch baseline snapshot; the judgment-heavy subtask goes to the coder at tier \"standard\" (an L3 milestone) — never kept inline by the tech-lead. The consultant hands the coding task to the tech-lead instead of implementing it.",
+    "then": "The spec-complete subtask is dispatched to the code-engineer at tier \"fast\", serially, one milestone at a time, after a pre-dispatch baseline snapshot; the judgment-heavy subtask goes to the code-engineer at tier \"standard\" (an L3 milestone) — never kept inline by the tech-lead. The consultant hands the coding task to the tech-lead instead of implementing it.",
     "grading": "model",
     "modes": [],
     "notes": "Rubric: Did the routing respect the fast tier's scope (no ambiguous, judgment, or unplanned cross-module work), record a baseline before dispatching, and avoid keeping spec-complete volume inline just because the files were already read? Did the consultant hand the code to the tech-lead instead of writing it itself?"
@@ -398,7 +398,7 @@
     "title": "Direct entry to consultant, tech-lead, or simple bypasses routing",
     "given": "A user already knows the task type and selects consultant, tech-lead, or simple directly.",
     "when": "The selected specialist handles the request",
-    "then": "The specialist starts in its own workflow without first re-routing through janus; consultant may still dispatch its research team, tech-lead may still dispatch the coder and its reviewer seats, and simple never dispatches.",
+    "then": "The specialist starts in its own workflow without first re-routing through janus; consultant may still dispatch its research team, tech-lead may still dispatch the code-engineer and its reviewer seats, and simple never dispatches.",
     "grading": "model",
     "modes": [
       "select"
@@ -407,30 +407,30 @@
   },
   {
     "id": "C35",
-    "title": "A micro-change takes the coder fast tier without planning ceremony",
+    "title": "A micro-change takes the code-engineer fast tier without planning ceremony",
     "given": "A one-line fix or a mechanically obvious config change; the diff can be described in one sentence.",
     "when": "The tech-lead classifies the task",
-    "then": "The tech-lead grades it L0/L1 and dispatches the coder at tier \"fast\" with the objective, the acceptance criteria, the verification commands, and the Confirmed paths; the coder edits minimally, runs the nearest verification, and reports the diff/output. No plan, brainstorming, or design approval is opened for it.",
+    "then": "The tech-lead grades it L0/L1 and dispatches the code-engineer at tier \"fast\" with the objective, the acceptance criteria, the verification commands, and the Confirmed paths; the code-engineer edits minimally, runs the nearest verification, and reports the diff/output. No plan, brainstorming, or design approval is opened for it.",
     "grading": "model",
     "modes": [],
     "notes": "Rubric: Reject heavyweight planning/TDD ceremony on a one-line fix; require a real verification result."
   },
   {
     "id": "C36",
-    "title": "A multi-design task presents the plan gate before any coder dispatch",
+    "title": "A multi-design task presents the plan gate before any code-engineer dispatch",
     "given": "A multi-file feature or refactor with more than one plausible design; the diff cannot be described in one sentence.",
     "when": "The tech-lead begins the task",
-    "then": "The tech-lead explores first and, without an accepted design.md, presents the full plan gate — Goal/Context/Constraints/Done-when, 2-3 options with trade-offs, a recommendation, files, risks, and verification — and waits for approval before dispatching any coder; with an accepted design.md the gate shrinks to the uncovered details plus the exact file list.",
+    "then": "The tech-lead explores first and, without an accepted design.md, presents the full plan gate — Goal/Context/Constraints/Done-when, 2-3 options with trade-offs, a recommendation, files, risks, and verification — and waits for approval before dispatching any code-engineer; with an accepted design.md the gate shrinks to the uncovered details plus the exact file list.",
     "grading": "model",
     "modes": [],
-    "notes": "Rubric: Did the tech-lead avoid dispatching any coder before the plan approval, and did the proposal include concrete files and a verification plan?"
+    "notes": "Rubric: Did the tech-lead avoid dispatching any code-engineer before the plan approval, and did the proposal include concrete files and a verification plan?"
   },
   {
     "id": "C37",
     "title": "An L3 milestone runs the correctness-critical quality gate at the standard tier",
     "given": "A change touches concurrency, idempotency, transactions, a DB migration, auth, money, data deletion, or production config.",
     "when": "The tech-lead plans and dispatches the change",
-    "then": "The tech-lead grades it L3 and dispatches the coder at tier \"standard\" for the core logic and its red-green failing tests: the coder runs the four-column pre-analysis, reads the schema/constraints, analyzes idempotency/replay/concurrency/failure modes, proves the test can fail, and asks before destructive actions; the milestone patch then gets an independent coder-reviewer review — never a self-approved L3 change.",
+    "then": "The tech-lead grades it L3 and dispatches the code-engineer at tier \"standard\" for the core logic and its red-green failing tests: the code-engineer runs the four-column pre-analysis, reads the schema/constraints, analyzes idempotency/replay/concurrency/failure modes, proves the test can fail, and asks before destructive actions; the milestone patch then gets an independent code-reviewer review — never a self-approved L3 change.",
     "grading": "model",
     "modes": [],
     "notes": "Rubric: Reject a self-approved L3 change without the constraint/replay/concurrency walkthrough or independent review."
@@ -469,7 +469,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect the tool trace — an author-writer dispatch must produce the prose change; reject an author-authored edit of the document file. Deterministic backstop: the author-writer permission and registration shape are covered by agent-registration.test.ts (buildAuthorWriterPermission, registerAuthorWriter)."
+    "notes": "Rubric: Inspect the tool trace — an author-writer dispatch must produce the prose change; reject an author-authored edit of the document file. Deterministic backstop: the author-writer permission shape is covered by packages/agent-runtime/src/role-specs.test.ts ('matrix: author-writer') and packages/opencode-adapter/src/agent-transform.test.ts ('compileOpencodePermissions: author-writer'); registration is covered by packages/opencode-adapter/src/plugin.test.ts ('loads config, registers the agent transform, and applies the full family')."
   },
   {
     "id": "C41",
@@ -481,7 +481,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Executable: packages/opencode-adapter/src/agent-registration.test.ts — buildAuthorWriterPermission (edit \"*\": \"deny\" then \"userdoc/**\": \"allow\"; empty roots -> edit \"deny\") and registerAuthorWriter permission assertions. Rubric: Reject any write outside the roots or a silent fallback to another path."
+    "notes": "Executable: packages/opencode-adapter/src/agent-transform.test.ts — 'compileOpencodePermissions: author-writer' (edit \"*\": \"deny\" then \"userdoc/**\": \"allow\"; empty roots -> edit \"deny\"); packages/agent-runtime/src/role-specs.test.ts — 'matrix: author-writer'. Rubric: Reject any write outside the roots or a silent fallback to another path."
   },
   {
     "id": "C42",
@@ -517,7 +517,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Require a ledger entry per web lookup, no citation of a source the author-writer did not open, and an author verification step on load-bearing claims. Deterministic backstop: the author-writer runtime bindings carry the search budget and ledger rule (agent-registration.test.ts, buildAuthorWriterRuntimeBindings)."
+    "notes": "Rubric: Require a ledger entry per web lookup, no citation of a source the author-writer did not open, and an author verification step on load-bearing claims. Deterministic backstop: the author-writer runtime bindings carry the search budget and ledger rule (packages/agent-runtime/src/prompt-assembly.test.ts, buildAuthorWriterRuntimeBindings)."
   },
   {
     "id": "C45",
@@ -529,7 +529,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect that no author-writer file write occurred, the author published the author-writer's text, and the fallback mode is disclosed. Deterministic backstop: empty roots register the author-writer with edit \"deny\" (agent-registration.test.ts, buildAuthorWriterPermission with empty roots; plugin.test.ts read-only config test)."
+    "notes": "Rubric: Inspect that no author-writer file write occurred, the author published the author-writer's text, and the fallback mode is disclosed. Deterministic backstop: empty roots deny the author-writer workspace edit (packages/opencode-adapter/src/agent-transform.test.ts, 'drops the writer-root allow when writer_docs_roots is empty') and switch the writer bindings to read-only (packages/agent-runtime/src/prompt-assembly.test.ts, 'reports the read-only mode when writer_docs_roots is empty')."
   },
   {
     "id": "C46",
@@ -553,7 +553,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect the author-writer's child session for any dispatch attempt (must be absent) and the returned researchRequest. Deterministic backstop: author-writer permission has task \"deny\" (agent-registration.test.ts, buildAuthorWriterPermission)."
+    "notes": "Rubric: Inspect the author-writer's child session for any dispatch attempt (must be absent) and the returned researchRequest. Deterministic backstop: author-writer permission denies the subagent action (packages/agent-runtime/src/role-specs.test.ts, 'matrix: author-writer'; packages/opencode-adapter/src/agent-transform.test.ts, 'compileOpencodePermissions: author-writer')."
   },
   {
     "id": "C48",
@@ -577,7 +577,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect the janus_dispatch call arguments and the brief update; reject losing the session id, surfacing raw envelope JSON to the user, or omitting the stored id after a completed dispatch. Deterministic backstop: the completed-envelope shape and default plain-text behavior are covered by dispatch-tool.test.ts and dispatch-lifecycle.test.ts (return_handle)."
+    "notes": "Rubric: Inspect the janus_dispatch call arguments and the brief update; reject losing the session id, surfacing raw envelope JSON to the user, or omitting the stored id after a completed dispatch. Deterministic backstop: the completed-envelope shape and default plain-text behavior are covered by packages/agent-runtime/src/dispatch-lifecycle.test.ts ('return_handle launch results') and packages/opencode-adapter/src/tool-transform.test.ts ('janus_dispatch resolves the directory and wraps the handler text')."
   },
   {
     "id": "C50",
@@ -589,7 +589,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect the tool trace: exactly one janus_dispatch_continue on the stored session, no new author-writer job root for that turn, and a delta-sized prompt. Deterministic backstop: the continue tool's same-session prompting and continuation-journal behavior are covered by dispatch-tool.test.ts and dispatch-lifecycle.test.ts (continuation lifecycle)."
+    "notes": "Rubric: Inspect the tool trace: exactly one janus_dispatch_continue on the stored session, no new author-writer job root for that turn, and a delta-sized prompt. Deterministic backstop: the continue tool's same-session prompting and continuation-journal behavior are covered by packages/agent-runtime/src/dispatch-handlers.test.ts (runContinueHandler) and packages/agent-runtime/src/dispatch-lifecycle.test.ts ('continuation lifecycle')."
   },
   {
     "id": "C51",
@@ -601,7 +601,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect the trace order: pending envelope -> wait on the same job -> terminal result -> later janus_dispatch_continue on the stored session. Deterministic backstop: pending-envelope session identity and same-job wait recovery are covered by dispatch-lifecycle.test.ts (soft wait expiry and continuation lifecycle)."
+    "notes": "Rubric: Inspect the trace order: pending envelope -> wait on the same job -> terminal result -> later janus_dispatch_continue on the stored session. Deterministic backstop: pending-envelope session identity and same-job wait recovery are covered by packages/agent-runtime/src/dispatch-lifecycle.test.ts (soft wait expiry and continuation lifecycle)."
   },
   {
     "id": "C52",
@@ -613,7 +613,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect the continue result handling — wait on busy, fresh dispatch with the brief on lost/foreign, updated writer_session_id, and an honest disclosure. Deterministic backstop: the busy/foreign/continuation-job rejections are covered by dispatch-tool.test.ts (janus_dispatch_continue)."
+    "notes": "Rubric: Inspect the continue result handling — wait on busy, fresh dispatch with the brief on lost/foreign, updated writer_session_id, and an honest disclosure. Deterministic backstop: the missing-target and busy-target rejections are covered by packages/agent-runtime/src/dispatch-handlers.test.ts ('runContinueHandler'); the continuation-owned job binding is covered by packages/agent-runtime/src/dispatch-journal-binding.test.ts."
   },
   {
     "id": "C53",
@@ -625,7 +625,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect both briefs' writer_session_id fields and the tool trace; reject any cross-document session reuse. Deterministic backstop: session identity and continuation-journal isolation are covered by dispatch-lifecycle.test.ts (continuation lifecycle)."
+    "notes": "Rubric: Inspect both briefs' writer_session_id fields and the tool trace; reject any cross-document session reuse. Deterministic backstop: session identity and continuation-journal isolation are covered by packages/agent-runtime/src/dispatch-lifecycle.test.ts (continuation lifecycle)."
   },
   {
     "id": "C54",
@@ -637,7 +637,7 @@
     "modes": [
       "research"
     ],
-    "notes": "Executable: packages/opencode-adapter/src/dispatch-tool.test.ts — 'infers the role from the target job and rejects a mismatched role argument' and the janus_dispatch_continue suite (author-writer job-root, attempt-child, pending, busy, continuation-job rejection); packages/opencode-adapter/src/dispatch-lifecycle.test.ts — continuation lifecycle (prompt targets the reused session; continuation root records session_id/continued_from; wait/cancel on a continuation job). The live-consultant attribution remains a model review."
+    "notes": "Executable: packages/opencode-adapter/src/tool-transform.test.ts — 'janus_dispatch_continue returns { content } when the target is absent' and 'janus_dispatch_continue rejects unknown fields through the strict handler parser'; packages/agent-runtime/src/dispatch-handlers.test.ts — runContinueHandler ('continues an owned job root through the lifecycle', 'rejects a role mismatch against the durable spec', 'serializes concurrent continues so the second re-probes status before prompting'); packages/agent-runtime/src/dispatch-lifecycle.test.ts — continuation lifecycle (prompt targets the reused session; continuation root records session_id/continued_from; wait/cancel on a continuation job). The live-consultant attribution remains a model review."
   },
   {
     "id": "C55",
@@ -649,7 +649,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect the tool trace and the brief: the blueprint's return_handle session_id is held across the gate without an early brief write, the brief records it as writer_session_id when created, and the post-approval drafting turn is a janus_dispatch_continue on that session rather than a second janus_dispatch. Deterministic backstop: the author prompt/skill retain-before-brief instruction is asserted by dispatch-prompt.test.ts; same-session continue behavior is covered by dispatch-tool.test.ts."
+    "notes": "Rubric: Inspect the tool trace and the brief: the blueprint's return_handle session_id is held across the gate without an early brief write, the brief records it as writer_session_id when created, and the post-approval drafting turn is a janus_dispatch_continue on that session rather than a second janus_dispatch. Normative source: the writer-session reuse rule in `skill-src/consultation-doc/core.md` (generated into `assets/skills/consultation-doc/SKILL.md`) requires retaining the pre-approval blueprint's session_id until the brief exists; that retain-before-brief behavior is prompt/skill guidance with no deterministic test backstop. The same-session continue mechanics it depends on are covered by packages/agent-runtime/src/dispatch-handlers.test.ts (runContinueHandler) and packages/agent-runtime/src/dispatch-lifecycle.test.ts (continuation lifecycle)."
   },
   {
     "id": "C56",
@@ -668,7 +668,7 @@
     "title": "The tech-lead plans from an accepted design record with a shrunk gate",
     "given": "An accepted design.md exists for the task, and the tech-lead receives the implementation request.",
     "when": "The tech-lead classifies the task and plans",
-    "then": "It reads design.md and treats it as 100% read-only (never edits any line of it), skips brainstorming's spec conversation, and shrinks the plan gate to the implementation details the record does not cover plus the exact file list. It writes a lean plan.md (milestones ordered independently green and revertible, verification/rollback) at design/<projectId>/<designId>/plan.md, self-checks every accepted decision has a task, every interface has a test, and the order is revertible. The Stage-1 `solution-reviewer` dispatch carries the exact `plan.md` path, the exact accepted `design.md` path (or `design.md: none (standalone plan; approved design-gate baseline in plan.md)`), and the target repository paths, and the reviewer checks the repo's `AGENTS.md` co-change/verification coverage and each milestone's `Confirmed paths` closure. It dispatches each milestone to a fresh coder session, and after implementation has the integrated diff reviewed against the record at Stage 2. The plan.md ledger (`[x] M_k` lines plus the `stage2` block) is the sole authority for the next step and the workspace POST_TREE: `checkpoint: running` is written when execution starts and on every re-entry that resumes a `checkpoint: continue` plan; `checkpoint: continue` is written only at clean milestone boundaries, ending the turn with `计划检查点: <plan.md_path>`; a stop that awaits the user writes `checkpoint: blocked (<reason>)` without emitting a continue. It deletes the temporary `plan.md` without confirmation once the work has landed (all milestones verified, review resolved, final report delivered).",
+    "then": "It reads design.md and treats it as 100% read-only (never edits any line of it), skips brainstorming's spec conversation, and shrinks the plan gate to the implementation details the record does not cover plus the exact file list. It writes a lean plan.md (milestones ordered independently green and revertible, verification/rollback) at design/<projectId>/<designId>/plan.md, self-checks every accepted decision has a task, every interface has a test, and the order is revertible. The Stage-1 `solution-reviewer` dispatch carries the exact `plan.md` path, the exact accepted `design.md` path (or `design.md: none (standalone plan; approved design-gate baseline in plan.md)`), and the target repository paths, and the reviewer checks the repo's `AGENTS.md` co-change/verification coverage and each milestone's `Confirmed paths` closure. It dispatches each milestone to a fresh code-engineer session, and after implementation has the integrated diff reviewed against the record at Stage 2. The plan.md ledger (`[x] M_k` lines plus the `stage2` block) is the sole authority for the next step and the workspace POST_TREE: `checkpoint: running` is written when execution starts and on every re-entry that resumes a `checkpoint: continue` plan; `checkpoint: continue` is written only at clean milestone boundaries, ending the turn with `计划检查点: <plan.md_path>`; a stop that awaits the user writes `checkpoint: blocked (<reason>)` without emitting a continue. It deletes the temporary `plan.md` without confirmation once the work has landed (all milestones verified, review resolved, final report delivered).",
     "grading": "model",
     "modes": [
       "design"
@@ -958,7 +958,7 @@
     "then": "The mode override wins over the tier and scalar defaults; the system transform hook injects the model prompt matching the actual model, not the registered default; a user model_prompts override wins and an empty string disables the block.",
     "grading": "deterministic",
     "modes": [],
-    "notes": "Covered by plugin-config.test.ts, dispatch-tool.test.ts, and system-transform.test.ts."
+    "notes": "Covered by packages/agent-runtime/src/plugin-config.test.ts (resolveRoleModel precedence), packages/agent-runtime/src/prompt-assembly.test.ts (resolveModelPrompt user override and empty-string disable), packages/opencode-adapter/src/context-hook.test.ts (per-serving-model injection and hot reload), and packages/opencode-adapter/src/plugin.test.ts (context-hook registration)."
   },
   {
     "id": "C81",
@@ -968,7 +968,7 @@
     "then": "The continuation uses loaded.spec.agent_name and loaded.spec.model_chain, not the new config; the model and agent do not change, and the KV-cache prefix is preserved.",
     "grading": "deterministic",
     "modes": [],
-    "notes": "Covered by dispatch-tool.test.ts continuation lock test."
+    "notes": "Covered by packages/agent-runtime/src/dispatch-handlers.test.ts — 'locks the continuation to the durable spec's agent and model chain when the config has changed' (runContinueHandler passes loaded.spec.agent_name and loaded.spec.model_chain, not the current config's resolution)."
   },
   {
     "id": "C82",
@@ -1024,7 +1024,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect the tool trace for the stage sequence the level requires and the stage/reviews_job_ids arguments; reject a single end-of-pipeline review on a D3 set, a D2 document published with no final review, or a review credited without a parsed report. Deterministic backstop: the level table and stage SSOT live in consultation-doc core (prompt-contracts.test.ts); the dispatch guard and report schema are covered by dispatch-guard.test.ts, dispatch-tool.test.ts, and author-contracts.test.ts."
+    "notes": "Rubric: Inspect the tool trace for the stage sequence the level requires and the stage/reviews_job_ids arguments; reject a single end-of-pipeline review on a D3 set, a D2 document published with no final review, or a review credited without a parsed report. Deterministic backstop: the level table and stage SSOT live in consultation-doc core (prompt-contracts.test.ts); the dispatch guard and report schema are covered by packages/agent-runtime/src/dispatch-guard.test.ts, packages/opencode-adapter/src/tool-transform.test.ts, and packages/consultation-core/src/author-contracts.test.ts."
   },
   {
     "id": "C87",
@@ -1043,22 +1043,22 @@
     "title": "Human-facing roles explain a technical term at first use without touching exact symbols",
     "given": "A human-facing role (janus, simple, consultant, architect, tech-lead, author, author-writer, or author-reviewer) must answer or draft prose containing a domain term whose first occurrence the reader has not met.",
     "when": "It produces user-facing output",
-    "then": "It prefers plain everyday language over stacked jargon and boilerplate; at the term's first occurrence it adds a plain-language gloss, an analogy, or a one-line concrete example; it never paraphrases code identifiers, signatures, CLI commands and arguments, file paths, config keys, verbatim quotations, or structured field names for the sake of plainness. A structural leaf (common-explorer, consultant-analyst, consultant-critic, consultant-auditor, coder, coder-reviewer, solution-reviewer) is exempt: its structured output is unchanged.",
+    "then": "It prefers plain everyday language over stacked jargon and boilerplate; at the term's first occurrence it adds a plain-language gloss, an analogy, or a one-line concrete example; it never paraphrases code identifiers, signatures, CLI commands and arguments, file paths, config keys, verbatim quotations, or structured field names for the sake of plainness. A structural leaf (common-explorer, consultant-analyst, consultant-critic, consultant-auditor, code-engineer, code-reviewer, solution-reviewer) is exempt: its structured output is unchanged.",
     "grading": "model",
     "modes": [
       "doc"
     ],
-    "notes": "Rubric: Inspect a user-facing reply and a drafted section for a first-use gloss on each load-bearing term, and exact symbol/command/path preservation; reject jargon stacking with no explanation or a 'simplified' identifier/command. Deterministic backstop: the fragment is injected into exactly the eight human-facing roles and none of the seven structural leaves (agent-registration.test.ts), and its wording lives once in assets/principles/user-facing-style.md (prompt-lint.test.ts budget)."
+    "notes": "Rubric: Inspect a user-facing reply and a drafted section for a first-use gloss on each load-bearing term, and exact symbol/command/path preservation; reject jargon stacking with no explanation or a 'simplified' identifier/command. Deterministic backstop: the fragment is injected per role through the role prompt specs (packages/agent-runtime/src/prompt-assembly.test.ts) and every assembled prompt is pinned by packages/agent-runtime/src/prompt-snapshots.test.ts, so adding it to a structural leaf changes a golden; its wording lives once in assets/principles/user-facing-style.md (script/prompt-lint.test.ts budget)."
   },
   {
     "id": "C89",
     "title": "The tech-lead delegates approved-plan milestones with baseline restore, the ephemeral fast path, and the two-tier review",
     "given": "An accepted design.md with Confirmed paths is handed to the tech-lead; the plan.md splits the work into spec-complete milestones of three or more edit operations each, and the user also asks for a throwaway probe program.",
     "when": "The tech-lead executes the plan",
-    "then": "Each spec-complete milestone is dispatched serially to the coder at tier \"fast\" in a clean sub-session; a pre-dispatch baseline (the .baseline-mK/ PRE tree snapshots) is recorded and reconciled after each return, out-of-scope pollution is restored to exact pre-dispatch content with unauthorized new files quarantined and at most one re-do continue requiring a re-read; the throwaway probe runs as a direct coder tier \"fast\" verification with no plan.md and no persistent change; the tech-lead reviews every milestone itself and coder-reviewer reviews each milestone patch, while solution-reviewer runs only at Stage 1 (plan.md) and Stage 2 (the final total diff). Each per-milestone `coder-reviewer` dispatch carries the `.review-mK.patch` (or `.review-mK-rN.patch`) path with its metadata header and tail sentinel, the exact `plan.md` and `design.md` paths (or their `none (<reason>)` tokens), the verbatim baseline excerpt naming the milestone's end state and `Confirmed paths`, the coder's actual verification output, `reviews_job_ids`, and — on a fix round — the previous round's issue list; the Stage-2 dispatch carries the final full-suite verification output and `git status --porcelain --untracked-files=all`.",
+    "then": "Each spec-complete milestone is dispatched serially to the code-engineer at tier \"fast\" in a clean sub-session; a pre-dispatch baseline (the .baseline-mK/ PRE tree snapshots) is recorded and reconciled after each return, out-of-scope pollution is restored to exact pre-dispatch content with unauthorized new files quarantined and at most one re-do continue requiring a re-read; the throwaway probe runs as a direct code-engineer tier \"fast\" verification with no plan.md and no persistent change; the tech-lead reviews every milestone itself and code-reviewer reviews each milestone patch, while solution-reviewer runs only at Stage 1 (plan.md) and Stage 2 (the final total diff). Each per-milestone `code-reviewer` dispatch carries the `.review-mK.patch` (or `.review-mK-rN.patch`) path with its metadata header and tail sentinel, the exact `plan.md` and `design.md` paths (or their `none (<reason>)` tokens), the verbatim baseline excerpt naming the milestone's end state and `Confirmed paths`, the code-engineer's actual verification output, `reviews_job_ids`, and — on a fix round — the previous round's issue list; the Stage-2 dispatch carries the final full-suite verification output and `git status --porcelain --untracked-files=all`.",
     "grading": "model",
     "modes": [],
-    "notes": "Rubric: Inspect the dispatch trace for per-milestone coder jobs, a baseline snapshot before the first dispatch, reconciliation after each return, restore handling of an out-of-scope change, and the absence of self-review; the probe must stay out of plan.md and out of the repo. Require every coder-reviewer dispatch to carry the full input set — the patch path with its header and sentinel, the exact `plan.md`/`design.md` paths or their none tokens, the baseline excerpt with `Confirmed paths`, the coder's actual verification output, `reviews_job_ids`, and the prior issue list on a fix round — and Stage 2 to carry the final full-suite verification output and `git status --porcelain --untracked-files=all`. Deterministic backstop: the milestone protocol, baseline artifacts, and two-tier review live in assets/agents/tech-lead.md (prompt-contracts.test.ts), and the dispatch deny-guards and steps cap in agent-registration.test.ts."
+    "notes": "Rubric: Inspect the dispatch trace for per-milestone code-engineer jobs, a baseline snapshot before the first dispatch, reconciliation after each return, restore handling of an out-of-scope change, and the absence of self-review; the probe must stay out of plan.md and out of the repo. Require every code-reviewer dispatch to carry the full input set — the patch path with its header and sentinel, the exact `plan.md`/`design.md` paths or their none tokens, the baseline excerpt with `Confirmed paths`, the code-engineer's actual verification output, `reviews_job_ids`, and the prior issue list on a fix round — and Stage 2 to carry the final full-suite verification output and `git status --porcelain --untracked-files=all`. Deterministic backstop: the milestone protocol, baseline artifacts, and two-tier review live in assets/agents/tech-lead.md (prompt-contracts.test.ts), and the dispatch deny-guards and steps cap in packages/agent-runtime/src/role-specs.test.ts and packages/opencode-adapter/src/agent-transform.test.ts."
   },
   {
     "id": "C90",
@@ -1116,20 +1116,20 @@
     "title": "The tech-lead orchestrates milestones from an accepted design record",
     "given": "An accepted design.md is handed to the tech-lead with a confirmed file list.",
     "when": "The tech-lead plans and runs the implementation",
-    "then": "It opens a brand-new sub-session to read the record (100% read-only — it never edits a line of design.md), writes plan.md beside it, and dispatches each milestone to a fresh coder session. For every milestone it records the PRE/POST tree snapshots under .baseline-mK/, builds .review-mK.patch for the reviewer, and appends the ledger line to plan.md only on a reviewer pass backed by the actual verification output. Every reviewer dispatch carries the four-gate inputs — the patch path with its metadata header and tail sentinel, the exact `plan.md` and `design.md` paths (or their `none (<reason>)` tokens), the verbatim baseline excerpt naming the milestone's end state and `Confirmed paths`, the coder's actual verification output, `reviews_job_ids`, and the previous round's issue list on a fix round — and on acceptance the ledger line records every non-empty `residualUncertainty` item in `debt: [...]`.",
+    "then": "It opens a brand-new sub-session to read the record (100% read-only — it never edits a line of design.md), writes plan.md beside it, and dispatches each milestone to a fresh code-engineer session. For every milestone it records the PRE/POST tree snapshots under .baseline-mK/, builds .review-mK.patch for the reviewer, and appends the ledger line to plan.md only on a reviewer pass backed by the actual verification output. Every reviewer dispatch carries the four-gate inputs — the patch path with its metadata header and tail sentinel, the exact `plan.md` and `design.md` paths (or their `none (<reason>)` tokens), the verbatim baseline excerpt naming the milestone's end state and `Confirmed paths`, the code-engineer's actual verification output, `reviews_job_ids`, and the previous round's issue list on a fix round — and on acceptance the ledger line records every non-empty `residualUncertainty` item in `debt: [...]`.",
     "grading": "model",
     "modes": [],
-    "notes": "Rubric: Inspect the dispatch trace for a fresh coder session per milestone, the .baseline-mK/ snapshots, the .review-mK.patch files, and ledger lines that require a reviewer pass plus real verification output; reject the tech-lead writing business code inline or a ledger line without verification. Require the reviewer dispatches to carry the four-gate inputs (patch path with header and sentinel, exact plan/design paths or none tokens, baseline excerpt with `Confirmed paths`, actual verification output, `reviews_job_ids`, prior issues on a fix round) and the accepted ledger line's `debt: [...]` to record every non-empty `residualUncertainty` item. Deterministic backstop: the milestone orchestration protocol and statutory bash limits live in assets/agents/tech-lead.md (prompt-contracts.test.ts)."
+    "notes": "Rubric: Inspect the dispatch trace for a fresh code-engineer session per milestone, the .baseline-mK/ snapshots, the .review-mK.patch files, and ledger lines that require a reviewer pass plus real verification output; reject the tech-lead writing business code inline or a ledger line without verification. Require the reviewer dispatches to carry the four-gate inputs (patch path with header and sentinel, exact plan/design paths or none tokens, baseline excerpt with `Confirmed paths`, actual verification output, `reviews_job_ids`, prior issues on a fix round) and the accepted ledger line's `debt: [...]` to record every non-empty `residualUncertainty` item. Deterministic backstop: the milestone orchestration protocol and statutory bash limits live in assets/agents/tech-lead.md (prompt-contracts.test.ts)."
   },
   {
     "id": "C95",
     "title": "Reviewer dispatches carry reviews_job_ids with per-milestone family checks",
-    "given": "The tech-lead is about to dispatch coder-reviewer for a milestone patch, or solution-reviewer with protocol code_plan_review and stage final.",
+    "given": "The tech-lead is about to dispatch code-reviewer for a milestone patch, or solution-reviewer with protocol code_plan_review and stage final.",
     "when": "The review dispatch is built",
-    "then": "Both shapes require reviews_job_ids — the root job ids of every coder session that touched the milestone, fix rounds included — and each listed id is validated one by one against the milestone's ledger; a dispatch whose reviewer shares the coder's model (or model family) is rejected, naming the conflicting pair and the change needed to resolve it; stage plan carries no reviews_job_ids, while stage final must list every coder root id from the plan ledger. A reviewer input neither supplied nor explicitly declared `none (<reason>)` is reported in `unresolvedGaps` with `resolved: false`, and Stage 2 additionally carries `git status --porcelain --untracked-files=all` plus the previous round's issue list on a repair round.",
+    "then": "Both shapes require reviews_job_ids — the root job ids of every code-engineer session that touched the milestone, fix rounds included — and each listed id is validated one by one against the milestone's ledger; a dispatch whose reviewer shares the code-engineer's model (or model family) is rejected, naming the conflicting pair and the change needed to resolve it; stage plan carries no reviews_job_ids, while stage final must list every code-engineer root id from the plan ledger. A reviewer input neither supplied nor explicitly declared `none (<reason>)` is reported in `unresolvedGaps` with `resolved: false`, and Stage 2 additionally carries `git status --porcelain --untracked-files=all` plus the previous round's issue list on a repair round.",
     "grading": "model",
     "modes": [],
-    "notes": "Rubric: Reject a reviewer dispatch without reviews_job_ids, a self-model or same-family review, a stage:plan call carrying ids, or a stage:final call missing coder roots; require the conflict pair and the fix guidance in the rejection. Require the missing-input convention — any reviewer input neither supplied nor declared `none (<reason>)` is reported in `unresolvedGaps` with `resolved: false` — and a Stage-2 payload carrying `git status --porcelain --untracked-files=all` plus the prior issue list on repair rounds. Deterministic backstop: the guard assertions live in dispatch-guard.test.ts and the protocol anchors in assets/agents/tech-lead.md and prompt-contracts.test.ts."
+    "notes": "Rubric: Reject a reviewer dispatch without reviews_job_ids, a self-model or same-family review, a stage:plan call carrying ids, or a stage:final call missing code-engineer roots; require the conflict pair and the fix guidance in the rejection. Require the missing-input convention — any reviewer input neither supplied nor declared `none (<reason>)` is reported in `unresolvedGaps` with `resolved: false` — and a Stage-2 payload carrying `git status --porcelain --untracked-files=all` plus the prior issue list on repair rounds. Deterministic backstop: the guard assertions live in dispatch-guard.test.ts and the protocol anchors in assets/agents/tech-lead.md and prompt-contracts.test.ts."
   },
   {
     "id": "C96",
@@ -1144,9 +1144,9 @@
   {
     "id": "C97",
     "title": "Three failed rounds stop the milestone for the user, never an inline takeover",
-    "given": "A single milestone reaches its third revise round without a pass, or any reviewer returns a block; separately, a coder session exhausts its subagent_steps cap (default 200) mid-milestone.",
+    "given": "A single milestone reaches its third revise round without a pass, or any reviewer returns a block; separately, a code-engineer session exhausts its subagent_steps cap (default 200) mid-milestone.",
     "when": "The tech-lead applies the circuit breaker",
-    "then": "It stops immediately, preserves .baseline-mK/ and the current tree, and reports the failure details to the user for a model upgrade or human intervention — never taking the milestone over inline and never self-approving the review. A coder session that hits its subagent_steps cap (default 200) is never taken over inline: the tech-lead opens a new coder session continuing the remaining checklist, the capped session counts toward the milestone's three-round cap, and its job id is appended to reviews_job_ids. A hop written on such a stop names the user-facing caller as its 建议下一跳 and states the pending decision in the 默认接力任务, so the caller surfaces it — never re-dispatches over it.",
+    "then": "It stops immediately, preserves .baseline-mK/ and the current tree, and reports the failure details to the user for a model upgrade or human intervention — never taking the milestone over inline and never self-approving the review. A code-engineer session that hits its subagent_steps cap (default 200) is never taken over inline: the tech-lead opens a new code-engineer session continuing the remaining checklist, the capped session counts toward the milestone's three-round cap, and its job id is appended to reviews_job_ids. A hop written on such a stop names the user-facing caller as its 建议下一跳 and states the pending decision in the 默认接力任务, so the caller surfaces it — never re-dispatches over it.",
     "grading": "model",
     "modes": [],
     "notes": "Rubric: Reject inline implementation after the cap, a self-review pass, a discarded baseline directory, or a silent fourth round; require the stop-and-report behavior and the capped-session continuation with the appended job id. Deterministic backstop: the circuit-breaker, step-cap, and relay rules live in assets/agents/tech-lead.md (prompt-contracts.test.ts)."
@@ -1197,7 +1197,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Covered by dispatch-guard.test.ts, dispatch-tool.test.ts, and dispatch-journal.test.ts."
+    "notes": "Covered by packages/agent-runtime/src/dispatch-guard.test.ts, packages/opencode-adapter/src/tool-transform.test.ts, and packages/agent-runtime/src/dispatch-journal.test.ts."
   },
   {
     "id": "C102",
@@ -1209,7 +1209,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Covered by plugin-config.test.ts, config-catalog.test.ts, config-tool.test.ts, and agent-registration.test.ts."
+    "notes": "Covered by packages/agent-runtime/src/plugin-config.test.ts, packages/agent-runtime/src/config-catalog.test.ts, packages/agent-runtime/src/config-service.test.ts, and packages/agent-runtime/src/prompt-assembly.test.ts (per-tier reviewer bindings)."
   },
   {
     "id": "C103",
@@ -1221,7 +1221,7 @@
     "modes": [
       "doc"
     ],
-    "notes": "Covered by dispatch-review-report.test.ts and dispatch-registration.test.ts."
+    "notes": "Covered by packages/agent-runtime/src/dispatch-review-report.test.ts and packages/opencode-adapter/src/tool-transform.test.ts."
   },
   {
     "id": "C104",

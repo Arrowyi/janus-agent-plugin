@@ -1,2 +1,1 @@
-export { JanusAgentPlugin } from "./plugin.ts"
-export { JanusAgentPlugin as default } from "./plugin.ts"
+export { default } from "./plugin.ts"

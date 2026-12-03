@@ -98,9 +98,9 @@ describe("agent prompt contracts", () => {
     expectFields(prompt, ["unresolvedGaps", "planReview", "residualUncertainty"])
   })
 
-  it("solution-reviewer exposes the design-review half and coder-reviewer the code-plan half of the critique contract", async () => {
+  it("solution-reviewer exposes the design-review half and code-reviewer the code-plan half of the critique contract", async () => {
     const solution = await readAgentPrompt("solution-reviewer.md")
-    const codeReviewer = await readAgentPrompt("coder-reviewer.md")
+    const codeReviewer = await readAgentPrompt("code-reviewer.md")
 
     expectFields(solution, ["designReview", "preMortem", "unmetQualityScenarios", "reversibilityProblems", "missingOptions"])
     expectFields(solution, Object.keys(CodePlanReviewSchema.shape))
@@ -113,7 +113,7 @@ describe("agent prompt contracts", () => {
 
   it("CritiqueDraftSchema and the critique prompts agree on every field", async () => {
     const critic = await readAgentPrompt("consultant-critic.md")
-    const archCritic = await readAgentPrompt("coder-reviewer.md")
+    const archCritic = await readAgentPrompt("code-reviewer.md")
     const solution = await readAgentPrompt("solution-reviewer.md")
     const combined = `${critic}\n${archCritic}\n${solution}`
 
@@ -277,7 +277,7 @@ describe("agent prompt contracts", () => {
     expect(author).toContain("round cap")
     expect(author).toContain("never substitute for a review stage")
     expect(author).toContain("disclose which stages did not run")
-    expect(author).not.toContain("coder-reviewer")
+    expect(author).not.toContain("code-reviewer")
   })
 
   it("author carries the dispatched-mode contract and the per-unit writeMode order", async () => {
@@ -306,7 +306,7 @@ describe("agent prompt contracts", () => {
     expect(architect).toContain("documentation handoff: dispatch new reader-facing documents or ≥3-edit document rewrites")
     expect(architect).toContain("≤2-edit document syncs stay with `tech-lead`")
     expect(techLead).toContain("New reader-facing documents and ≥3-edit document rewrites go to the `author` team")
-    expect(techLead).toContain("code-adjacent `AGENTS.md` edits and ≤2-edit document syncs ride along inside a coder milestone")
+    expect(techLead).toContain("code-adjacent `AGENTS.md` edits and ≤2-edit document syncs ride along inside a code-engineer milestone")
   })
 
   it("author-writer carries the code-graph navigation rule and the briefWaived guard without the moved term rule", async () => {
@@ -339,7 +339,7 @@ describe("agent prompt contracts", () => {
     expect(docSkill).toContain("### D0 micro-fixes (`briefWaived`)")
     expect(docSkill).toContain("at most two edits")
     expect(docSkill).toContain("Diff checklist")
-    expect(docSkill).not.toContain("coder-reviewer")
+    expect(docSkill).not.toContain("code-reviewer")
     // the delegation-threshold SSOT lives here
     expect(docSkill).toContain("Delegation threshold (authoritative here")
     expect(docSkill).toContain("route to the `author` team, dispatchable as `role: \"author\"`")
@@ -457,7 +457,7 @@ describe("agent prompt contracts", () => {
       "utf8",
     )
     const solution = await readAgentPrompt("solution-reviewer.md")
-    const codeReviewer = await readAgentPrompt("coder-reviewer.md")
+    const codeReviewer = await readAgentPrompt("code-reviewer.md")
 
     expectFields(card, Object.keys(CodePlanReviewSchema.shape))
     for (const text of ["Stage 1", "Stage 2", "verbatim", "Confirmed paths"]) {
@@ -480,17 +480,17 @@ describe("agent prompt contracts", () => {
     expect(prompt).toContain("stale index")
   })
 
-  it("coder states the leaf scope contract and tech-lead the tier routing", async () => {
-    const coder = await readAgentPrompt("coder.md")
+  it("code-engineer states the leaf scope contract and tech-lead the tier routing", async () => {
+    const codeEngineer = await readAgentPrompt("code-engineer.md")
     const techLead = await readAgentPrompt("tech-lead.md")
 
     // the leaf: scope discipline, graph navigation, reset re-read
-    expect(coder).toContain("Scope-Expansion Gate")
-    expect(coder).toContain("deferred to the controller")
-    expect(coder).toContain("code-graph or structural index tools")
-    expect(coder).toContain("stale index")
-    expect(coder).toContain("git status")
-    expect(coder).toContain("git diff")
+    expect(codeEngineer).toContain("Scope-Expansion Gate")
+    expect(codeEngineer).toContain("deferred to the controller")
+    expect(codeEngineer).toContain("code-graph or structural index tools")
+    expect(codeEngineer).toContain("stale index")
+    expect(codeEngineer).toContain("git status")
+    expect(codeEngineer).toContain("git diff")
 
     // the controller: milestone weight routes the tier
     expect(techLead).toContain('tier: "fast"')
@@ -498,9 +498,9 @@ describe("agent prompt contracts", () => {
     expect(techLead).toContain("L3 milestones")
   })
 
-  it("tech-lead carries the tree-snapshot orchestration protocol and coder the leaf execution contract", async () => {
+  it("tech-lead carries the tree-snapshot orchestration protocol and code-engineer the leaf execution contract", async () => {
     const techLead = await readAgentPrompt("tech-lead.md")
-    const coder = await readAgentPrompt("coder.md")
+    const codeEngineer = await readAgentPrompt("code-engineer.md")
 
     // D3.1 tree snapshots via a temporary index — never the real .git/index
     for (const text of [
@@ -524,16 +524,16 @@ describe("agent prompt contracts", () => {
     expect(techLead).toContain("AGENTS.md")
 
     // the leaf: pattern following, Confirmed-paths self-check, reset re-read
-    expect(coder).toContain("Follow the repo's pattern")
-    expect(coder).toContain("re-read every reset file")
-    expect(coder).toContain("You are a leaf")
-    expect(coder).toContain("Unplanned cross-module refactors or changes with unclear blast radius")
-    expect(coder).not.toContain("package.json")
-    expect(coder).not.toContain(".baseline-")
+    expect(codeEngineer).toContain("Follow the repo's pattern")
+    expect(codeEngineer).toContain("re-read every reset file")
+    expect(codeEngineer).toContain("You are a leaf")
+    expect(codeEngineer).toContain("Unplanned cross-module refactors or changes with unclear blast radius")
+    expect(codeEngineer).not.toContain("package.json")
+    expect(codeEngineer).not.toContain(".baseline-")
   })
 
-  it("coder self-checks Confirmed paths with read-only git and defers verification", async () => {
-    const prompt = await readAgentPrompt("coder.md")
+  it("code-engineer self-checks Confirmed paths with read-only git and defers verification", async () => {
+    const prompt = await readAgentPrompt("code-engineer.md")
 
     expect(prompt).toContain("Confirmed paths")
     expect(prompt).toContain("git status")
@@ -541,12 +541,12 @@ describe("agent prompt contracts", () => {
     expect(prompt).toContain("deferred to the controller")
   })
 
-  it("coder separates external design decisions from bounded preparatory refactoring (D2)", async () => {
-    const coder = await readAgentPrompt("coder.md")
+  it("code-engineer separates external design decisions from bounded preparatory refactoring (D2)", async () => {
+    const codeEngineer = await readAgentPrompt("code-engineer.md")
 
-    expect(coder).toContain("No external or cross-module design decisions")
-    expect(coder).toContain("tiered refactoring radius")
-    expect(coder).toContain("Fully specified")
+    expect(codeEngineer).toContain("No external or cross-module design decisions")
+    expect(codeEngineer).toContain("tiered refactoring radius")
+    expect(codeEngineer).toContain("Fully specified")
     for (const text of [
       "No design decisions",
       "nothing on which you would take a stance",
@@ -557,12 +557,12 @@ describe("agent prompt contracts", () => {
       "never invent a new one unasked",
       "no opportunistic refactors",
     ]) {
-      expect(coder).not.toContain(text)
+      expect(codeEngineer).not.toContain(text)
     }
   })
 
   it("the R&D prompts carry the two-tier contract, TDD integrity, and the 计划检查点 relay gate", async () => {
-    const coder = await readAgentPrompt("coder.md")
+    const codeEngineer = await readAgentPrompt("code-engineer.md")
     const architect = await readAgentPrompt("architect.md")
     const card = await readFile(
       new URL("../../../assets/protocols/code_plan_review.md", import.meta.url),
@@ -570,16 +570,16 @@ describe("agent prompt contracts", () => {
     )
 
     // two-tier execution (D1/D2): the dispatcher's tier routes the model; one prompt for both tiers
-    expect(coder).toContain("Senior Coder")
-    expect(coder).toContain("Junior Coder")
-    expect(coder).toContain('tier: "standard"')
-    expect(coder).toContain('tier: "fast"')
-    expect(coder).toContain("names no model")
+    expect(codeEngineer).toContain("Senior Code Engineer")
+    expect(codeEngineer).toContain("Junior Code Engineer")
+    expect(codeEngineer).toContain('tier: "standard"')
+    expect(codeEngineer).toContain('tier: "fast"')
+    expect(codeEngineer).toContain("names no model")
 
     // TDD integrity (B10) lives with the execution leaf
-    expect(coder).toContain("Test integrity:")
-    expect(coder).toContain("never reach green by deleting a failing test")
-    expect(coder).toContain("existing-test adjustments in one line")
+    expect(codeEngineer).toContain("Test integrity:")
+    expect(codeEngineer).toContain("never reach green by deleting a failing test")
+    expect(codeEngineer).toContain("existing-test adjustments in one line")
 
     // clean-context record delivery, the two hand-off routes, and same-session continuation (E1/E2, architect side)
     expect(architect).toContain('role: "tech-lead"')
@@ -665,7 +665,7 @@ describe("agent prompt contracts", () => {
     // a patch over 120 KB upgrades the reviewer or splits the milestone — never truncates
     expect(prompt).toContain("120 KB")
     expect(prompt).toContain("never truncate")
-    // a coder session that hits the subagent_steps cap continues in a fresh session, counted against the cap
+    // a code-engineer session that hits the subagent_steps cap continues in a fresh session, counted against the cap
     expect(prompt).toContain("subagent_steps")
     expect(prompt).toContain("default 200")
     expect(prompt).toContain("counts toward the milestone's three-round cap")
@@ -708,7 +708,7 @@ describe("agent prompt contracts", () => {
 
   it("the reviewers and the code_plan_review card carry the sentinel and long-line gates", async () => {
     const solution = await readAgentPrompt("solution-reviewer.md")
-    const codeReviewer = await readAgentPrompt("coder-reviewer.md")
+    const codeReviewer = await readAgentPrompt("code-reviewer.md")
     const card = await readFile(
       new URL("../../../assets/protocols/code_plan_review.md", import.meta.url),
       "utf8",
@@ -736,7 +736,7 @@ describe("agent prompt contracts", () => {
       new URL("../../../assets/protocols/code_plan_review.md", import.meta.url),
       "utf8",
     )
-    const codeReviewer = await readAgentPrompt("coder-reviewer.md")
+    const codeReviewer = await readAgentPrompt("code-reviewer.md")
     const solution = await readAgentPrompt("solution-reviewer.md")
     const techLead = await readAgentPrompt("tech-lead.md")
 
@@ -744,7 +744,7 @@ describe("agent prompt contracts", () => {
     expect(card).toContain(`"[structural] "`)
     expect(card).toContain("=== EOF .review-final-rN.patch ===")
     expect(card).toContain("or disclosed one-line removal of a test exclusive to a deleted dead internal helper")
-    // coder-reviewer: compact structural pointer and the dead-helper test rule
+    // code-reviewer: compact structural pointer and the dead-helper test rule
     expect(codeReviewer).toContain(`"[structural] "`)
     expect(codeReviewer).toContain("or disclosed removal of a test that exclusively exercised a deleted dead internal helper")
     // solution-reviewer: Stage-2 repair sentinel, structural pointer, and the dead-helper test rule
@@ -812,7 +812,7 @@ describe("agent prompt contracts", () => {
     expect(prompt).toContain("checkpoint: blocked (<reason>)")
     expect(prompt).toContain("计划检查点: <plan.md_absolute_path>")
     // the 350k boundary is observable in-session: start-of-milestone continues, mid-milestone blocks
-    expect(prompt).toContain("before the milestone's FIRST coder dispatch, with no coder job in flight and none yet returned for that `M_k` in this session")
+    expect(prompt).toContain("before the milestone's FIRST code-engineer dispatch, with no code-engineer job in flight and none yet returned for that `M_k` in this session")
     expect(prompt).toContain("A refusal during a fix round or a step-cap continuation")
     // the (0, 0) carve-out is self-limiting on the tech-lead side, named by an in-prompt observable
     expect(prompt).toContain("holds only when the current session is the INITIAL dispatch")
@@ -853,7 +853,7 @@ describe("agent prompt contracts", () => {
     // session pinning names only consultant's own four specialists
     expect(consultant).toContain("referring only to your own specialists")
     expect(consultant).not.toContain("When a `tech-lead` task may be revisited")
-    expect(coreSkill).toContain("never `tech-lead`, `coder`, or `author-writer`")
+    expect(coreSkill).toContain("never `tech-lead`, `code-engineer`, or `author-writer`")
   })
 
   it("the design skill keeps its tech-lead handoff heading", async () => {
@@ -1209,8 +1209,8 @@ describe("agent prompt contracts", () => {
     expect(orchestration).not.toContain("fire independent roles together as a single parallel wave")
   })
 
-  it("coder-reviewer runs the four-step bounded review with the round-scoped freeze", async () => {
-    const prompt = await readAgentPrompt("coder-reviewer.md")
+  it("code-reviewer runs the four-step bounded review with the round-scoped freeze", async () => {
+    const prompt = await readAgentPrompt("code-reviewer.md")
 
     // the three-tool-step cap is replaced by the four-step bounded engineering review
     expect(prompt).not.toContain("Stay inside three tool steps")
@@ -1239,7 +1239,7 @@ describe("agent prompt contracts", () => {
       "utf8",
     )
     const solution = await readAgentPrompt("solution-reviewer.md")
-    const codeReviewer = await readAgentPrompt("coder-reviewer.md")
+    const codeReviewer = await readAgentPrompt("code-reviewer.md")
 
     // tech-lead: the extended ledger phrasing and the extended arbitration trigger
     expect(techLead).toContain("every non-empty `residualUncertainty`")
@@ -1266,7 +1266,7 @@ describe("agent prompt contracts", () => {
   it("the four review gates pin their dispatch-input tokens in exactly their own files", async () => {
     const architect = await readAgentPrompt("architect.md")
     const techLead = await readAgentPrompt("tech-lead.md")
-    const codeReviewer = await readAgentPrompt("coder-reviewer.md")
+    const codeReviewer = await readAgentPrompt("code-reviewer.md")
     const solution = await readAgentPrompt("solution-reviewer.md")
     const premortemCard = await readFile(
       new URL("../../../assets/protocols/design_premortem.md", import.meta.url),
@@ -1342,7 +1342,7 @@ describe("agent prompt contracts", () => {
     // Sentence-scoped compound pins — tech-lead.md legitimately hosts gates 2-4, so each
     // gate token is tied to its own dispatch sentence rather than to the file as a whole
     const stage1Clause = clauseAround(techLead, "Stage-1 review: dispatch", "A Stage-1 re-review")
-    const milestoneClause = clauseAround(techLead, "6. **Review.** Dispatch `coder-reviewer`", "never re-ask the reviewer.")
+    const milestoneClause = clauseAround(techLead, "6. **Review.** Dispatch `code-reviewer`", "never re-ask the reviewer.")
     const stage2Clause = clauseAround(techLead, "then dispatch `solution-reviewer`", "a fresh controller session reads this block")
     expect(stage1Clause).toContain("design.md: none (standalone plan; approved design-gate baseline in plan.md)")
     expect(stage1Clause).not.toContain("previous round's issue list")
@@ -1365,7 +1365,7 @@ describe("agent prompt contracts", () => {
     expect(techLead).toContain(
       `git -C "$ROOT" diff --stat "$PRE_TREE" "$POST_TREE" -- . ':(exclude)<generated_exclusion>' >> .review-mK.patch`,
     )
-    // the coder-reviewer step-2 Round-1 qualifier, inside the records-alignment step
+    // the code-reviewer step-2 Round-1 qualifier, inside the records-alignment step
     const alignStep = clauseAround(codeReviewer, "2. **Align with the records.**", "3. **Round-scoped context and call-chain impact")
     expect(alignStep).toContain(
       "On Round 1, read the supplied `design.md` (when present) and `plan.md` from their exact supplied paths",

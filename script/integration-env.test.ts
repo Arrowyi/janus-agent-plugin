@@ -62,12 +62,13 @@ describe("buildCleanRoomEnv", () => {
     expect(env.JANUS_PLUGIN_ENTRY).toBe("file:///tmp/stage/dist/index.js")
   })
 
-  test("scrubs inherited pure-mode and default-plugin disabling flags", () => {
+  test("scrubs inherited pure-mode, default-plugin, and stale password flags", () => {
     const parent: NodeJS.ProcessEnv = {
       HOME: "/home/dev",
       OPENCODE_PURE: "1",
       OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
       OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+      OPENCODE_SERVER_PASSWORD: "developer-secret",
     }
 
     const env = buildCleanRoomEnv(parent, sandbox)
@@ -75,5 +76,6 @@ describe("buildCleanRoomEnv", () => {
     expect(env.OPENCODE_PURE).toBeUndefined()
     expect(env.OPENCODE_DISABLE_DEFAULT_PLUGINS).toBeUndefined()
     expect(env.OPENCODE_DISABLE_PROJECT_CONFIG).toBeUndefined()
+    expect(env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
   })
 })

@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { resolveAsset } from "./asset-paths.ts"
+import { resolveAsset } from "@janus-agent/agent-runtime"
 import { resolveOpencodeConfigDir } from "./skill-installer.ts"
 
 /**

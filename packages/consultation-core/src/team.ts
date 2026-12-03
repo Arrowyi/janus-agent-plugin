@@ -17,7 +17,7 @@ export const TeamRoleSchema = z.enum([
   "common_explorer",
   "consultant_analyst",
   "consultant_critic",
-  "coder_reviewer",
+  "code_reviewer",
   "consultant_auditor",
 ])
 export type TeamRole = z.infer<typeof TeamRoleSchema>
@@ -42,14 +42,14 @@ export interface RoleCaps {
   common_explorer: number
   consultant_analyst: number
   consultant_critic: number
-  coder_reviewer: number
+  code_reviewer: number
   consultant_auditor: number
 }
 
 export const TIER_ROLE_CAPS: Record<Tier, RoleCaps> = {
-  fast: { common_explorer: 5, consultant_analyst: 0, consultant_critic: 0, coder_reviewer: 0, consultant_auditor: 0 },
-  standard: { common_explorer: 5, consultant_analyst: 1, consultant_critic: 1, coder_reviewer: 1, consultant_auditor: 1 },
-  deep: { common_explorer: 5, consultant_analyst: 3, consultant_critic: 2, coder_reviewer: 2, consultant_auditor: 2 },
+  fast: { common_explorer: 5, consultant_analyst: 0, consultant_critic: 0, code_reviewer: 0, consultant_auditor: 0 },
+  standard: { common_explorer: 5, consultant_analyst: 1, consultant_critic: 1, code_reviewer: 1, consultant_auditor: 1 },
+  deep: { common_explorer: 5, consultant_analyst: 3, consultant_critic: 2, code_reviewer: 2, consultant_auditor: 2 },
 }
 
 export function tierRoleCaps(tier: Tier): RoleCaps {
@@ -324,7 +324,7 @@ export const CritiqueDraftSchema = z.object({
     .nullable()
     .optional(),
   // CodePlanReviewSchema serves independent structural validation and
-  // subfield alignment with the coder-reviewer prompt; CritiqueDraftSchema
+  // subfield alignment with the code-reviewer prompt; CritiqueDraftSchema
   // never parses the reviewer's raw text at runtime.
   codePlanReview: CodePlanReviewSchema.nullable().optional(),
   residualUncertainty: z.string().nullable().optional(),

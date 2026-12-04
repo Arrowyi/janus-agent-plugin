@@ -73,6 +73,8 @@ export const REQUIRED_INSTALLED_FILES = [
   "assets/principles/source-criteria.md",
   "assets/principles/channel-policy.md",
   "assets/principles/engineering-principles.md",
+  "assets/principles/architecture-principles.md",
+  "assets/principles/mental-model-review.md",
   "assets/principles/user-facing-style.md",
   "assets/commands/janus-models.md",
   "assets/commands/janus-config.md",

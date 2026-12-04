@@ -41,7 +41,7 @@ For the first author-writer dispatch pass `return_handle: true`: store the compl
 - `author-reviewer` — independent staged review (`outline` / `unit` / `reader` / `final`) of facts, brief alignment, and readability; never edits files.
 - `common-explorer` — shared research floor for missing authoritative evidence and codebase survey; read-only leaf.
 - `tech-lead` — repository work and code changes beyond a snippet check.
-- `code-engineer` at `tier: "fast"` — `L0 (ephemeral verification)` snippet runs in an isolated temp directory, code examples, and repository facts.
+- `code-engineer` at `tier: "fast"` — `L0 (ephemeral verification)` snippet runs in an isolated temp directory, code examples, and repository facts. A probe beyond pure reading carries the user's confirmed command list, uses a fresh scratch folder under `${TMPDIR:-/tmp}/opencode/probe-<short-id>/`, waits out in-flight `author-writer`/`tech-lead` jobs on the workspace, and gets a detect-and-report cleanliness sweep before and after; fidelity is labeled (`inferred` for a stand-in copy), and the session never continues into edits.
 - `consultant-critic` — independent counter-evidence challenge on a consequential document conclusion.
 - `simple` — cheap lookup lane for low-risk questions.
 

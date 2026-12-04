@@ -3,6 +3,9 @@ import { readFile } from "node:fs/promises"
 
 import { resolveAsset } from "./asset-paths.ts"
 import {
+  ARCHITECTURE_PRINCIPLES_ASSET,
+  MENTAL_MODEL_REVIEW_ASSET,
+  ROLE_PROMPT_SPECS,
   buildArchitectRuntimeBindings,
   buildAuthorReviewerRuntimeBindings,
   buildAuthorRuntimeBindings,
@@ -19,6 +22,7 @@ import {
   normalizeModelKey,
   resolveModelPrompt,
 } from "./prompt-assembly.ts"
+import { AGENT_ROLES, type AgentRoleKey } from "./role-specs.ts"
 import type { JanusPluginConfig } from "./plugin-config.ts"
 
 function makeConfig(overrides: Partial<JanusPluginConfig> = {}): JanusPluginConfig {
@@ -273,6 +277,32 @@ describe("buildConsultantRuntimeBindings", () => {
     // then
     expect(block).not.toContain("Candidate ledger dir")
   })
+
+  it("reports the fast-tier code-engineer probe seat with the configured agent and model", () => {
+    // given
+    const config = makeConfig({
+      code_engineer_agent: "probe-exec",
+      tier_models: { fast: { "code-engineer": "custom/probe-fast" } },
+    })
+
+    // when
+    const block = buildConsultantRuntimeBindings(config, "oc-ns")
+
+    // then
+    expect(block).toContain("Executable probe: code-engineer `probe-exec` (`custom/probe-fast`)")
+    expect(block).toContain('at `tier: "fast"` for one-off runs that leave no persistent file change')
+  })
+
+  it("says the executable probe DISABLED when code-engineer is disabled", () => {
+    // given
+    const config = makeConfig({ code_engineer_enabled: false })
+
+    // when
+    const block = buildConsultantRuntimeBindings(config, "oc-ns")
+
+    // then
+    expect(block).toContain("Executable probe: code-engineer DISABLED by configuration")
+  })
 })
 
 describe("buildArchitectRuntimeBindings", () => {
@@ -347,6 +377,32 @@ describe("buildArchitectRuntimeBindings", () => {
     )
     expect(block).toContain("Memory: DISABLED by configuration (saving and recall are unavailable)")
     expect(block).toContain("Memory namespace: `oc-ns`")
+  })
+
+  it("reports the fast-tier code-engineer probe seat with the configured agent and model", () => {
+    // given
+    const config = makeConfig({
+      code_engineer_agent: "probe-exec",
+      tier_models: { fast: { "code-engineer": "custom/probe-fast" } },
+    })
+
+    // when
+    const block = buildArchitectRuntimeBindings(config, "oc-ns", DESIGN_BINDING)
+
+    // then
+    expect(block).toContain("Design probe seat: code-engineer `probe-exec` (`custom/probe-fast`)")
+    expect(block).toContain('confirm a design claim by dispatching a `tier: "fast"` probe session that leaves no persistent change')
+  })
+
+  it("says the design probe seat DISABLED when code-engineer is disabled", () => {
+    // given
+    const config = makeConfig({ code_engineer_enabled: false })
+
+    // when
+    const block = buildArchitectRuntimeBindings(config, "oc-ns", DESIGN_BINDING)
+
+    // then
+    expect(block).toContain("Design probe seat: code-engineer DISABLED by configuration")
   })
 })
 
@@ -827,6 +883,34 @@ describe("buildJanusRuntimeBindings", () => {
       "- Design state dir: `/xdg/data/janus-agent/design/my-project-a1b2c3d4` — read-only reference for checking `plan.md` on a `tech-lead` checkpoint relay; never edit `design.md` or `plan.md`",
     )
   })
+
+  it("reports the fast-tier code-engineer probe seat with the configured agent and model", () => {
+    // given
+    const config = makeConfig({
+      code_engineer_agent: "probe-exec",
+      tier_models: { fast: { "code-engineer": "custom/probe-fast" } },
+    })
+
+    // when
+    const block = buildJanusRuntimeBindings(config)
+
+    // then
+    expect(block).toContain("`code-engineer` (agent `probe-exec`, `custom/probe-fast`)")
+    expect(block).toContain(
+      '— zero-persistent-change probes and executable spot-checks at `tier: "fast"`; dispatch via `janus_dispatch` (role="code-engineer")',
+    )
+  })
+
+  it("says the probe seat DISABLED when code-engineer is disabled", () => {
+    // given
+    const config = makeConfig({ code_engineer_enabled: false })
+
+    // when
+    const block = buildJanusRuntimeBindings(config)
+
+    // then
+    expect(block).toContain("Probe seat: code-engineer DISABLED by configuration")
+  })
 })
 
 const COMPOSE_DIRECTORY = "/tmp/janus-compose/project"
@@ -971,4 +1055,59 @@ describe("composeRolePrompt simple workspace env", () => {
       else process.env.XDG_DATA_HOME = savedXdgDataHome
     }
   })
+})
+
+describe("R&D principle fragment subscriptions", () => {
+  it("subscribes the architecture fragment to exactly architect, tech-lead, and solution-reviewer", () => {
+    // given — the three-layer R&D principle split: the system/boundary layer
+    // feeds the deciding seats, never the coding leaves
+    const expectedRoles = new Set<AgentRoleKey>(["architect", "tech-lead", "solution-reviewer"])
+
+    // when // then — positive and negative across every registered role
+    for (const role of AGENT_ROLES) {
+      expect(ROLE_PROMPT_SPECS[role].fragments.includes(ARCHITECTURE_PRINCIPLES_ASSET)).toBe(
+        expectedRoles.has(role),
+      )
+    }
+  })
+
+  it("subscribes the mental-model fragment to exactly architect and tech-lead", () => {
+    // given — the clarity regimes belong to the seats that read and plan;
+    // the read-only solution reviewer never needs them
+    const expectedRoles = new Set<AgentRoleKey>(["architect", "tech-lead"])
+
+    // when // then — positive and negative across every registered role
+    for (const role of AGENT_ROLES) {
+      expect(ROLE_PROMPT_SPECS[role].fragments.includes(MENTAL_MODEL_REVIEW_ASSET)).toBe(
+        expectedRoles.has(role),
+      )
+    }
+  })
+})
+
+describe("R&D principle fragment files", () => {
+  // The review-gate tokens belong to the tech-lead/code-reviewer/solution-reviewer
+  // dispatch shapes; a principle fragment that carried one would smuggle gate
+  // protocol into design-time prompts.
+  const GATE_TOKENS = [
+    "previous round's issue list",
+    "reviews_job_ids",
+    "git status --porcelain --untracked-files=all",
+    ".review-mK.patch",
+    ".review-final.patch",
+  ] as const
+
+  for (const asset of [ARCHITECTURE_PRINCIPLES_ASSET, MENTAL_MODEL_REVIEW_ASSET]) {
+    it(`${asset} exists, is non-empty, stays within the fragment budget, and carries no review-gate tokens`, async () => {
+      // given // when
+      const text = await readFile(resolveAsset(asset), "utf8")
+
+      // then
+      expect(text.trim().length).toBeGreaterThan(0)
+      expect(text.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(500)
+      for (const token of GATE_TOKENS) {
+        expect(text).not.toContain(token)
+      }
+    })
+  }
 })

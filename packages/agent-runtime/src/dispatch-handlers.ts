@@ -52,6 +52,8 @@ import { splitModel } from "./dispatch-helpers.ts"
 export interface HandlerCaller {
   readonly sessionID: string
   readonly directory: string
+  /** Calling agent's registered name; omitted keeps the direct unit-test path. */
+  readonly agent?: string
   readonly abort?: AbortSignal
 }
 
@@ -298,11 +300,33 @@ export async function runDispatchHandler(
 
   // Caller context watermark: an unreadable context only skips decoration.
   const callerTokens = await readCallerContextTokens(deps.sessionPort, caller.sessionID, caller.directory)
-  if (role === "code-engineer" && callerTokens !== undefined && callerTokens >= CODE_ENGINEER_HARD_CEILING_TOKENS) {
+
+  // Direct-probe tier guard: a caller other than the configured tech-lead
+  // agent may dispatch code-engineer only as a tier "fast"
+  // zero-persistent-change probe; persistent coding work flows through the
+  // tech-lead's milestones. An omitted caller agent keeps the direct
+  // unit-test compatibility path.
+  if (
+    role === "code-engineer" &&
+    caller.agent !== undefined &&
+    caller.agent !== config.tech_lead_agent &&
+    tier !== "fast"
+  ) {
     return applyContextWatermark(
-      `Error: controller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling; checkpoint to plan.md before continuing. Recovery: update the plan.md ledger and checkpoint state, resume from a fresh tech-lead session with the plan.md path, or reduce context and retry.`,
+      `Error: direct code-engineer dispatch from ${caller.agent} is restricted to tier: "fast" zero-persistent-change probes; pass tier: "fast" for a probe, or hand persistent coding tasks to tech-lead`,
       callerTokens,
     )
+  }
+
+  if (role === "code-engineer" && callerTokens !== undefined && callerTokens >= CODE_ENGINEER_HARD_CEILING_TOKENS) {
+    // The plan.md recovery text fits the tech-lead milestone loop (and the
+    // agent-omitted unit path); every other caller has no plan.md ledger to
+    // checkpoint into, so it gets the fresh-session recovery instead.
+    const ceilingText =
+      caller.agent === undefined || caller.agent === config.tech_lead_agent
+        ? `Error: controller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling; checkpoint to plan.md before continuing. Recovery: update the plan.md ledger and checkpoint state, resume from a fresh tech-lead session with the plan.md path, or reduce context and retry.`
+        : `Error: caller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling for code-engineer dispatch; start a fresh session or reduce context and retry.`
+    return applyContextWatermark(ceilingText, callerTokens)
   }
 
   // Caller DAG guard: a dispatched sub-session cannot dispatch a primary

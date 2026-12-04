@@ -53,6 +53,10 @@ export const CHANNEL_POLICY_ASSET = "principles/channel-policy.md"
 
 export const ENGINEERING_PRINCIPLES_ASSET = "principles/engineering-principles.md"
 
+export const ARCHITECTURE_PRINCIPLES_ASSET = "principles/architecture-principles.md"
+
+export const MENTAL_MODEL_REVIEW_ASSET = "principles/mental-model-review.md"
+
 export const USER_FACING_STYLE_ASSET = "principles/user-facing-style.md"
 
 /** The registry key that names the host in the runtime-bindings header. */
@@ -302,8 +306,9 @@ export function buildTechLeadRuntimeBindings(
  *
  * Janus is the daily-driver primary and does not attach to memory, so its
  * block reports only what it needs to orchestrate: its own model, the
- * dispatchable entries (simple, consultant, code-engineer) plus the two primary
- * entries the user must switch to (architect, author), the optional
+ * dispatchable entries (simple, consultant, tech-lead, the fast-tier
+ * code-engineer probe seat) plus the two primary entries the user must
+ * switch to (architect, author), the optional
  * read-only design state dir reference for the unattended tech-lead
  * checkpoint relay, and the dispatch job-tool discipline. No memory
  * namespace, no workspace.
@@ -322,6 +327,9 @@ export function buildJanusRuntimeBindings(
   const codeEngineerLine = pluginConfig.tech_lead_enabled
     ? `- \`tech-lead\` (agent \`${pluginConfig.tech_lead_agent}\`, \`${resolveRoleModel(pluginConfig, "tech-lead")}\`) — bugs, features, refactors, tests, repo work; dispatch via \`janus_dispatch\` (role="tech-lead")`
     : "- Coding entry: tech-lead DISABLED by configuration"
+  const codeProbeLine = pluginConfig.code_engineer_enabled
+    ? `- \`code-engineer\` (agent \`${pluginConfig.code_engineer_agent}\`, \`${resolveRoleModel(pluginConfig, "code-engineer", { tier: "fast" })}\`) — zero-persistent-change probes and executable spot-checks at \`tier: "fast"\`; dispatch via \`janus_dispatch\` (role="code-engineer")`
+    : "- Probe seat: code-engineer DISABLED by configuration"
   const architectLine = pluginConfig.architect_enabled
     ? `- \`architect\` (agent \`${pluginConfig.architect_agent}\`, \`${resolveRoleModel(pluginConfig, "architect")}\`) — architecture and system design from a one-sentence requirement; a primary entry the user selects (not dispatchable)`
     : "- Architecture entry: architect DISABLED by configuration"
@@ -337,6 +345,7 @@ export function buildJanusRuntimeBindings(
     simpleLine,
     consultantLine,
     codeEngineerLine,
+    codeProbeLine,
     architectLine,
     authorLine,
     ...(design === undefined
@@ -355,8 +364,9 @@ export function buildJanusRuntimeBindings(
  *
  * The consultant is the consultation-team entry only: it reports the memory
  * MCP server (or DISABLED), its own model, its four team specialists, the
- * simple leaf, the dispatch job-tool discipline, the research caps, and the
- * memory namespace. It has no author, writer, code-engineer, or design binding; its
+ * simple leaf, the fast-tier code-engineer probe seat for zero-persistent-change
+ * runs, the dispatch job-tool discipline, the research caps, and the
+ * memory namespace. It has no author, writer, or design binding; its
  * business-state directory is the project-scoped candidate-ledger dir
  * (reported by the optional `ledger` binding).
  */
@@ -392,6 +402,10 @@ export function buildConsultantRuntimeBindings(
     ? `- Economical leaf: \`${pluginConfig.simple_agent}\` (\`${resolveRoleModel(pluginConfig, "simple")}\`) for bounded quick-answer tasks`
     : "- Economical leaf: simple DISABLED by configuration"
 
+  const codeProbeLine = pluginConfig.code_engineer_enabled
+    ? `- Executable probe: code-engineer \`${pluginConfig.code_engineer_agent}\` (\`${resolveRoleModel(pluginConfig, "code-engineer", { tier: "fast" })}\`) at \`tier: "fast"\` for one-off runs that leave no persistent file change`
+    : "- Executable probe: code-engineer DISABLED by configuration"
+
   const caps = resolveTeamCaps(pluginConfig)
   const tiers = resolveTierRoleCaps(pluginConfig)
   const costGuard = resolveCostGuardUsd(pluginConfig)
@@ -409,6 +423,7 @@ export function buildConsultantRuntimeBindings(
     consultantModelLine,
     teamLine,
     simpleLine,
+    codeProbeLine,
     ...(ledger === undefined
       ? []
       : [
@@ -480,9 +495,10 @@ export function buildAuthorReviewerRuntimeBindings(
 /**
  * Build the runtime bindings block injected into the architect prompt: the
  * memory MCP server, its own model, the shared research floor and reviewers it
- * may dispatch, the code-engineer implementation handoff for an accepted design.md, the
- * design-record directory it alone writes, the tier caps, the dispatch
- * job-tool discipline, and the memory namespace.
+ * may dispatch, the code-engineer implementation handoff for an accepted
+ * design.md, the fast-tier code-engineer probe seat for zero-persistent-change
+ * verification, the design-record directory it alone writes, the tier caps,
+ * the dispatch job-tool discipline, and the memory namespace.
  */
 export function buildArchitectRuntimeBindings(
   pluginConfig: JanusPluginConfig,
@@ -520,6 +536,10 @@ export function buildArchitectRuntimeBindings(
     ? `- Documentation handoff: \`author\` (\`${pluginConfig.author_agent}\`) — dispatch substantial documentation (\`janus_dispatch\` with \`role: "author"\`, \`return_handle: true\`) and continue that session; the user may also switch to the entry directly`
     : "- Documentation handoff: author DISABLED by configuration"
 
+  const codeProbeLine = pluginConfig.code_engineer_enabled
+    ? `- Design probe seat: code-engineer \`${pluginConfig.code_engineer_agent}\` (\`${resolveRoleModel(pluginConfig, "code-engineer", { tier: "fast" })}\`) — confirm a design claim by dispatching a \`tier: "fast"\` probe session that leaves no persistent change`
+    : "- Design probe seat: code-engineer DISABLED by configuration"
+
   const simpleLine = pluginConfig.simple_enabled
     ? `- Economical leaf: \`${pluginConfig.simple_agent}\` (\`${resolveRoleModel(pluginConfig, "simple")}\`) for bounded quick-answer tasks`
     : "- Economical leaf: simple DISABLED by configuration"
@@ -538,6 +558,7 @@ export function buildArchitectRuntimeBindings(
     teamLine,
     codeEngineerLine,
     authorLine,
+    codeProbeLine,
     simpleLine,
     designLine,
     capsLine,
@@ -648,7 +669,7 @@ type RuntimeBindingContext = {
   hostLabel: string
 }
 
-interface RolePromptSpec {
+export interface RolePromptSpec {
   assetFile: string
   fragments: readonly string[]
   includeCommonWrite?: boolean
@@ -679,8 +700,10 @@ function ledgerBinding(context: RuntimeBindingContext): LedgerBinding {
 /**
  * Per-role assembly spec: the asset, principle fragments, common-write gate,
  * and runtime-bindings builder that reproduce each role's reviewed prompt.
+ * Exported read-only so tests can assert the exact per-role fragment
+ * subscriptions behind the reviewed goldens.
  */
-const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
+export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   janus: {
     assetFile: "agents/janus.md",
     fragments: [DISPATCH_HUB_ASSET, MODE_ROUTING_ASSET, USER_FACING_STYLE_ASSET],
@@ -711,7 +734,13 @@ const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   },
   architect: {
     assetFile: "agents/architect.md",
-    fragments: [DISPATCH_HUB_ASSET, ENGINEERING_PRINCIPLES_ASSET, USER_FACING_STYLE_ASSET],
+    fragments: [
+      DISPATCH_HUB_ASSET,
+      ARCHITECTURE_PRINCIPLES_ASSET,
+      MENTAL_MODEL_REVIEW_ASSET,
+      ENGINEERING_PRINCIPLES_ASSET,
+      USER_FACING_STYLE_ASSET,
+    ],
     runtimeBlock: (context) =>
       buildArchitectRuntimeBindings(
         context.pluginConfig,
@@ -722,7 +751,13 @@ const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   },
   "tech-lead": {
     assetFile: "agents/tech-lead.md",
-    fragments: [DISPATCH_HUB_ASSET, ENGINEERING_PRINCIPLES_ASSET, USER_FACING_STYLE_ASSET],
+    fragments: [
+      DISPATCH_HUB_ASSET,
+      ARCHITECTURE_PRINCIPLES_ASSET,
+      MENTAL_MODEL_REVIEW_ASSET,
+      ENGINEERING_PRINCIPLES_ASSET,
+      USER_FACING_STYLE_ASSET,
+    ],
     runtimeBlock: (context) =>
       buildTechLeadRuntimeBindings(context.pluginConfig, designBinding(context), context.hostLabel),
   },
@@ -786,7 +821,7 @@ const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   },
   "solution-reviewer": {
     assetFile: "agents/solution-reviewer.md",
-    fragments: [RESEARCH_LEAF_ASSET, ENGINEERING_PRINCIPLES_ASSET],
+    fragments: [RESEARCH_LEAF_ASSET, ARCHITECTURE_PRINCIPLES_ASSET, ENGINEERING_PRINCIPLES_ASSET],
     includeCommonWrite: false,
   },
   "code-reviewer": {

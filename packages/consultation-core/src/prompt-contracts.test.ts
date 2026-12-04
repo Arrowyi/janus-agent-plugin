@@ -693,7 +693,7 @@ describe("agent prompt contracts", () => {
     expect(prompt).toContain("checkpoint: blocked (<reason>)")
     expect(prompt).toContain("计划检查点: <plan.md_absolute_path>")
     // the stage2 ledger block carries every Stage-2 round across checkpoint relays
-    expect(prompt).toContain("stage2: { round: <R>, reviewed_tree: <TREE>, verdict: <V> }")
+    expect(prompt).toContain("stage2: { round: <R>, reviewed_tree: <TREE>, verdict: <V>, drift: <bool> }")
     // reviewer dispatch inputs: the baseline excerpt and the executor's real output
     expect(prompt).toContain("verbatim baseline excerpt")
     expect(prompt).toContain("actual verification output")
@@ -1379,6 +1379,167 @@ describe("agent prompt contracts", () => {
     expect(solutionRules).toContain(
       "A carried-forward `debt: [...]` entry never suppresses an independent Stage-2 correctness finding",
     )
+  })
+
+  it("the M4 mental-model, declared-probe, and non-Git contracts land on the hub, controller, and review surfaces", async () => {
+    const architect = await readAgentPrompt("architect.md")
+    const techLead = await readAgentPrompt("tech-lead.md")
+    const codeEngineer = await readAgentPrompt("code-engineer.md")
+    const consultant = await readAgentPrompt("consultant.md")
+    const janus = await readAgentPrompt("janus.md")
+    const author = await readAgentPrompt("author.md")
+    const solution = await readAgentPrompt("solution-reviewer.md")
+    const codeReviewer = await readAgentPrompt("code-reviewer.md")
+    const premortemCard = await readFile(
+      new URL("../../../assets/protocols/design_premortem.md", import.meta.url),
+      "utf8",
+    )
+    const card = await readFile(
+      new URL("../../../assets/protocols/code_plan_review.md", import.meta.url),
+      "utf8",
+    )
+    const designSkill = await readSkill("consultation-design")
+
+    // (a) the five evidence tags and the R0-R4 regime tokens appear verbatim in both protocol cards
+    for (const prompt of [premortemCard, card]) {
+      for (const tag of [
+        "verified-static",
+        "verified-observed",
+        "inferred",
+        "stale-conflicted",
+        "unknown-leftover",
+      ]) {
+        expect(prompt).toContain(tag)
+      }
+      for (const regime of ["R0", "R1", "R2", "R3", "R4", "R0-R4"]) {
+        expect(prompt).toContain(regime)
+      }
+    }
+
+    // (b) every hub carries the declared-probe hygiene in its own wording: command
+    // confirmation, unique scratch subdir, serialization against active writers,
+    // detect-and-report cleanliness, fidelity labels, and no persistent continuation
+    const HUB_PROBE_PINS: Record<string, [string, string[]]> = {
+      "architect.md": [
+        architect,
+        [
+          "serialized against any in-flight `tech-lead` or `author-writer` job in the same workspace",
+          "Declare the exact command set and obtain user confirmation beyond pure read-only inspection",
+          "probe-<short-id>/",
+          "capping fidelity at `inferred`",
+          "Check workspace cleanliness before and after",
+          "never blindly auto-restored",
+          "raw stdout/stderr/exit codes, and environment fidelity",
+          "never continue a probe session into persistent edits",
+        ],
+      ],
+      "consultant.md": [
+        consultant,
+        [
+          "let the user approve anything past pure read-only execution",
+          "probe-<short-id>/",
+          "hold the probe while any writer job (`tech-lead`, `author-writer`) is still active on the same workspace",
+          "fingerprint the workspace before and after",
+          "never quietly undo",
+          "counting as `inferred` at most",
+          "a probe never rolls onward into persistent work",
+        ],
+      ],
+      "janus.md": [
+        janus,
+        [
+          "get user approval for anything past pure reading",
+          "probe-<short-id>/",
+          "wait while a `tech-lead` or `author-writer` session is still writing to the workspace",
+          "fingerprint the workspace on both sides of the run",
+          "never silently repair",
+          "(`inferred` at most for a stand-in)",
+          "no probe session rolls onward into persistent edits",
+        ],
+      ],
+      "author.md": [
+        author,
+        [
+          "the user's confirmed command list",
+          "probe-<short-id>/",
+          "waits out in-flight `author-writer`/`tech-lead` jobs on the workspace",
+          "detect-and-report cleanliness sweep before and after",
+          "(`inferred` for a stand-in copy)",
+          "the session never continues into edits",
+        ],
+      ],
+    }
+    for (const [file, [prompt, pins]] of Object.entries(HUB_PROBE_PINS)) {
+      for (const pin of pins) expect(prompt, `${file} misses the probe-hygiene pin`).toContain(pin)
+    }
+
+    // the architect grade/recon gate and the record's labeled tables
+    expect(architect).toContain("R0-R4")
+    expect(architect).toContain("conditional Stage-0 recon")
+    expect(architect).toContain("exactly three exits")
+    expect(architect).toContain("M#/P#/C#/F#")
+    expect(architect).toContain("[新增]/[修改]/[删除]/[不变]")
+    expect(architect).toContain("P# Core Principles & Ownership table")
+    expect(architect).toContain("two to five principles that actively shaped this design")
+
+    // (c)+(f) the legacy mental-model token, the vcs=none header, and the non-Git
+    // status token: three review-gate surfaces carry them; the per-milestone
+    // reviewer, the design hub, and the generated design skill never do
+    const LEGACY_TABLES_TOKEN = "mental_model_tables: none (legacy design.md without mental-model tables)"
+    const VCS_NONE_HEADER =
+      "# review-patch: milestone=mK vcs=none pre_tree=sha256:<hash> post_tree=sha256:<hash> exclusions=[<list>] total_lines=<N> max_line_length=<M> long_line_files=[...]"
+    const NON_GIT_STATUS = "git status: none (non-Git workspace; workspace_manifest_diff attached)"
+    for (const text of [LEGACY_TABLES_TOKEN, VCS_NONE_HEADER, NON_GIT_STATUS]) {
+      for (const prompt of [techLead, solution, card]) expect(prompt).toContain(text)
+      for (const prompt of [codeReviewer, architect, designSkill]) expect(prompt).not.toContain(text)
+    }
+
+    // the per-milestone reviewer still accepts the non-Git shape without the header literal
+    expect(codeReviewer).toContain("vcs=none")
+    expect(codeReviewer).toContain("exclusions=[...]")
+
+    // the plan-header regime line and the non-Git exploration note
+    expect(techLead).toContain("regime: R0|R1|R2|R3|R4")
+    expect(techLead).toContain("无 Git 历史（跳过历史共变耦合检查）")
+
+    // the drift contract: emitted from the Stage-2 surfaces only, never the per-milestone seat
+    for (const prompt of [techLead, solution, card]) expect(prompt).toContain(`"[drift] "`)
+    expect(codeReviewer).not.toContain("[drift]")
+
+    // the controller's L0-L3 mental-model scaling, objective backflow, and R3 Mikado probe
+    expect(techLead).toContain("Mini-Design card")
+    expect(techLead).toContain("exceeds the declared module table")
+    expect(techLead).toContain("Mikado trial discovery")
+
+    // r1 fix round: the non-Git detection branches, the Stage-2 tar wiring, and the
+    // accepted-two-way-drift condition on the refresh handoff
+    // r2: the manifest detection is symmetric — changed, added, and deleted (pre-only)
+    // entries are all violations; a deleted file restores by extraction from pre.tar
+    expect(techLead).toContain(
+      "any `AGENTS.md` or `CLAUDE.md` entry that differs between `pre.sha256` and `post.sha256` — changed, newly added, or deleted (present in pre, absent from post)",
+    )
+    expect(techLead).toContain(
+      "every path whose entry changed, was added (post-only), or was deleted (pre-only)",
+    )
+    expect(techLead).toContain("restores modified files and deleted (pre-only) files from `pre.tar`")
+    expect(techLead).toContain("capture the current tree as `.baseline-stage2-r<R>/post.tar`")
+    expect(techLead).toContain("from the retained `.baseline-task-start/pre.tar`")
+    expect(techLead).toContain("`.baseline-stage2-r<R-1>/post.tar`")
+    expect(techLead).toContain("fires only for accepted drift")
+    expect(techLead).toContain("never earns a refresh recommendation")
+
+    // the pre-mortem card restricts live-source existence checks to supplied-repository
+    // As-Found claims; R0/To-Be declarations are labeled proposals, not proven against source
+    expect(premortemCard).toContain("a supplied-repository As-Found claim")
+    expect(premortemCard).toContain("evaluate them as labeled proposals and assumptions")
+
+    // (g) the leaf's non-Git self-check fallback and probe-return contract, still
+    // without the controller's baseline vocabulary
+    expect(codeEngineer).toContain("a pre-run file manifest recorded before the first edit")
+    expect(codeEngineer).toContain("raw stdout/stderr and exit codes")
+    expect(codeEngineer).toContain("never turns into persistent edits")
+    expect(codeEngineer).not.toContain("package.json")
+    expect(codeEngineer).not.toContain(".baseline-")
   })
 
   it("the input-ready wave rewrite and the write-before-review turn boundary are pinned on every touched surface", async () => {

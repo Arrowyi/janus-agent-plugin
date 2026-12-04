@@ -6,6 +6,7 @@ import { join } from "node:path"
 import {
   JanusPluginConfigSchema,
   ROLE_CAPABILITY_INTENTS,
+  ROLE_DESCRIPTIONS,
   computeProjectId,
   type AgentRoleKey,
   type JanusPluginConfig,
@@ -454,6 +455,14 @@ describe("buildAgentDefinitions", () => {
     const names = defs.map((d) => d.name)
     expect(names).not.toContain("simple")
     expect(names).not.toContain("author-writer")
+  })
+
+  it("registers the tech-lead agent under exactly config.tech_lead_agent", async () => {
+    const pluginConfig = config()
+    const defs = await definitions(pluginConfig)
+    expect(
+      defs.find((definition) => definition.name === pluginConfig.tech_lead_agent)?.target.description,
+    ).toBe(ROLE_DESCRIPTIONS["tech-lead"])
   })
 })
 

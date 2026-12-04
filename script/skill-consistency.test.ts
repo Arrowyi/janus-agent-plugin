@@ -146,6 +146,33 @@ describe("consultation mode consistency", () => {
     expect(skill).not.toContain("<!-- ENGINEERING-PRINCIPLES -->")
   })
 
+  test("the design skill embeds the architecture-principles and mental-model-review fragments once", async () => {
+    const cases = [
+      {
+        asset: "assets/principles/architecture-principles.md",
+        marker: "<!-- ARCHITECTURE-PRINCIPLES -->",
+        distinctive:
+          "A rule that must change for business reasons lives in the policy core, not in a framework callback.",
+      },
+      {
+        asset: "assets/principles/mental-model-review.md",
+        marker: "<!-- MENTAL-MODEL-REVIEW -->",
+        distinctive:
+          "Regimes are graded per change locality, not per repository: a touched area can be R1 while a directory over is R3.",
+      },
+    ] as const
+
+    for (const { asset, marker, distinctive } of cases) {
+      const fragment = (await readAsset(asset)).trim()
+      const skill = await readAsset(skillPath("consultation-design"))
+
+      expect(skill).toContain(fragment)
+      expect(skill.split(fragment).length - 1).toBe(1)
+      expect(skill).not.toContain(marker)
+      expect(skill.split(distinctive).length - 1).toBe(1)
+    }
+  })
+
   test("every installed skill asset is generated from its skill-src", async () => {
     for (const name of Object.keys(SKILL_PATHS) as Array<keyof typeof SKILL_PATHS>) {
       const skill = await readAsset(skillPath(name))

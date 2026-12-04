@@ -199,7 +199,7 @@ async function withCaller(
   deps: JanusToolDeps,
   context: ToolCallContext,
   toolName: string,
-  run: (caller: { sessionID: string; directory: string; abort?: AbortSignal }) => Promise<string>,
+  run: (caller: { sessionID: string; directory: string; agent: string; abort?: AbortSignal }) => Promise<string>,
 ): Promise<ToolResult> {
   const directory = await resolveDirectory(deps.sessions, context.sessionID)
   if (directory === undefined) {
@@ -207,7 +207,7 @@ async function withCaller(
       `Error: failed to resolve workspace directory for session ${context.sessionID}; retry ${toolName}`,
     )
   }
-  return result(await run({ sessionID: context.sessionID, directory, abort: context.signal }))
+  return result(await run({ sessionID: context.sessionID, directory, agent: context.agent, abort: context.signal }))
 }
 
 /**
@@ -220,7 +220,7 @@ export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[
   const dispatch: ToolDefinition = {
     name: DISPATCH_TOOL_NAMES.dispatch,
     description:
-      "Dispatch ONLY to a dispatchable role (consultant, tech-lead, author, simple, common-explorer, consultant-analyst, consultant-critic, consultant-auditor, solution-reviewer, code-engineer, code-reviewer, author-writer, author-reviewer). Returns its result or a recoverable job id if still working after a soft wait; call janus_dispatch_wait with that job id to continue waiting. Optional mode, tier, and protocol select the model and prepend a methodology card to the first turn. Pass return_handle: true to receive a completed JSON envelope (job_id, session_id, attempt, text) instead of plain text on success, whose session_id can be reused with janus_dispatch_continue; pending and failed results are unchanged.",
+      "Dispatch ONLY to a dispatchable role (consultant, tech-lead, author, simple, common-explorer, consultant-analyst, consultant-critic, consultant-auditor, solution-reviewer, code-engineer, code-reviewer, author-writer, author-reviewer). Returns its result or a recoverable job id if still working after a soft wait; call janus_dispatch_wait with that job id to continue waiting. Optional mode, tier, and protocol select the model and prepend a methodology card to the first turn. Pass return_handle: true to receive a completed JSON envelope (job_id, session_id, attempt, text) instead of plain text on success, whose session_id can be reused with janus_dispatch_continue; pending and failed results are unchanged. A non-tech-lead caller dispatching code-engineer must pass tier: \"fast\" (zero-persistent-change probes only); hand persistent coding tasks to tech-lead.",
     input: {
       type: "object",
       properties: {

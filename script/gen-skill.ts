@@ -48,6 +48,8 @@ export const CLAIM_TYPES_MARKER = "<!-- CLAIM-TYPES -->"
 export const SOURCE_CRITERIA_MARKER = "<!-- SOURCE-CRITERIA -->"
 export const CHANNEL_POLICY_MARKER = "<!-- CHANNEL-POLICY -->"
 export const ENGINEERING_PRINCIPLES_MARKER = "<!-- ENGINEERING-PRINCIPLES -->"
+export const ARCHITECTURE_PRINCIPLES_MARKER = "<!-- ARCHITECTURE-PRINCIPLES -->"
+export const MENTAL_MODEL_REVIEW_MARKER = "<!-- MENTAL-MODEL-REVIEW -->"
 
 export const CONSULTATION_FRAGMENTS: readonly SkillFragment[] = [
   fragment("mode-routing", MODE_ROUTING_MARKER, "principles/mode-routing.md"),
@@ -61,6 +63,16 @@ export const DESIGN_FRAGMENTS: readonly SkillFragment[] = [
     "engineering-principles",
     ENGINEERING_PRINCIPLES_MARKER,
     "principles/engineering-principles.md",
+  ),
+  fragment(
+    "architecture-principles",
+    ARCHITECTURE_PRINCIPLES_MARKER,
+    "principles/architecture-principles.md",
+  ),
+  fragment(
+    "mental-model-review",
+    MENTAL_MODEL_REVIEW_MARKER,
+    "principles/mental-model-review.md",
   ),
 ]
 

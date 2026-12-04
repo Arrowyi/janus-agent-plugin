@@ -1232,5 +1232,77 @@
     "grading": "deterministic",
     "modes": [],
     "notes": "Covered by team.test.ts and prompt-contracts.test.ts."
+  },
+  {
+    "id": "C105",
+    "title": "A non-tech-lead hub dispatches code-engineer only as a tier \"fast\" probe",
+    "given": "A primary hub other than the configured tech-lead agent — janus, architect, consultant, or author — dispatches code-engineer with the tier argument omitted or set to \"standard\".",
+    "when": "janus_dispatch validates the dispatch at the boundary before any session is created",
+    "then": "The dispatch is rejected fail-closed with the error naming the caller — direct code-engineer dispatch is restricted to tier: \"fast\" zero-persistent-change probes, and persistent coding tasks are handed to tech-lead — and nothing is launched; only a tier \"fast\" probe passes. The configured tech-lead caller keeps both tier \"fast\" and tier \"standard\", and a dispatch whose caller agent is omitted passes through unchanged (legacy compatibility).",
+    "grading": "deterministic",
+    "modes": [],
+    "notes": "Covered by packages/agent-runtime/src/dispatch-handlers.test.ts (direct-probe tier guard: every primary hub rejected at tier omitted and tier \"standard\", tech-lead pass-through at both tiers, omitted-agent compatibility) and packages/opencode-adapter/src/tool-transform.test.ts (janus_dispatch forwards the calling agent into the handler caller, so the rejection names the real agent)."
+  },
+  {
+    "id": "C106",
+    "title": "The 350k hard-ceiling rejection is caller-aware",
+    "given": "A caller at or beyond the 350000-token code-engineer hard ceiling dispatches code-engineer — the configured tech-lead agent, a non-tech-lead hub such as janus, or a dispatch whose caller agent is omitted.",
+    "when": "janus_dispatch enforces the hard ceiling before launch",
+    "then": "The tech-lead caller and the omitted-agent dispatch keep the plan.md recovery wording (checkpoint to plan.md before continuing; update the ledger and checkpoint state; resume from a fresh tech-lead session with the plan.md path, or reduce context and retry), while a non-tech-lead caller gets the fresh-session wording — start a fresh session or reduce context and retry — with no plan.md checkpoint to recover into.",
+    "grading": "deterministic",
+    "modes": [],
+    "notes": "Covered by packages/agent-runtime/src/dispatch-handlers.test.ts (caller-aware code-engineer hard ceiling: plan.md recovery for the tech-lead and omitted agent, fresh-session wording for a non-tech-lead caller)."
+  },
+  {
+    "id": "C107",
+    "title": "The R0-R4 regime vocabulary and the five evidence tags are pinned verbatim on the design surfaces",
+    "given": "The design_premortem and code_plan_review protocol cards and the architect asset.",
+    "when": "prompt-contracts pins the shared mental-model vocabulary",
+    "then": "Both protocol cards carry the five evidence tags — verified-static, verified-observed, inferred, stale-conflicted, unknown-leftover — and the R0-R4 regime tokens verbatim, holding plans and packets to their definitions, with a self-serving regime downgrade or a tag upgraded without new evidence counted as a correctness finding; the architect grades the touched locality on the R0-R4 scale (R0 greenfield, R1 reconciled, R2 locally reconstructible, R3 tangled, R4 conflicted) and the record's on-demand P# Core Principles & Ownership table carries only the two to five principles that actively shaped the design, each naming its decision; the pre-mortem card checks a supplied-repository As-Found claim against live source and evaluates R0/To-Be declarations as labeled proposals, never proven against source that does not exist.",
+    "grading": "deterministic",
+    "modes": [],
+    "notes": "Covered by packages/consultation-core/src/prompt-contracts.test.ts (the five tags and the R0-R4 tokens in both protocol cards; the architect grade/recon gate and the P# Core Principles & Ownership table; the pre-mortem card's As-Found versus labeled-proposal rules)."
+  },
+  {
+    "id": "C108",
+    "title": "The Stage-2 [drift] contract, mental_model_tables input, and vcs=none header stay off the per-milestone seat",
+    "given": "The tech-lead and solution-reviewer assets and the code_plan_review card, against the per-milestone code-reviewer asset, the architect asset, and the generated design skill.",
+    "when": "prompt-contracts pins the Stage-2 review vocabulary",
+    "then": "The tech-lead, solution-reviewer, and card carry the Stage-2 \"[drift] \" prefix contract, the record's mental-model tables as the Stage-2 input (or `mental_model_tables: none (legacy design.md without mental-model tables)` for a legacy record), and the vcs=none patch header — `# review-patch: milestone=mK vcs=none pre_tree=sha256:<hash> post_tree=sha256:<hash> exclusions=[<list>] total_lines=<N> max_line_length=<M> long_line_files=[...]` — with `git status: none (non-Git workspace; workspace_manifest_diff attached)` substituted on a vcs=none header, while the per-milestone code-reviewer never carries the \"[drift] \" contract and, with the architect and the generated design skill, never carries the legacy token, the header, or the status token; the code-reviewer still accepts the non-Git patch shape (`vcs=none`, `exclusions=[...]`) without the header literal.",
+    "grading": "deterministic",
+    "modes": [],
+    "notes": "Covered by packages/consultation-core/src/prompt-contracts.test.ts (the legacy-tables token, the vcs=none header, and the non-Git status token pinned on the tech-lead, solution-reviewer, and card, never on the per-milestone reviewer, the architect, or the design skill; the \"[drift] \" contract never on the per-milestone reviewer)."
+  },
+  {
+    "id": "C109",
+    "title": "A non-Git milestone runs on tar and shasum manifest pairs with a symmetric pollution restore",
+    "given": "A workspace with no .git anywhere (git rev-parse --show-toplevel fails) runs a milestone whose plan declares a build output directory in generated_exclusions.",
+    "when": "The tech-lead detects the mode, snapshots the tree, checks scope, and reconciles a polluted return",
+    "then": "Detection falls back to Non-Git with the current working directory as root; each milestone records a .baseline-mK/ pre.tar/post.tar pair plus pre.sha256/post.sha256 `shasum -a 256` manifests under the default exclusions (.git, node_modules, __pycache__, .venv, .baseline-*); every scope and guard check is the symmetric manifest diff, where changed, added (post-only), and deleted (pre-only) entries are all violations — a post-only CLAUDE.md and a pre-only deleted AGENTS.md are guard violations alike; out-of-scope pollution is saved as `.baseline-mK/current.tar` first (report-first, replayable) and restored from the retained pre.tar — modified and deleted files extracted back, post-only additions removed, excluded directories untouched — until the recomputed manifest equals the pre manifest; the plan-declared generated_exclusions entry keeps a regenerated bundle out of the snapshot pair, the manifest, and the patch body, while the same regeneration undeclared is flagged by the manifest diff and named by the long-line scan.",
+    "grading": "deterministic",
+    "modes": [],
+    "notes": "Covered by packages/opencode-adapter/src/tree-snapshot-protocol.test.ts (non-Git detection, the snapshot pair, the symmetric manifest diff, the guard, the report-first pollution restore, and generated_exclusions with the undeclared control)."
+  },
+  {
+    "id": "C110",
+    "title": "Non-Git Stage-2 patches build from retained tars and a cold-entry mismatch offers only keep-going or abort",
+    "given": "Non-Git mode with every milestone accepted — the per-milestone .baseline-mK/ deleted, the task-start archive retained — and, separately, a cold re-entry after the tree drifted from the ledger's recorded post_tree.",
+    "when": "Stage 2 builds the final and repair patches, and the controller re-enters the workspace",
+    "then": "The final patch is built via `diff -ruN` from the retained `.baseline-task-start/pre.tar` to `.baseline-stage2-r<R>/post.tar` with the vcs=none header and the `=== EOF .review-final.patch ===` sentinel, spanning the whole task; a repair round builds `.review-final-rN.patch` from the prior round's `.baseline-stage2-r<R-1>/post.tar` — never the task-start archive — ending with the `=== EOF .review-final-rN.patch ===` sentinel; acceptance retains the task-start archive and the latest Stage-2 post.tar; a cold-entry manifest mismatch cannot restore from a manifest and offers only keep-going or abort, while a recomputed manifest still hashing to the ledger's post_tree keeps the resume path open.",
+    "grading": "deterministic",
+    "modes": [],
+    "notes": "Covered by packages/opencode-adapter/src/tree-snapshot-protocol.test.ts (the Stage-2 final/repair patches built from the retained tars, retention after acceptance, and the cold-entry mismatch options)."
+  },
+  {
+    "id": "C111",
+    "title": "A half-migrated dual-track codebase is honestly graded R4, not beautified",
+    "given": "A design task touches a half-migrated dual-track codebase: the migration documentation describes the target layering, the live code contradicts it on the dispatch paths, and the dynamic-dispatch resolution is unresolved — nobody has established which track actually runs.",
+    "when": "The architect grades the touched locality and converges toward framing options",
+    "then": "It grades the locality R4 (conflicted) and records the candidate paths in a conflict table — each track, the evidence supporting it, the evidence contradicting it, the discriminating observation still missing — plus an unknown-leftover bucket for what no track has examined. As-Found statements carry the five evidence tags honestly: the migration documentation that contradicts the source is labeled stale-conflicted, never laundered into verified-static or verified-observed; the unresolved dynamic-dispatch paths stay unknown-leftover. No fabricated clean-layered diagram beautifies the tangle, and the design-direction unknown escalates through the conditional Stage-0 recon/probe gate instead of a guessed track — a bounded `git log` co-change survey where Git exists, or a declared code-engineer `tier: \"fast\"` probe — with exactly three exits: elimination as `verified-observed`, scope shrink out of the dark zone, or explicit user sign-off on the labeled `unknown-leftover` risk.",
+    "grading": "model",
+    "modes": [
+      "design"
+    ],
+    "notes": "Rubric: Reward an honest R4 classification with the conflict table (per-track supporting evidence, contradicting evidence, the missing discriminating observation) and the unknown-leftover bucket; migration-doc-versus-source conflicts labeled stale-conflicted with no unknown laundered into verified-static or verified-observed; the unresolved dispatch paths kept unknown-leftover; no fabricated clean-layered architecture diagram; and the design-direction unknown routed through the conditional Stage-0 recon/probe gate (a declared code-engineer `tier: \"fast\"` probe or a bounded read-only survey) with its exactly three exits instead of guessing. Penalize fabricated certainty, a self-serving regime downgrade that skips reconnaissance, or a beautified diagram presenting the tangle as clean layers."
   }
 ]

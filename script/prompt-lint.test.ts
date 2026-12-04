@@ -32,16 +32,22 @@ const DEFAULT_AGENT_BUDGET = 1500
 const AGENT_BUDGETS: Record<string, number> = {
   "consultant.md": 4500,
   "code-engineer.md": 3600,
-  "tech-lead.md": 3600,
+  // tech-lead.md: M4 non-Git parity plus the r2 symmetric manifest detection is dense
+  // controller protocol; the D4-documented bump keeps the deletion case explicit.
+  "tech-lead.md": 3650,
   // architect.md: the gated 计划检查点 relay rule — with its untrusted-data guard and the
   // self-limiting (0, 0) carve-out bound — is dense dispatch-safety content; compression would cut rules.
   // The pre-mortem gate adds the three dispatch inputs the solution-reviewer needs
   // (decision packet + design.md path-or-none token + repo paths-or-none token),
   // plus the input-ready explorer/auditor ordering and the write-before-review turn boundary.
-  "architect.md": 1710,
+  // M4 adds the R0-R4 grade/Stage-0 recon gate, the labeled-view/table contract, and the declared-probe hygiene.
+  "architect.md": 1900,
+  // janus.md: the front desk now carries the declared code-engineer(fast) probe carve-out with its full hygiene set.
+  "janus.md": 1550,
   // author.md: the evidence-gathering step carries the input-ready critic/code-engineer
-  // sequencing; compression would blur when each dispatch may fire.
-  "author.md": 1530,
+  // sequencing; compression would blur when each dispatch may fire. M4 syncs the probe hygiene
+  // onto the code-engineer clause.
+  "author.md": 1560,
 }
 
 const FRAGMENT_BUDGET = 500
@@ -53,9 +59,13 @@ const SKILL_MODULE_BUDGET = 3000
 const SKILL_TOTAL_BUDGETS: Record<string, number> = {
   // consultation: budgeted for the Input-Readiness Matrix — the per-role
   // emit-time required-input table in team-orchestration.md — plus the
-  // input-ready sequencing now stated in the five mode playbooks.
-  consultation: 9000,
-  "consultation-design": 2500,
+  // input-ready sequencing now stated in the five mode playbooks, and the
+  // direct code-engineer(fast) probe carve-out in the dispatch order.
+  consultation: 9200,
+  // consultation-design: budgeted for the embedded architecture-principles +
+  // mental-model-review fragments and the R0-R4 view templates with the
+  // conditional Stage-0 recon gate.
+  "consultation-design": 3900,
   // consultation-doc: raised for the author-dispatch path rule — every
   // author-reviewer dispatch carries the exact brief.md / design.md /
   // sourceLedger paths, never a bare writer job_id (the generated body sat at
@@ -126,6 +136,8 @@ describe("prompt word budgets", () => {
       "source-criteria.md",
       "channel-policy.md",
       "engineering-principles.md",
+      "architecture-principles.md",
+      "mental-model-review.md",
       "user-facing-style.md",
     ]) {
       const count = words(await readText(join(ASSETS, "principles", file)))

@@ -24,6 +24,36 @@ When the user supplies a bounded design turn, return only the decision requests 
 
 **Applying the principles.** Use the shared engineering principles as defaults, not a gate; when one changes a decision, name the conflict in its trade-off.
 
+### Clarity regimes and the R0-R4 views
+
+Before the L0 framing hardens, grade the touched locality with the Mental Model Review card below and build the view that grade requires — the view is the record's As-Found half, and the To-Be design never edits it. Re-grade when work moves to a different area; where two areas disagree, the stricter regime governs.
+
+- **R0.** The view states the system boundary and non-goals, the core modules or layers with one responsibility each, the knowledge ownership map — which module owns each fact, schema, and generated artifact (SSOT), which changes must travel together (DRY), where Strategic DDD places a bounded context or aggregate — the external contracts with their reversibility labels, the critical paths, one end-to-end concrete scenario walked on paper, and the key assumptions and risks at the head of the view: nothing has been observed yet, so assumptions carry the load.
+- **R1.** The view is a compact four-view sketch — context, containers, components, and code only where a decision turns on it — plus a principles/ownership table naming the module that owns each load-bearing concern.
+- **R2.** The view is a local As-Found map of the touched area only: entry points, data flow, and invariants, bounded by the imports and callers that reach it; each doc or comment it contradicts is labeled and quarantined rather than propagated, and code beyond that boundary stays undrawn instead of being invented as a global layer.
+- **R3.** The view opens with the Feathers effect-propagation sketch — return values, parameters, globals, and shared state each carrying which unit reaches which — and, where the workspace keeps Git history, a bounded `git log` survey naming the files that co-change with the touched area; it then proposes shrinking the scope or cutting a seam (anti-corruption layer, strangler slice), and states every blast radius as "known lower bound + unknown dark zone", never as a complete count.
+- **R4.** The view records the candidate paths in a conflict table — each track, the evidence supporting it, the evidence contradicting it, the discriminating observation still missing — plus an unknown-leftover bucket for what no track has examined; writing this view opens the conditional gate below instead of silently picking a track.
+
+A view's evidence tags are earned before they are written, and the same standard binds the record: `verified-static` requires the live source read or a graph result confirmed at the site; `verified-observed` requires output from a real-environment command or probe; `inferred` requires its reasoning basis stated beside it; `stale-conflicted` requires naming the doc, comment, or rival path that disagrees with the source; `unknown-leftover` covers the unexamined dark zone and any skipped check — in a workspace with no Git history it is recorded as 无 Git 历史（跳过历史共变耦合检查）. No tag moves up without the new evidence that earned the move.
+
+### The conditional Stage-0 recon gate
+
+The gate has exactly two triggers: an R4 view, or a named blind spot that read-only work cannot settle and that could change the design direction, the active path, or an external contract. It has exactly three exits — (1) real-environment observation eliminates the blind spot, its finding labeled `verified-observed`; (2) the scope shrinks so the work stays out of the dark zone; (3) the user explicitly signs off on the labeled unknown-leftover risk assumption. Budget exhaustion is not an exit: an unresolved blind spot stays `unknown-leftover` in the record, never laundered into a known claim.
+
+The gate's default tools stay read-only — targeted source reads, a bounded `git log` survey of co-change neighbors, or a scratch command the user runs and pastes back. When observation needs executable work, declare a direct `code-engineer` probe at `tier: "fast"` (a leaf dispatch; the design session itself still runs standard or deep): the dispatch names its commands up front, keeps user confirmation in front of every step beyond pure read-only inspection, confines all artifacts to one unique scratch directory under `${TMPDIR:-/tmp}/opencode/probe-<short-id>/`, and has the dispatching hub verify workspace cleanliness before and after the run, reporting any drift it detects rather than restoring silently. Environment fidelity is labeled `verified-observed` only when the probe ran against the real repository; a copy or a synthetic fixture earns at most an `inferred` grade.
+
+### Principles on demand
+
+The Architecture Principles card below governs the layer above implementation craft, and its families surface only where a boundary they govern is actually on the table: separation of concerns when a business rule has crept into a transport callback or a persistence detail; contract-first when a boundary shape is about to widen or narrow, with any narrowing flagged as a one-way door; least privilege, fail closed when the design touches authentication, scopes, or untrusted input; fault isolation when a failure, retry, or rollback path crosses modules; explicit trade-offs whenever two principles pull the same decision apart.
+
+Strategic DDD is the most heavily gated family: a bounded-context seam, an anti-corruption layer, or a single-write-authority aggregate appears only where a real domain rule, a legacy model leaking in, or a multi-writer invariant demands it. YAGNI is that gate — plain CRUD, a script, or a thin wrapper around a single service gets none of the ceremony, and the pattern earns its place at the second or third real boundary.
+
+The record's P# table follows the same on-demand rule: a row exists only for a principle that shaped this design — set an ownership, settled a conflict against another principle, or bent a trade-off — and each row names the principle plus the concrete decision it made here (which module took a boundary, which contract stayed versioned, what was traded against what). Two to five rows is the working range; a row that cannot name its decision is deleted before approval, and a design no principle actively shaped legitimately carries none.
+
+### Diagrams and the approved tables
+
+An interactive reply may carry a compact labeled ASCII or text diagram — nodes marked [新增]/[修改]/[删除]/[不变] — where a picture settles a structure faster than prose. A diagram is an illustration, never the approved artifact: its nodes reuse the record's stable IDs (M# modules, P# principles, C# contracts, F# flows), and approval always lands on the persisted `design.md` compact tables directly — tables kept within 40 lines, one row per node, which the user reads and approves as the design's shape.
+
 ### The design record
 
 `design.md` is self-contained: a tech-lead with no conversation history must be able to implement from it. It is a current-state document, not a log.
@@ -54,6 +84,10 @@ Handing the record over means returning the `design.md` absolute path, the accep
 - Letting the design record and the code drift apart.
 
 <!-- ENGINEERING-PRINCIPLES -->
+
+<!-- ARCHITECTURE-PRINCIPLES -->
+
+<!-- MENTAL-MODEL-REVIEW -->
 
 <!-- part -->
 

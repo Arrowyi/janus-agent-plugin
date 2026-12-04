@@ -246,6 +246,37 @@ describe("tool execute: workspace directory via ctx.session.get", () => {
     expect(h.launched).toEqual([{ directory: DIRECTORY, role: "common-explorer" }])
   })
 
+  it("janus_dispatch forwards the calling agent into the handler caller", async () => {
+    const h = harness({ env })
+    // janus without tier: the runtime guard rejects, naming the forwarded
+    // agent; without the forwarding the dispatch would launch instead.
+    const denied = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch).execute(
+      { role: "code-engineer", prompt: "probe" },
+      CONTEXT,
+    )
+    expect(denied.content).toContain('Error: direct code-engineer dispatch from janus is restricted to tier: "fast"')
+    expect(h.launched).toEqual([])
+
+    // janus with tier fast: a zero-persistent-change probe passes through.
+    const probe = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch).execute(
+      { role: "code-engineer", prompt: "probe", tier: "fast" },
+      CONTEXT,
+    )
+    expect(probe).toEqual({ content: "dispatched" })
+
+    // the configured tech-lead agent passes at tier standard.
+    const techLeadContext = { ...CONTEXT, agent: JanusPluginConfigSchema.parse({}).tech_lead_agent }
+    const milestone = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch).execute(
+      { role: "code-engineer", prompt: "milestone", tier: "standard" },
+      techLeadContext,
+    )
+    expect(milestone).toEqual({ content: "dispatched" })
+    expect(h.launched).toEqual([
+      { directory: DIRECTORY, role: "code-engineer" },
+      { directory: DIRECTORY, role: "code-engineer" },
+    ])
+  })
+
   it("janus_dispatch_wait resolves the directory and wraps the handler text", async () => {
     const h = harness({ env })
     const output = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.wait).execute(

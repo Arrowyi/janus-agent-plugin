@@ -27,6 +27,7 @@ import {
   type FixtureAssistantMessage,
 } from "./dispatch-test-fixtures.ts"
 import { DISPATCH_MARKER, type KeyedMutex } from "./dispatch-contract.ts"
+import { CODE_ENGINEER_HARD_CEILING_TOKENS } from "./dispatch-guard.ts"
 
 const CALLER = "ses_caller"
 const config = JanusPluginConfigSchema.parse({})
@@ -186,6 +187,86 @@ describe("runDispatchHandler", () => {
     const host = createFakeSdk()
     const result = await runDispatchHandler(deps(host), caller, { role: "code-reviewer", prompt: "review" })
     expect(result).toContain("code-reviewer requires reviews_job_ids")
+  })
+})
+
+const directProbeRejection = (agent: string): string =>
+  `Error: direct code-engineer dispatch from ${agent} is restricted to tier: "fast" zero-persistent-change probes; pass tier: "fast" for a probe, or hand persistent coding tasks to tech-lead`
+
+describe("runDispatchHandler: direct-probe tier guard", () => {
+  it("rejects a non-tech-lead caller at tier omitted and tier standard for every primary hub", async () => {
+    for (const agent of ["janus", "architect", "consultant", "author"] as const) {
+      for (const tier of [undefined, "standard"] as const) {
+        const host = createFakeSdk()
+        let launched = 0
+        const result = await runDispatchHandler(
+          deps(host, { lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }) }),
+          { sessionID: CALLER, directory: FAKE_DIRECTORY, agent },
+          tier === undefined ? { role: "code-engineer", prompt: "code" } : { role: "code-engineer", prompt: "code", tier },
+        )
+        expect(result).toBe(directProbeRejection(agent))
+        expect(launched).toBe(0)
+      }
+    }
+  })
+
+  it("passes a tech-lead caller through at tier fast and tier standard", async () => {
+    for (const tier of ["fast", "standard"] as const) {
+      const host = createFakeSdk()
+      let launched = 0
+      const result = await runDispatchHandler(
+        deps(host, { lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }) }),
+        { sessionID: CALLER, directory: FAKE_DIRECTORY, agent: config.tech_lead_agent },
+        { role: "code-engineer", prompt: "code", tier },
+      )
+      expect(result).toBe("launched")
+      expect(launched).toBe(1)
+    }
+  })
+
+  it("passes through when the caller agent is omitted (direct unit-test compatibility)", async () => {
+    for (const tier of [undefined, "standard"] as const) {
+      const host = createFakeSdk()
+      let launched = 0
+      const result = await runDispatchHandler(
+        deps(host, { lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }) }),
+        caller,
+        tier === undefined ? { role: "code-engineer", prompt: "code" } : { role: "code-engineer", prompt: "code", tier },
+      )
+      expect(result).toBe("launched")
+      expect(launched).toBe(1)
+    }
+  })
+})
+
+describe("runDispatchHandler: caller-aware code-engineer hard ceiling", () => {
+  it("keeps the plan.md recovery text for a tech-lead caller and an omitted agent", async () => {
+    for (const agent of [undefined, config.tech_lead_agent]) {
+      const host = createFakeSdk()
+      host.seedMessages(CALLER, [completedWithTokens(CODE_ENGINEER_HARD_CEILING_TOKENS)])
+      const result = await runDispatchHandler(
+        deps(host),
+        { sessionID: CALLER, directory: FAKE_DIRECTORY, ...(agent !== undefined ? { agent } : {}) },
+        { role: "code-engineer", prompt: "code", tier: "standard" },
+      )
+      expect(result).toContain(
+        `Error: controller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling; checkpoint to plan.md before continuing. Recovery: update the plan.md ledger and checkpoint state, resume from a fresh tech-lead session with the plan.md path, or reduce context and retry.`,
+      )
+    }
+  })
+
+  it("returns the caller-aware ceiling text for a non-tech-lead caller", async () => {
+    const host = createFakeSdk()
+    host.seedMessages(CALLER, [completedWithTokens(CODE_ENGINEER_HARD_CEILING_TOKENS)])
+    const result = await runDispatchHandler(
+      deps(host),
+      { sessionID: CALLER, directory: FAKE_DIRECTORY, agent: "janus" },
+      { role: "code-engineer", prompt: "code", tier: "fast" },
+    )
+    expect(result).toContain(
+      `Error: caller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling for code-engineer dispatch; start a fresh session or reduce context and retry.`,
+    )
+    expect(result).not.toContain("checkpoint to plan.md")
   })
 })
 

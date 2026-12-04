@@ -7,7 +7,12 @@
  * assertion-equivalent originals: temporary-index tree capture that never
  * touches the real `.git/index`, binary + mode-bit restoration, the
  * AGENTS.md/CLAUDE.md guard restore, the review-patch header/sentinel, and the
- * no-VCS tar snapshot fallback.
+ * no-VCS tar snapshot fallback. The non-Git (vcs=none) branches of the same
+ * protocol carry their own executable scenarios on a plain temp directory:
+ * mode detection, tar + shasum snapshot pairs, the symmetric manifest diff,
+ * the pollution restore, generated_exclusions, the Stage-2 final/repair
+ * patches, the cold-entry mismatch options, and the tech-lead asset's
+ * non-Git clause pins.
  */
 import { describe, expect, it } from "bun:test"
 import { execSync } from "node:child_process"
@@ -27,6 +32,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { resolveAsset } from "@janus-agent/agent-runtime"
+
+/** A symmetric diff between two non-Git shasum manifests. */
+type ManifestDelta = { changed: string[]; added: string[]; deleted: string[] }
 
 describe("tech-lead tree-snapshot protocol", () => {
   // Proves the tech-lead asset's snapshot recipe mechanically works: a
@@ -94,6 +102,136 @@ describe("tech-lead tree-snapshot protocol", () => {
     // wip.ts is dirty before the dispatch; notes.md exists untracked.
     writeFileSync(join(repo, "src", "wip.ts"), "export const wip = 1\n// pre-dispatch edit\n")
     if (withUntracked) writeFileSync(join(repo, "notes.md"), "untracked before dispatch\n")
+  }
+
+  // The non-Git (vcs=none) branch of the same protocol: `git rev-parse
+  // --show-toplevel` fails, the current working directory is the root,
+  // snapshots are tar archives carrying the default exclusions plus
+  // `shasum -a 256` manifests, and every guard or scope check is the
+  // symmetric manifest diff.
+  const NON_GIT_DEFAULT_EXCLUDES = [".git", "node_modules", "__pycache__", ".venv", ".baseline-*"]
+
+  function detectVcsMode(cwd: string): "git" | "none" {
+    try {
+      run(cwd, "git rev-parse --show-toplevel")
+      return "git"
+    } catch {
+      return "none"
+    }
+  }
+
+  function nonGitTarCommand(outPath: string, generatedExclusions: string[] = []): string {
+    const excludes = [...NON_GIT_DEFAULT_EXCLUDES, ...generatedExclusions]
+      .map((name) => `--exclude=${name}`)
+      .join(" ")
+    return `tar -cf ${JSON.stringify(outPath)} ${excludes} .`
+  }
+
+  function nonGitDiffCommand(
+    preExtract: string,
+    postExtract: string,
+    generatedExclusions: string[] = [],
+  ): string {
+    const excludes = [...NON_GIT_DEFAULT_EXCLUDES, ...generatedExclusions]
+      .map((name) => `--exclude=${name}`)
+      .join(" ")
+    return `diff -ruN ${excludes} ${JSON.stringify(preExtract)} ${JSON.stringify(postExtract)}`
+  }
+
+  function nonGitManifestCommand(generatedExclusions: string[] = []): string {
+    const filters = [...NON_GIT_DEFAULT_EXCLUDES, ...generatedExclusions]
+      .flatMap((name) => [`! -path "./${name}"`, `! -path "./${name}/*"`])
+      .join(" ")
+    return `find . -type f ${filters} | sort | xargs shasum -a 256`
+  }
+
+  function runDiff(cwd: string, command: string): string {
+    try {
+      return run(cwd, command)
+    } catch (error) {
+      // `diff` exits 1 when the trees differ — the patch body is the payload.
+      const thrown = error as { status?: number; stdout?: Buffer | string }
+      if (thrown.status === 1 && thrown.stdout !== undefined) return thrown.stdout.toString()
+      throw error
+    }
+  }
+
+  function parseManifest(manifest: string): Map<string, string> {
+    const entries = new Map<string, string>()
+    for (const line of manifest.split("\n")) {
+      if (line.trim().length === 0) continue
+      const [, hash, path] = line.match(/^([0-9a-f]{64})  (.*)$/) ?? []
+      if (hash === undefined || path === undefined) {
+        throw new Error(`unparsable shasum line: ${line}`)
+      }
+      entries.set(path.replace(/^\.\//, ""), hash)
+    }
+    return entries
+  }
+
+  function diffManifests(pre: Map<string, string>, post: Map<string, string>): ManifestDelta {
+    const changed: string[] = []
+    const deleted: string[] = []
+    for (const [path, hash] of pre) {
+      const postHash = post.get(path)
+      if (postHash === undefined) deleted.push(path)
+      else if (postHash !== hash) changed.push(path)
+    }
+    const added = [...post.keys()].filter((path) => !pre.has(path))
+    return { changed: changed.sort(), added: added.sort(), deleted: deleted.sort() }
+  }
+
+  function guardViolations(delta: ManifestDelta): string[] {
+    // The non-Git guard check: any AGENTS.md or CLAUDE.md entry that differs
+    // between pre.sha256 and post.sha256 — changed, newly added, or deleted.
+    return [...delta.changed, ...delta.added, ...delta.deleted]
+      .filter((path) => path === "AGENTS.md" || path === "CLAUDE.md")
+      .sort()
+  }
+
+  function outOfScopePaths(delta: ManifestDelta, confirmedPaths: string[]): string[] {
+    const guard = new Set(guardViolations(delta))
+    return [...delta.changed, ...delta.added, ...delta.deleted]
+      .filter((path) => !guard.has(path))
+      .filter(
+        (path) =>
+          !confirmedPaths.some((confirmed) => path === confirmed || path.startsWith(`${confirmed}/`)),
+      )
+      .sort()
+  }
+
+  function longLineFilesFromUnifiedDiff(body: string, preExtractDir: string): string[] {
+    // The same long-line scan the Git-mode header computation uses, over
+    // `diff -ruN` sections: every file whose section carries a line over
+    // 2000 characters. The section header echoes the diff options, so the
+    // pre-side path is the second-to-last whitespace field.
+    return body
+      .split("diff -ruN")
+      .slice(1)
+      .map((section) => section.split("\n"))
+      .filter((sectionLines) => sectionLines.slice(1).some((line) => line.length > 2000))
+      .map((sectionLines) => {
+        const headerFields = (sectionLines[0] ?? "").trim().split(/\s+/)
+        return headerFields[headerFields.length - 2] ?? ""
+      })
+      .map((headerPath) =>
+        headerPath.startsWith(`${preExtractDir}/`)
+          ? headerPath.slice(preExtractDir.length + 1)
+          : headerPath,
+      )
+      .filter((name) => name.length > 0)
+  }
+
+  function treeFingerprint(cwd: string, manifestPath: string): string {
+    // The non-Git tree identity the plan.md ledger records: the sha256 of
+    // the manifest itself.
+    return `sha256:${run(cwd, `shasum -a 256 ${JSON.stringify(manifestPath)}`).split("  ")[0]}`
+  }
+
+  function nonGitColdEntryOptions(manifestMatchesLedger: boolean): string[] {
+    // A non-Git cold-entry mismatch cannot restore from a manifest: the
+    // only options offered are keep-going or abort.
+    return manifestMatchesLedger ? ["resume"] : ["keep-going", "abort"]
   }
 
   it("captures the pre tree with a temporary index and restores every pollution scenario via the binary-diff incantation", async () => {
@@ -324,6 +462,483 @@ describe("tech-lead tree-snapshot protocol", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
       rmSync(backupDir, { recursive: true, force: true })
+    }
+  })
+
+  it("runs a non-Git milestone: detection, snapshot pair, symmetric manifest diff, guard, and pollution restore", () => {
+    const dir = mkdtempSync(join(tmpdir(), "non-git-milestone-"))
+    const baselineDir = mkdtempSync(join(tmpdir(), "non-git-milestone-artifacts-"))
+    try {
+      // Mode detection: `git rev-parse --show-toplevel` fails with no .git
+      // anywhere, so the protocol runs in Non-Git mode with the current
+      // working directory as root.
+      expect(detectVcsMode(dir)).toBe("none")
+
+      mkdirSync(join(dir, "src"))
+      mkdirSync(join(dir, "docs"))
+      writeFileSync(join(dir, "AGENTS.md"), "# Agents\n\ncontroller guidance\n")
+      // No CLAUDE.md exists in pre: the pollution block below adds one
+      // post-only, so the guard covers the added class too.
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 1\n")
+      writeFileSync(join(dir, "src", "lib.ts"), "export const lib = 1\n")
+      writeFileSync(join(dir, "docs", "guide.md"), "# Guide\n")
+      // Dependency state and stray baseline artifacts never enter a
+      // snapshot: both are default exclusions.
+      mkdirSync(join(dir, "node_modules"))
+      writeFileSync(join(dir, "node_modules", "pkg.js"), "dep\n")
+      mkdirSync(join(dir, ".baseline-m1"))
+      writeFileSync(join(dir, ".baseline-m1", "state"), "stray snapshot artifact\n")
+
+      // Task-start capture (once, before M_1): the Stage-2 final patch is
+      // built against this archive.
+      const taskStartDir = join(baselineDir, ".baseline-task-start")
+      mkdirSync(taskStartDir)
+      run(dir, nonGitTarCommand(join(taskStartDir, "pre.tar")))
+      const taskStartListing = run(dir, `tar -tf ${JSON.stringify(join(taskStartDir, "pre.tar"))}`)
+      for (const excluded of ["node_modules", ".baseline-m1", "pkg.js", "state"]) {
+        expect(taskStartListing).not.toContain(excluded)
+      }
+
+      // M_1 pre snapshot: tar plus manifest, same default exclusions.
+      const m1Dir = join(baselineDir, ".baseline-m1")
+      mkdirSync(m1Dir)
+      run(dir, nonGitTarCommand(join(m1Dir, "pre.tar")))
+      const m1PreManifest = run(dir, nonGitManifestCommand())
+      writeFileSync(join(m1Dir, "pre.sha256"), m1PreManifest)
+      expect([...parseManifest(m1PreManifest).keys()].sort()).toEqual([
+        "AGENTS.md",
+        "docs/guide.md",
+        "src/app.ts",
+        "src/lib.ts",
+      ])
+
+      // The simulated code-engineer change: an in-scope edit.
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 2\n")
+
+      // M_1 post snapshot.
+      run(dir, nonGitTarCommand(join(m1Dir, "post.tar")))
+      const m1PostManifest = run(dir, nonGitManifestCommand())
+      writeFileSync(join(m1Dir, "post.sha256"), m1PostManifest)
+
+      // The symmetric diff sees exactly the in-scope change: nothing
+      // added, nothing deleted, no guard entry, nothing out of scope.
+      const m1Delta = diffManifests(parseManifest(m1PreManifest), parseManifest(m1PostManifest))
+      expect(m1Delta).toEqual({ changed: ["src/app.ts"], added: [], deleted: [] })
+      expect(guardViolations(m1Delta)).toEqual([])
+      expect(outOfScopePaths(m1Delta, ["src/app.ts"])).toEqual([])
+
+      // M_2: the returning session carries only pollution, so the pre.tar
+      // extraction below restores the recorded pre state wholesale.
+      const m2Dir = join(baselineDir, ".baseline-m2")
+      mkdirSync(m2Dir)
+      run(dir, nonGitTarCommand(join(m2Dir, "pre.tar")))
+      const m2PreManifest = run(dir, nonGitManifestCommand())
+      writeFileSync(join(m2Dir, "pre.sha256"), m2PreManifest)
+      const m2PreEntries = parseManifest(m2PreManifest)
+
+      // Pollution set: a modified tracked-area file, an unauthorized new
+      // file, a deleted pre-existing file, a guard-file modification, and a
+      // brand-new CLAUDE.md added post-only.
+      writeFileSync(join(dir, "src", "lib.ts"), "export const lib = 1\n// polluted\n")
+      writeFileSync(join(dir, "rogue.txt"), "unauthorized\n")
+      rmSync(join(dir, "docs", "guide.md"))
+      writeFileSync(join(dir, "AGENTS.md"), "# Agents\n\npolluted\n")
+      writeFileSync(join(dir, "CLAUDE.md"), "# Claude\n\npolluted\n")
+
+      run(dir, nonGitTarCommand(join(m2Dir, "post.tar")))
+      const m2PostManifest = run(dir, nonGitManifestCommand())
+      writeFileSync(join(m2Dir, "post.sha256"), m2PostManifest)
+
+      // The full symmetric manifest diff flags all three classes, and the
+      // guard variant flags the AGENTS.md/CLAUDE.md entries specifically —
+      // the modified AGENTS.md and the post-only added CLAUDE.md alike, so
+      // a guard check that ignores the added class fails here.
+      const m2Delta = diffManifests(m2PreEntries, parseManifest(m2PostManifest))
+      expect(m2Delta.changed).toEqual(["AGENTS.md", "src/lib.ts"])
+      expect(m2Delta.added).toEqual(["CLAUDE.md", "rogue.txt"])
+      expect(m2Delta.deleted).toEqual(["docs/guide.md"])
+      expect(guardViolations(m2Delta)).toEqual(["AGENTS.md", "CLAUDE.md"])
+      // Scope reconciliation: outside the confirmed set (src/feature.ts)
+      // everything else the session delivered is out of scope.
+      expect(outOfScopePaths(m2Delta, ["src/feature.ts"])).toEqual([
+        "docs/guide.md",
+        "rogue.txt",
+        "src/lib.ts",
+      ])
+
+      // Pollution restore, report-first: the polluted current tree is
+      // saved as current.tar before anything is reverted, so the reported
+      // tar restore command can replay it.
+      run(dir, nonGitTarCommand(join(m2Dir, "current.tar")))
+      const currentReplay = join(baselineDir, "current-replay")
+      mkdirSync(currentReplay)
+      run(currentReplay, `tar -xf ${JSON.stringify(join(m2Dir, "current.tar"))}`)
+      expect(readFileSync(join(currentReplay, "rogue.txt"), "utf8")).toBe("unauthorized\n")
+      expect(readFileSync(join(currentReplay, "src", "lib.ts"), "utf8")).toContain("// polluted")
+      expect(readFileSync(join(currentReplay, "CLAUDE.md"), "utf8")).toContain("polluted")
+
+      // Restore modified and deleted (pre-only) files from pre.tar, then
+      // remove the newly added files: post.sha256 minus pre.sha256.
+      run(dir, `tar -xf ${JSON.stringify(join(m2Dir, "pre.tar"))}`)
+      const postOnlyAdditions = [...parseManifest(m2PostManifest).keys()].filter((path) =>
+        !m2PreEntries.has(path),
+      )
+      expect(postOnlyAdditions).toEqual(["CLAUDE.md", "rogue.txt"])
+      for (const path of postOnlyAdditions) rmSync(join(dir, path))
+
+      // The restored tree matches the pre manifest exactly.
+      expect(run(dir, nonGitManifestCommand())).toBe(m2PreManifest)
+      expect(readFileSync(join(dir, "src", "lib.ts"), "utf8")).toBe("export const lib = 1\n")
+      expect(readFileSync(join(dir, "docs", "guide.md"), "utf8")).toBe("# Guide\n")
+      expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toBe("# Agents\n\ncontroller guidance\n")
+      // The post-only added guard file is removed with the rest of the
+      // post.sha256-minus-pre.sha256 set, never restored from pre.tar.
+      expect(existsSync(join(dir, "CLAUDE.md"))).toBe(false)
+      expect(existsSync(join(dir, "rogue.txt"))).toBe(false)
+      // The excluded directories sit outside the snapshot's responsibility
+      // and are untouched by the restore.
+      expect(readFileSync(join(dir, "node_modules", "pkg.js"), "utf8")).toBe("dep\n")
+      expect(readFileSync(join(dir, ".baseline-m1", "state"), "utf8")).toBe(
+        "stray snapshot artifact\n",
+      )
+
+      // m3: a second pollution whose delta carries the pre-only DELETED
+      // guard class — AGENTS.md exists in the m3 pre state and is removed.
+      const m3Dir = join(baselineDir, ".baseline-m3")
+      mkdirSync(m3Dir)
+      run(dir, nonGitTarCommand(join(m3Dir, "pre.tar")))
+      const m3PreManifest = run(dir, nonGitManifestCommand())
+      writeFileSync(join(m3Dir, "pre.sha256"), m3PreManifest)
+
+      // Pollution: AGENTS.md is deleted (pre-only guard entry) and one
+      // ordinary file is modified.
+      rmSync(join(dir, "AGENTS.md"))
+      writeFileSync(join(dir, "src", "lib.ts"), "export const lib = 1\n// polluted again\n")
+
+      run(dir, nonGitTarCommand(join(m3Dir, "post.tar")))
+      const m3PostManifest = run(dir, nonGitManifestCommand())
+      writeFileSync(join(m3Dir, "post.sha256"), m3PostManifest)
+
+      // The guard names the deleted guard entry from the pre-only class.
+      const m3Delta = diffManifests(parseManifest(m3PreManifest), parseManifest(m3PostManifest))
+      expect(m3Delta.changed).toEqual(["src/lib.ts"])
+      expect(m3Delta.added).toEqual([])
+      expect(m3Delta.deleted).toEqual(["AGENTS.md"])
+      expect(guardViolations(m3Delta)).toEqual(["AGENTS.md"])
+
+      // Restore: the m3 pre.tar extraction extracts the deleted AGENTS.md
+      // back, and the recomputed manifest equals the m3 pre manifest.
+      run(dir, `tar -xf ${JSON.stringify(join(m3Dir, "pre.tar"))}`)
+      expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toBe("# Agents\n\ncontroller guidance\n")
+      expect(run(dir, nonGitManifestCommand())).toBe(m3PreManifest)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(baselineDir, { recursive: true, force: true })
+    }
+  })
+
+  it("builds the vcs=none review patch with generated_exclusions and flags an undeclared regenerated artifact", () => {
+    const dir = mkdtempSync(join(tmpdir(), "non-git-review-patch-"))
+    const baselineDir = mkdtempSync(join(tmpdir(), "non-git-review-patch-artifacts-"))
+    const minifiedBundle = (payload: string) =>
+      `!function(){"use strict";var e="${payload}";console.log(e)}();\n`
+    try {
+      expect(detectVcsMode(dir)).toBe("none")
+
+      mkdirSync(join(dir, "src"))
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 1\n")
+      // A generated output whose single minified line is far over the
+      // 2000-character budget.
+      mkdirSync(join(dir, "dist"))
+      writeFileSync(join(dir, "dist", "bundle.min.js"), minifiedBundle("x".repeat(3000)))
+
+      // m_4: the plan declares dist in generated_exclusions, so the
+      // snapshot pair and the manifest both exclude it.
+      const m4Dir = join(baselineDir, ".baseline-m4")
+      mkdirSync(m4Dir)
+      run(dir, nonGitTarCommand(join(m4Dir, "pre.tar"), ["dist"]))
+      const m4PreManifest = run(dir, nonGitManifestCommand(["dist"]))
+      writeFileSync(join(m4Dir, "pre.sha256"), m4PreManifest)
+      // Default manifests (no generated exclusions) witness the same
+      // milestone for the undeclared control below.
+      const m4DefaultPre = run(dir, nonGitManifestCommand())
+
+      // The simulated change: an in-scope source edit plus a dist
+      // regeneration.
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 2\n")
+      writeFileSync(join(dir, "dist", "bundle.min.js"), minifiedBundle("y".repeat(3000)))
+
+      run(dir, nonGitTarCommand(join(m4Dir, "post.tar"), ["dist"]))
+      const m4PostManifest = run(dir, nonGitManifestCommand(["dist"]))
+      writeFileSync(join(m4Dir, "post.sha256"), m4PostManifest)
+      const m4DefaultPost = run(dir, nonGitManifestCommand())
+
+      // Declared side: the regenerated bundle never reaches the manifest
+      // diff.
+      const declaredDelta = diffManifests(
+        parseManifest(m4PreManifest),
+        parseManifest(m4PostManifest),
+      )
+      expect(declaredDelta).toEqual({ changed: ["src/app.ts"], added: [], deleted: [] })
+
+      // Undeclared control: without the declaration the same regeneration
+      // IS flagged by the symmetric manifest diff — false-clean prevention.
+      const defaultDelta = diffManifests(parseManifest(m4DefaultPre), parseManifest(m4DefaultPost))
+      expect(defaultDelta).toEqual({
+        changed: ["dist/bundle.min.js", "src/app.ts"],
+        added: [],
+        deleted: [],
+      })
+
+      // The patch is built from the two tar extracts with diff -ruN.
+      const m4PreX = join(m4Dir, "pre.x")
+      const m4PostX = join(m4Dir, "post.x")
+      mkdirSync(m4PreX)
+      mkdirSync(m4PostX)
+      run(m4PreX, `tar -xf ${JSON.stringify(join(m4Dir, "pre.tar"))}`)
+      run(m4PostX, `tar -xf ${JSON.stringify(join(m4Dir, "post.tar"))}`)
+      const body = runDiff(baselineDir, nonGitDiffCommand(m4PreX, m4PostX, ["dist"]))
+      const bodyLines = body.split("\n")
+      const totalLines = bodyLines.length
+      const maxLineLength = Math.max(...bodyLines.map((line) => line.length))
+      const longLineFiles = longLineFilesFromUnifiedDiff(body, m4PreX)
+      // The declared exclusion keeps the minified bundle's long line out of
+      // the patch body entirely.
+      expect(body).not.toContain("bundle.min.js")
+      expect(longLineFiles).toEqual([])
+      expect(maxLineLength).toBeLessThanOrEqual(2000)
+      expect(body).toContain("+export const app = 2")
+
+      const header = `# review-patch: milestone=m4 vcs=none pre_tree=${treeFingerprint(dir, join(m4Dir, "pre.sha256"))} post_tree=${treeFingerprint(dir, join(m4Dir, "post.sha256"))} exclusions=[dist] total_lines=${totalLines} max_line_length=${maxLineLength} long_line_files=[${longLineFiles.join(", ")}]`
+      const patch = [header, body.trimEnd(), "=== EOF .review-m4.patch ==="].join("\n") + "\n"
+      writeFileSync(join(baselineDir, ".review-m4.patch"), patch)
+      const written = readFileSync(join(baselineDir, ".review-m4.patch"), "utf8")
+      expect(written.startsWith(header)).toBe(true)
+      expect(written).toContain("vcs=none")
+      expect(written).toContain("+export const app = 2")
+      expect(written.trimEnd().endsWith("=== EOF .review-m4.patch ===")).toBe(true)
+
+      // Undeclared milestone m_5: the plan declares nothing, so the same
+      // kind of regeneration is not excluded anywhere.
+      const m5Dir = join(baselineDir, ".baseline-m5")
+      mkdirSync(m5Dir)
+      run(dir, nonGitTarCommand(join(m5Dir, "pre.tar")))
+      const m5PreManifest = run(dir, nonGitManifestCommand())
+      writeFileSync(join(m5Dir, "pre.sha256"), m5PreManifest)
+      writeFileSync(join(dir, "dist", "bundle.min.js"), minifiedBundle("z".repeat(3000)))
+      run(dir, nonGitTarCommand(join(m5Dir, "post.tar")))
+      const m5PostManifest = run(dir, nonGitManifestCommand())
+      writeFileSync(join(m5Dir, "post.sha256"), m5PostManifest)
+
+      const m5Delta = diffManifests(parseManifest(m5PreManifest), parseManifest(m5PostManifest))
+      expect(m5Delta).toEqual({ changed: ["dist/bundle.min.js"], added: [], deleted: [] })
+
+      // The regenerated bundle enters the diff body, and the long-line scan
+      // names it exactly as the header computation does in Git mode.
+      const m5PreX = join(m5Dir, "pre.x")
+      const m5PostX = join(m5Dir, "post.x")
+      mkdirSync(m5PreX)
+      mkdirSync(m5PostX)
+      run(m5PreX, `tar -xf ${JSON.stringify(join(m5Dir, "pre.tar"))}`)
+      run(m5PostX, `tar -xf ${JSON.stringify(join(m5Dir, "post.tar"))}`)
+      const undeclaredBody = runDiff(baselineDir, nonGitDiffCommand(m5PreX, m5PostX))
+      const undeclaredLines = undeclaredBody.split("\n")
+      expect(longLineFilesFromUnifiedDiff(undeclaredBody, m5PreX)).toEqual(["dist/bundle.min.js"])
+      expect(Math.max(...undeclaredLines.map((line) => line.length))).toBeGreaterThan(2000)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(baselineDir, { recursive: true, force: true })
+    }
+  })
+
+  it("builds the non-Git Stage-2 final patch from the retained task-start archive and the repair patch from the prior round's post.tar", () => {
+    const dir = mkdtempSync(join(tmpdir(), "non-git-stage2-"))
+    const baselineDir = mkdtempSync(join(tmpdir(), "non-git-stage2-artifacts-"))
+    try {
+      expect(detectVcsMode(dir)).toBe("none")
+
+      mkdirSync(join(dir, "src"))
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 1\n")
+
+      // Task start: the retained pre.tar the Stage-2 final patch is built
+      // against, captured once before M_1.
+      const taskStartDir = join(baselineDir, ".baseline-task-start")
+      mkdirSync(taskStartDir)
+      run(dir, nonGitTarCommand(join(taskStartDir, "pre.tar")))
+      writeFileSync(join(taskStartDir, "pre.sha256"), run(dir, nonGitManifestCommand()))
+
+      // M_1 lands the only milestone change.
+      const m1Dir = join(baselineDir, ".baseline-m1")
+      mkdirSync(m1Dir)
+      run(dir, nonGitTarCommand(join(m1Dir, "pre.tar")))
+      writeFileSync(join(m1Dir, "pre.sha256"), run(dir, nonGitManifestCommand()))
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 2\n")
+      run(dir, nonGitTarCommand(join(m1Dir, "post.tar")))
+      writeFileSync(join(m1Dir, "post.sha256"), run(dir, nonGitManifestCommand()))
+
+      // Milestone acceptance deletes the per-milestone baseline and retains
+      // the task-start archive.
+      rmSync(m1Dir, { recursive: true, force: true })
+      expect(existsSync(m1Dir)).toBe(false)
+      expect(existsSync(join(taskStartDir, "pre.tar"))).toBe(true)
+
+      // Stage 2, round r0: capture the current tree as post.tar first.
+      const r0Dir = join(baselineDir, ".baseline-stage2-r0")
+      mkdirSync(r0Dir)
+      run(dir, nonGitTarCommand(join(r0Dir, "post.tar")))
+      writeFileSync(join(r0Dir, "post.sha256"), run(dir, nonGitManifestCommand()))
+
+      // .review-final.patch via diff -ruN from the retained task-start
+      // pre.tar to the r0 post.tar.
+      const finalPreX = join(baselineDir, "final-pre.x")
+      const finalPostX = join(baselineDir, "final-post.x")
+      mkdirSync(finalPreX)
+      mkdirSync(finalPostX)
+      run(finalPreX, `tar -xf ${JSON.stringify(join(taskStartDir, "pre.tar"))}`)
+      run(finalPostX, `tar -xf ${JSON.stringify(join(r0Dir, "post.tar"))}`)
+      const finalBody = runDiff(baselineDir, nonGitDiffCommand(finalPreX, finalPostX))
+      const finalLines = finalBody.split("\n")
+      const finalHeader = `# review-patch: milestone=final vcs=none pre_tree=${treeFingerprint(dir, join(taskStartDir, "pre.sha256"))} post_tree=${treeFingerprint(dir, join(r0Dir, "post.sha256"))} exclusions=[] total_lines=${finalLines.length} max_line_length=${Math.max(...finalLines.map((line) => line.length))} long_line_files=[${longLineFilesFromUnifiedDiff(finalBody, finalPreX).join(", ")}]`
+      const finalPatch = [
+        finalHeader,
+        finalBody.trimEnd(),
+        "=== EOF .review-final.patch ===",
+      ].join("\n") + "\n"
+      writeFileSync(join(baselineDir, ".review-final.patch"), finalPatch)
+      const writtenFinal = readFileSync(join(baselineDir, ".review-final.patch"), "utf8")
+      expect(writtenFinal.startsWith(finalHeader)).toBe(true)
+      expect(writtenFinal.trimEnd().endsWith("=== EOF .review-final.patch ===")).toBe(true)
+      // The final patch spans the whole task: the task-start line is
+      // removed, the milestone line is added.
+      expect(finalBody).toContain("-export const app = 1")
+      expect(finalBody).toContain("+export const app = 2")
+
+      // Stage-2 repair round r1: the fix lands on the r0-reviewed tree.
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 3\n")
+      writeFileSync(join(dir, "src", "fix.ts"), "export const fix = 1\n")
+      const r1Dir = join(baselineDir, ".baseline-stage2-r1")
+      mkdirSync(r1Dir)
+      run(dir, nonGitTarCommand(join(r1Dir, "post.tar")))
+      writeFileSync(join(r1Dir, "post.sha256"), run(dir, nonGitManifestCommand()))
+
+      // The incremental repair patch is built from the PRIOR round's
+      // post.tar (.baseline-stage2-r0), never from the task-start archive.
+      const repairPreX = join(baselineDir, "repair-pre.x")
+      const repairPostX = join(baselineDir, "repair-post.x")
+      mkdirSync(repairPreX)
+      mkdirSync(repairPostX)
+      run(repairPreX, `tar -xf ${JSON.stringify(join(r0Dir, "post.tar"))}`)
+      run(repairPostX, `tar -xf ${JSON.stringify(join(r1Dir, "post.tar"))}`)
+      const repairBody = runDiff(baselineDir, nonGitDiffCommand(repairPreX, repairPostX))
+      const repairLines = repairBody.split("\n")
+      const repairHeader = `# review-patch: milestone=final vcs=none pre_tree=${treeFingerprint(dir, join(r0Dir, "post.sha256"))} post_tree=${treeFingerprint(dir, join(r1Dir, "post.sha256"))} exclusions=[] total_lines=${repairLines.length} max_line_length=${Math.max(...repairLines.map((line) => line.length))} long_line_files=[${longLineFilesFromUnifiedDiff(repairBody, repairPreX).join(", ")}]`
+      const repairPatch = [
+        repairHeader,
+        repairBody.trimEnd(),
+        "=== EOF .review-final-r1.patch ===",
+      ].join("\n") + "\n"
+      writeFileSync(join(baselineDir, ".review-final-r1.patch"), repairPatch)
+      const writtenRepair = readFileSync(join(baselineDir, ".review-final-r1.patch"), "utf8")
+      expect(writtenRepair.startsWith(repairHeader)).toBe(true)
+      expect(writtenRepair.trimEnd().endsWith("=== EOF .review-final-r1.patch ===")).toBe(true)
+      // The repair patch carries only the r0→r1 delta: the new fix file and
+      // the app.ts edit; the task-start-era line never enters it.
+      expect(repairBody).toContain("src/fix.ts")
+      expect(repairBody).toContain("-export const app = 2")
+      expect(repairBody).toContain("+export const app = 3")
+      expect(repairBody).not.toContain("app = 1")
+
+      // Acceptance retains the task-start archive and the LATEST Stage-2
+      // post.tar; the per-milestone baseline stays deleted.
+      expect(existsSync(join(taskStartDir, "pre.tar"))).toBe(true)
+      expect(existsSync(join(r1Dir, "post.tar"))).toBe(true)
+      expect(existsSync(m1Dir)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(baselineDir, { recursive: true, force: true })
+    }
+  })
+
+  it("detects a non-Git cold-entry manifest mismatch and offers only keep-going or abort", () => {
+    const dir = mkdtempSync(join(tmpdir(), "non-git-cold-entry-"))
+    const baselineDir = mkdtempSync(join(tmpdir(), "non-git-cold-entry-artifacts-"))
+    try {
+      expect(detectVcsMode(dir)).toBe("none")
+
+      mkdirSync(join(dir, "src"))
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 1\n")
+
+      const m1Dir = join(baselineDir, ".baseline-m1")
+      mkdirSync(m1Dir)
+      run(dir, nonGitTarCommand(join(m1Dir, "pre.tar")))
+      writeFileSync(join(m1Dir, "pre.sha256"), run(dir, nonGitManifestCommand()))
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 2\n")
+      run(dir, nonGitTarCommand(join(m1Dir, "post.tar")))
+      writeFileSync(join(m1Dir, "post.sha256"), run(dir, nonGitManifestCommand()))
+
+      // The ledger records the accepted post_tree; acceptance deletes the
+      // per-milestone baseline, so only the ledger retains the fingerprint.
+      const planPath = join(baselineDir, "plan.md")
+      writeFileSync(
+        planPath,
+        `[x] M1 (pre_tree: ${treeFingerprint(dir, join(m1Dir, "pre.sha256"))}, post_tree: ${treeFingerprint(dir, join(m1Dir, "post.sha256"))}, verdict: pass)\n`,
+      )
+      rmSync(m1Dir, { recursive: true, force: true })
+
+      const recordedPostTree =
+        readFileSync(planPath, "utf8").match(/post_tree: (sha256:[0-9a-f]{64})/)?.[1] ?? ""
+      expect(recordedPostTree).toMatch(/^sha256:[0-9a-f]{64}$/)
+
+      // Cold entry before any drift: the recomputed manifest still hashes
+      // to the ledger's recorded post_tree, so the resume path stays open.
+      const recomputedPath = join(baselineDir, "recomputed.sha256")
+      writeFileSync(recomputedPath, run(dir, nonGitManifestCommand()))
+      const matchingTree = treeFingerprint(dir, recomputedPath)
+      expect(matchingTree).toBe(recordedPostTree)
+      expect(nonGitColdEntryOptions(matchingTree === recordedPostTree)).toEqual(["resume"])
+
+      // Drift between sessions: the tree no longer matches the ledger, and
+      // a non-Git cold-entry mismatch cannot restore from a manifest — the
+      // only options offered are keep-going or abort.
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 3\n")
+      writeFileSync(recomputedPath, run(dir, nonGitManifestCommand()))
+      const driftedTree = treeFingerprint(dir, recomputedPath)
+      expect(driftedTree).not.toBe(recordedPostTree)
+      expect(nonGitColdEntryOptions(driftedTree === recordedPostTree)).toEqual([
+        "keep-going",
+        "abort",
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(baselineDir, { recursive: true, force: true })
+    }
+  })
+
+  it("pins the tech-lead asset's non-Git protocol clauses", async () => {
+    const techLeadPrompt = await readFile(resolveAsset("agents/tech-lead.md"), "utf8")
+    for (const token of [
+      // Mode detection and the no-Git-history planning note.
+      "git rev-parse --show-toplevel",
+      "无 Git 历史（跳过历史共变耦合检查）",
+      // The vcs=none patch header and its sentinel family.
+      "# review-patch: milestone=mK vcs=none pre_tree=sha256:<hash> post_tree=sha256:<hash> exclusions=[<list>] total_lines=<N> max_line_length=<M> long_line_files=[...]",
+      "=== EOF .review-final.patch ===",
+      "=== EOF .review-final-rN.patch ===",
+      // Manifest-based detection wording and the pollution-restore
+      // retention clause.
+      "pre.sha256",
+      "post.sha256",
+      ".baseline-mK/current.tar",
+      // Stage-2 retention: the task-start archive and the latest round's
+      // post.tar.
+      ".baseline-task-start/pre.tar",
+      ".baseline-stage2-r<R>/post.tar",
+      // A non-Git cold-entry mismatch offers no restore.
+      "offer only keep-going or abort",
+      // The Git header literal stays unchanged.
+      "# review-patch: milestone=mK pre_tree=<PRE_TREE> post_tree=<POST_TREE> total_lines=<N> max_line_length=<M> long_line_files=[",
+    ]) {
+      expect(techLeadPrompt).toContain(token)
     }
   })
 })

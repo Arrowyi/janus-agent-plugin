@@ -279,7 +279,7 @@ opencode-adapter
 1. 派发边界守卫（DAG、审查席、档位下限、水位与硬顶）与 JSONL 账本的持久性在创建 job 前由 `packages/agent-runtime` 的单测验证：`dispatch-handlers.test.ts`、`dispatch-guard.test.ts`、`dispatch-contract.test.ts`、`dispatch-journal.test.ts`；包隔离由 `isolation.test.ts` 断言。
 2. 生成物与提示词不漂移：`script/gen-skill.test.ts`、`script/skill-consistency.test.ts`、`script/prompt-lint.test.ts`、`packages/agent-runtime/src/prompt-snapshots.test.ts`。
 3. 权威记忆经重建、换模型与第二写入者后不受损：`store.test.ts`、`migrations.test.ts`、`multi-instance.test.ts`，用例编码在 `evals/fixtures/memory-cases.json`。
-4. 已安装产物能在隔离的真实宿主中通过 13 道真机门禁 (a)–(m)：`bun run integration`（`script/integration-opencode.ts`）运行在经版本断言的隔离 OpenCode V2 宿主上，宿主取自锁定的 `devDependencies` 条目 `@opencode/cli@2.4.3`，或由 `JANUS_PLUGIN_ENTRY` 指向的已安装目录或 `dist/index.js`。
+4. 已安装产物能在隔离的真实宿主中通过 14 道真机门禁 (a)–(n)：`bun run integration`（`script/integration-opencode.ts`）运行在经版本断言的隔离 OpenCode V2 宿主上，宿主取自锁定的 `devDependencies` 条目 `@opencode/cli@2.4.3`，或由 `JANUS_PLUGIN_ENTRY` 指向的已安装目录或 `dist/index.js`。
 5. 模型评分行为（路由、自适应过程、派发纪律、设计门）由 `evals/fixtures/consultation-cases.json` 覆盖，用例与确定性测试的映射由 `evals/run-evals.ts` 与 `script/skill-consistency.test.ts` 断言（每个 schema 模式至少一个用例）。
 
 ## 5. 关键架构决策（Key Decisions）
@@ -289,7 +289,7 @@ opencode-adapter
 - **六边形宿主拆分（Hexagonal host split）**：宿主无关的 `agent-runtime` 包拥有引擎核心（角色规格、提示词组装、派发状态机、JSONL 账本、配置服务），`opencode-adapter` 只是薄宿主适配层，二者通过引擎定义的端口衔接。接受的代价：跨包改动的双包协同面。V1 保留在独立的 `v1` 分支维护，`main` 分支不承载 V1 与 V2 两套运行时。
 - **单向追加的 JSONL 派发账本（One-way JSONL dispatch journal）**：派发状态写入 `$XDG_STATE_HOME/janus-agent/journal/<projectId>/<jobID>.jsonl`（仅追加写入、追加时持锁修复残尾、`fsync` 落盘），而不是写成会话内的合成消息。接受的代价：派发状态位于工作区之外；保留策略为会话存活期（`session.deleted` 即时清理）加确认 `not-found`（HTTP 404）且满 30 天的启动清扫下限。
 - **静态权限编译与宿主配置优先级（Static permission compilation & precedence）**：15 个角色的 `RoleCapabilityIntent` 能力矩阵静态编译为有序的 V2 权限规则数组，不使用运行时权限评估钩子。宿主级用户配置（`agents.<name>`）对包括 `code-engineer` 在内的所有角色始终优先于插件定义；插件仅在用户未显式配置该角色时提供默认定义。
-- **目录插件打包与真机门禁矩阵（Directory-plugin packaging & real-host gates）**：安装目录通过 `package.json` 的 `exports["."]` 暴露入口，并由在锁定的隔离 V2 宿主（`@opencode/cli@2.4.3`）上运行的 13 道集成门禁 (a)–(m) 验证。接受的代价：`devDependencies` 中需要维护锁定的宿主 CLI 版本。
+- **目录插件打包与真机门禁矩阵（Directory-plugin packaging & real-host gates）**：安装目录通过 `package.json` 的 `exports["."]` 暴露入口，并由在锁定的隔离 V2 宿主（`@opencode/cli@2.4.3`）上运行的 14 道集成门禁 (a)–(n) 验证。接受的代价：`devDependencies` 中需要维护锁定的宿主 CLI 版本。
 - **双模式提示词组装（Dual-mode prompt assembly）**：面向 OpenCode V2 采用按实际服务模型动态注入的 `"dynamic-hook"` 模式，同时为未来没有每轮钩子的宿主（如 Cursor、Codex）提供仅在目标模型显式锁定时才内联追加的 `"inline-baked"` 路径。接受的代价：两套投递模式需保持语义一致。
 - **角色命名对齐（Role naming）**：编码执行席定名为 `code-engineer`，里程碑代码审查席定名为 `code-reviewer`——不设别名、不保留向后兼容的配置键。接受的代价：一次性全量更名；用户配置中残留的旧角色名配置块自然惰性化（由真机集成门禁 (b)、(j) 验证）。
 

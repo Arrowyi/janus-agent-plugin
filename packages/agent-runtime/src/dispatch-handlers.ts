@@ -351,6 +351,13 @@ export async function runDispatchHandler(
     role === "author-writer" && config.writer_delegate_agent !== undefined
       ? [model ?? null]
       : resolveRoleModelChain(config, role, { mode, tier }).map((m) => m ?? null)
+  // Compare-and-skip: pin the resolved model at session creation only when
+  // the mode/tier routing actually changed it against the role's plain scalar
+  // (value comparison, so an explicit tier that resolves to the scalar also
+  // skips). Otherwise the create model stays unset and the host agent's own
+  // model — plugin-registered or user-overridden at the host level — stands.
+  const chainHead = modelChain[0] ?? null
+  const bindModels = chainHead !== null && chainHead !== resolveRoleModel(config, role)
 
   const guard = await enforceDispatchReviewGuard(deps.journal, {
     role,
@@ -369,6 +376,7 @@ export async function runDispatchHandler(
     prompt,
     agentName,
     modelChain,
+    bindModels,
     parentID: caller.sessionID,
     directory: caller.directory,
     signal: caller.abort,
@@ -527,6 +535,9 @@ export async function runContinueHandler(
         prompt,
         agentName,
         modelChain,
+        // The bind decision is a durable job-wide fact: a continuation
+        // reuses the persisted decision instead of re-resolving it.
+        bindModels: loaded.spec.bind_models === true,
         parentID: caller.sessionID,
         directory: caller.directory,
         sessionID: targetSessionID,

@@ -144,7 +144,7 @@ export interface FakeHost extends HostSessionPort {
 }
 
 export interface FakeHostSessionControl {
-  create(input: { readonly body: { readonly parentID?: string; readonly title?: string }; readonly query: { readonly directory?: string } }): Promise<FixtureResult<FixtureSession>>
+  create(input: { readonly body: { readonly parentID?: string; readonly title?: string; readonly agent?: string; readonly model?: { readonly providerID: string; readonly modelID: string } }; readonly query: { readonly directory?: string } }): Promise<FixtureResult<FixtureSession>>
   promptAsync(input: { readonly path: { readonly id: string }; readonly query?: { readonly directory?: string }; readonly body: { readonly agent?: string; readonly messageID?: string; readonly model?: { readonly providerID: string; readonly modelID: string }; readonly parts: ReadonlyArray<FixtureTextPart> } }): Promise<FixtureResult<void | undefined>>
   abort(input: { readonly path: { readonly id: string }; readonly query?: { readonly directory?: string } }): Promise<FixtureResult<boolean>>
   get(input: { readonly path: { readonly id: string }; readonly query?: { readonly directory?: string } }): Promise<FixtureResult<FixtureSession>>
@@ -501,7 +501,15 @@ export function createFakeSdk(options: {
     },
 
     async createSession(input) {
-      const result = await session.create({ body: { ...(input.parentID !== undefined ? { parentID: input.parentID } : {}), title: input.title }, query: { directory: input.directory } })
+      const result = await session.create({
+        body: {
+          ...(input.parentID !== undefined ? { parentID: input.parentID } : {}),
+          ...(input.model !== null ? { model: input.model } : {}),
+          agent: input.agentName,
+          title: input.title,
+        },
+        query: { directory: input.directory },
+      })
       if (result.error !== undefined) return { ok: false, error: String((result.error as { message?: string }).message ?? result.error) }
       if (result.data === undefined) return { ok: false, error: "session create returned no data" }
       return { ok: true, value: toHostSession(result.data) }
@@ -643,6 +651,7 @@ export async function createJob(
     readonly protocol?: JobSpec["protocol"]
     readonly stage?: JobSpec["stage"]
     readonly tier?: JobSpec["tier"]
+    readonly bindModels?: boolean
     readonly sessionID?: string
     readonly continuedFrom?: string
   },
@@ -652,9 +661,23 @@ export async function createJob(
 
 export async function createAttemptSession(
   host: FakeHost,
-  input: { readonly jobID: string; readonly directory: string; readonly role: DispatchRole },
+  input: {
+    readonly jobID: string
+    readonly directory: string
+    readonly role: DispatchRole
+    /** Defaults to the role, mirroring a spec whose agent equals its role. */
+    readonly agentName?: string
+    /** Raw chain entry for the attempt; defaults to null (host-registered model). */
+    readonly model?: string | null
+  },
 ): Promise<{ ok: true; value: { sessionID: string } } | { ok: false; error: { message: string } }> {
-  return createAttemptSessionInJournal(host, input)
+  return createAttemptSessionInJournal(host, {
+    jobID: input.jobID,
+    directory: input.directory,
+    role: input.role,
+    agentName: input.agentName ?? input.role,
+    model: input.model ?? null,
+  })
 }
 
 export async function loadJob(
@@ -743,6 +766,7 @@ export function makeJobSpec(overrides: Partial<JobSpec> & { role?: DispatchRole 
     ...(overrides.protocol !== undefined ? { protocol: overrides.protocol } : {}),
     ...(overrides.stage !== undefined ? { stage: overrides.stage } : {}),
     ...(overrides.tier !== undefined ? { tier: overrides.tier } : {}),
+    ...(overrides.bind_models !== undefined ? { bind_models: overrides.bind_models } : {}),
     ...(overrides.session_id !== undefined ? { session_id: overrides.session_id } : {}),
     ...(overrides.continued_from !== undefined ? { continued_from: overrides.continued_from } : {}),
   }

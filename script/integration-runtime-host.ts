@@ -37,6 +37,7 @@ const ROLE_MODELS = [
   "architect",
   "tech-lead",
   "code-engineer",
+  "code-engineer-fast",
   "solution-reviewer",
   "author",
   "common-explorer",
@@ -85,6 +86,11 @@ function fixturePluginConfig(overrides: Record<string, unknown> = {}): Record<st
     author_writer_model: "fixture/author-writer",
     author_reviewer_model: "fixture/author-reviewer",
     writer_delegate_model: "fixture/delegate",
+    // Tier-routing fixture: a tier "fast" code-engineer dispatch binds
+    // `code-engineer-fast`, distinct from the agent-registered
+    // `code-engineer`, so the per-create-model gate can observe which id
+    // the host actually serves.
+    tier_models: { fast: { "code-engineer": "fixture/code-engineer-fast" } },
     install_skill: false,
     install_commands: false,
     memory_enabled: false,

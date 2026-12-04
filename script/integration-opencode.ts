@@ -5,7 +5,7 @@
  * `resolveV2Host()` is the flow's FIRST statement: a missing or non-V2 host is
  * a hard failure, never a SKIP. The flow then boots the version-asserted host
  * against a deterministic fixture provider, loads the plugin from the
- * `install:local` directory through its `exports["."]`, and proves the 13
+ * `install:local` directory through its `exports["."]`, and proves the 14
  * milestone gates against that live host in one run.
  *
  * Gates:
@@ -22,6 +22,8 @@
  *   (k) one-time skill/command install idempotency
  *   (l) event-stream resubscribe + per-session pull backfill
  *   (m) per-serving-model adaptation injection + leaf event.tools pruning
+ *   (n) per-create-model binding: a tier dispatch's child session serves the
+ *       create-bound tier model, not the agent-registered model
  *
  * Self-contained: Bun builtins, node:fs/os/crypto, and the repo's own runtime
  * packages. Temp artifacts live only under `${TMPDIR:-/tmp}/opencode/**`.
@@ -246,6 +248,9 @@ export async function runIntegration(): Promise<number> {
 
     // -- Gate (m): adaptation injection + leaf tool pruning ---------------
     await proveGateM(ctx, push)
+
+    // -- Gate (n): tier dispatch binds the model the host serves ----------
+    await proveGateN(ctx, push)
 
     // -- Gate (j-c): no config block => plugin-registered lane effective --
     await proveGateJLaneDefault(ctx, push)
@@ -1228,6 +1233,56 @@ async function proveGateM(
     leafDenied.error?.includes('No tool named "janus_dispatch" is currently available') === true &&
       nonLeaf.status === "completed",
     `leaf=${leafDenied.error ?? "no error"} nonLeaf=${nonLeaf.status}`,
+  )
+}
+
+/**
+ * (n) Per-create-model binding: a tier "fast" code-engineer dispatch resolves
+ * its chain head from `tier_models.fast` and creates the child session bound
+ * to that model. V2 binds agent and model at session creation and the prompt
+ * body carries no model field, so the only way the bound model can serve the
+ * turn is the host honoring the create-time binding. The gate asserts the
+ * fixture provider received a request for the bound id (with the armed reply
+ * surfacing in the envelope) and the agent-registered id served nothing in
+ * the same window.
+ */
+async function proveGateN(
+  ctx: MainContext,
+  push: (name: string, pass: boolean, detail: string) => void,
+): Promise<void> {
+  const { host, provider } = ctx
+  const caller = await newSession(host, "janus")
+  const before = new Map(provider.counts)
+  provider.arm("code-engineer-fast", [{ kind: "text", text: "TIER-BOUND-ANSWER" }])
+  const dispatched = await invokeScriptedTool(host, caller, "janus_dispatch", {
+    role: "code-engineer",
+    tier: "fast",
+    prompt: "gate n per-create-model binding probe",
+    return_handle: true,
+  })
+  const envelope = dispatched.output.length > 0 ? parseDispatchEnvelope(dispatched.output) : undefined
+  const servedModels: string[] = []
+  for (const [model, count] of provider.counts) {
+    if ((before.get(model) ?? 0) !== count) servedModels.push(model)
+  }
+  const answer = typeof envelope?.["text"] === "string" ? (envelope["text"] as string) : ""
+  const childSessionID = typeof envelope?.["session_id"] === "string" ? envelope["session_id"] : undefined
+  let sessionModel: string | undefined
+  if (childSessionID !== undefined) {
+    try {
+      sessionModel = (await host.session(childSessionID)).model?.id
+    } catch {
+      // Supplementary evidence only; the provider counts are the gate.
+    }
+  }
+  push(
+    "gate (n) a tier fast code-engineer dispatch is served by the create-bound tier model, not the registered one",
+    dispatched.status === "completed" &&
+      envelope?.["status"] === "completed" &&
+      answer.includes("TIER-BOUND-ANSWER") &&
+      servedModels.includes("code-engineer-fast") &&
+      !servedModels.includes("code-engineer"),
+    `status=${dispatched.status} envelope=${String(envelope?.["status"])} servedModels=${JSON.stringify(servedModels)} sessionModel=${sessionModel ?? "unreported"} bound=fixture/code-engineer-fast registered=fixture/code-engineer job=${String(envelope?.["job_id"])} child=${childSessionID ?? "none"}`,
   )
 }
 

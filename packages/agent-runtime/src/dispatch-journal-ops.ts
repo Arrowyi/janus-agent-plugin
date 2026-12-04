@@ -14,6 +14,7 @@ import {
   type PortResult,
 } from "./dispatch-contract.ts"
 import type { LoadJobInput, LoadedJournal } from "./dispatch-journal.ts"
+import { splitModel } from "./dispatch-helpers.ts"
 
 /**
  * Store-backed journal operations for the dispatch engine. The off-session
@@ -126,6 +127,12 @@ export interface CreateJobInput {
   readonly protocol?: DispatchProtocol
   readonly stage?: DispatchStage
   readonly tier?: DispatchTier
+  /**
+   * Create-time binding decision: when true the root session pins the
+   * resolved chain head; absent leaves the host agent's own model standing
+   * and skips the split (a separator-less head no longer fails create).
+   */
+  readonly bindModels?: boolean
   /** Existing dispatch session a continuation job reuses as attempt-0 target. */
   readonly sessionID?: string
   /** Original job root that owned the reused target session. */
@@ -137,9 +144,12 @@ export type CreateJobOutcome =
   | { readonly ok: false; readonly error: JournalOpError }
 
 /**
- * Create the dispatch job root host session, then persist its `job-spec`. A
- * failed spec write returns the already-created root's id so the caller can
- * still name the partial job instead of losing it.
+ * Create the dispatch job root host session, then persist its `job-spec`.
+ * The root pins the resolved chain head only when the caller routed it away
+ * from the role's plain scalar (`bindModels`); otherwise the create model
+ * stays unset so the host agent's own model stands. A failed spec write
+ * returns the already-created root's id so the caller can still name the
+ * partial job instead of losing it.
  */
 export async function createJob(
   journal: DispatchJournal,
@@ -148,12 +158,24 @@ export async function createJob(
 ): Promise<CreateJobOutcome> {
   const directory = normalize(input.directory)
   const title = `${DISPATCH_MARKER}${input.role}`
+  // Bind the chain head before any session exists: an unparseable model id
+  // fails the job without leaving an orphan root session behind. An unbound
+  // job skips the split entirely, so its error surface stays pre-binding.
+  let model: { readonly providerID: string; readonly modelID: string } | null = null
+  const chainHead = input.modelChain[0] ?? null
+  if (input.bindModels === true && chainHead !== null) {
+    try {
+      model = splitModel(chainHead)
+    } catch (error: unknown) {
+      return { ok: false, error: { message: error instanceof Error ? error.message : String(error) } }
+    }
+  }
   const created = await sessionPort.createSession({
     parentID: input.parentID,
     title,
     directory,
     agentName: input.agentName,
-    model: null,
+    model,
   })
   if (!created.ok) {
     return { ok: false, error: { message: `failed to create job root session: ${created.error}` } }
@@ -172,6 +194,7 @@ export async function createJob(
     ...(input.protocol !== undefined ? { protocol: input.protocol } : {}),
     ...(input.stage !== undefined ? { stage: input.stage } : {}),
     ...(input.tier !== undefined ? { tier: input.tier } : {}),
+    ...(input.bindModels === true ? { bind_models: true } : {}),
     ...(input.sessionID !== undefined ? { session_id: input.sessionID } : {}),
     ...(input.continuedFrom !== undefined ? { continued_from: input.continuedFrom } : {}),
   }
@@ -186,6 +209,10 @@ export interface CreateAttemptSessionInput {
   readonly jobID: string
   readonly directory: string
   readonly role: DispatchRole
+  /** Configured dispatch agent the retry session runs under. */
+  readonly agentName: string
+  /** Raw chain entry for this attempt; null keeps the agent's registered model. */
+  readonly model: string | null
 }
 
 export type CreateAttemptSessionOutcome =
@@ -198,12 +225,20 @@ export async function createAttemptSession(
   input: CreateAttemptSessionInput,
 ): Promise<CreateAttemptSessionOutcome> {
   const directory = normalize(input.directory)
+  let model: { readonly providerID: string; readonly modelID: string } | null = null
+  if (input.model !== null) {
+    try {
+      model = splitModel(input.model)
+    } catch (error: unknown) {
+      return { ok: false, error: { message: error instanceof Error ? error.message : String(error) } }
+    }
+  }
   const created = await sessionPort.createSession({
     parentID: input.jobID,
     title: `${DISPATCH_MARKER}attempt ${input.role}`,
     directory,
-    agentName: input.role,
-    model: null,
+    agentName: input.agentName,
+    model,
   })
   if (!created.ok) {
     return { ok: false, error: { message: `failed to create attempt session: ${created.error}` } }

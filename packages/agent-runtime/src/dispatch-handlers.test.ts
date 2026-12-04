@@ -15,6 +15,7 @@ import {
   type DispatchHandlerDeps,
 } from "./dispatch-handlers.ts"
 import type { DispatchLifecycle } from "./dispatch-lifecycle.ts"
+import { createDispatchLifecycle } from "./dispatch-lifecycle.ts"
 import {
   createFakeClock,
   createFakeSdk,
@@ -25,6 +26,7 @@ import {
   seedLivePermissionAsk,
   type FakeHost,
   type FixtureAssistantMessage,
+  type FixtureMessage,
 } from "./dispatch-test-fixtures.ts"
 import { DISPATCH_MARKER, type KeyedMutex } from "./dispatch-contract.ts"
 import { CODE_ENGINEER_HARD_CEILING_TOKENS } from "./dispatch-guard.ts"
@@ -236,6 +238,116 @@ describe("runDispatchHandler: direct-probe tier guard", () => {
       expect(result).toBe("launched")
       expect(launched).toBe(1)
     }
+  })
+})
+
+describe("runDispatchHandler: create-model binding decision (compare-and-skip)", () => {
+  interface CreateCallBody {
+    readonly input: { readonly body: { readonly agent?: string; readonly model?: { readonly providerID: string; readonly modelID: string } } }
+  }
+
+  function firstCreate(host: FakeHost): CreateCallBody {
+    const create = host.calls.find((call) => (call as { method: string }).method === "create")
+    if (create === undefined) throw new Error("missing create call")
+    return create as CreateCallBody
+  }
+
+  function completedReply(sessionID: string, requestMessageID: string): FixtureMessage {
+    return {
+      info: {
+        id: `msg-reply-${sessionID}`,
+        sessionID,
+        role: "assistant",
+        parentID: requestMessageID,
+        time: { created: 0, completed: 0 },
+        modelID: "m",
+        providerID: "p",
+        finish: "stop",
+      } as FixtureAssistantMessage,
+      parts: [{ type: "text", text: "binding probe done" }],
+    }
+  }
+
+  /** Real lifecycle against the fake host; every submitted turn completes at once. */
+  function autoCompletingLifecycle(host: FakeHost): DispatchLifecycle {
+    const base = host.session.promptAsync.bind(host.session)
+    host.session.promptAsync = async (input) => {
+      const result = await base(input)
+      host.seedMessages(input.path.id, [completedReply(input.path.id, input.body.messageID!)])
+      return result
+    }
+    return createDispatchLifecycle({ sessionPort: host, journal: host.journal, clock: createFakeClock(0) })
+  }
+
+  it("leaves the create model unset for a tierless, modeless dispatch (host agent model wins)", async () => {
+    const host = createFakeSdk()
+    const result = await runDispatchHandler(
+      deps(host, { lifecycle: autoCompletingLifecycle(host) }),
+      caller,
+      { role: "consultant-critic", prompt: "review" },
+    )
+    expect(result).toBe("binding probe done")
+    const create = firstCreate(host)
+    expect(create.input.body.agent).toBe(config.consultant_critic_agent)
+    expect(create.input.body.model).toBeUndefined()
+  })
+
+  it("create-binds the shipped fast tier model for a tier code-engineer dispatch", async () => {
+    const host = createFakeSdk()
+    const result = await runDispatchHandler(
+      deps(host, { lifecycle: autoCompletingLifecycle(host) }),
+      caller,
+      { role: "code-engineer", prompt: "code", tier: "fast" },
+    )
+    expect(result).toBe("binding probe done")
+    const create = firstCreate(host)
+    expect(create.input.body.model).toEqual({ providerID: "opencode-go", modelID: "glm-5.3-flash" })
+  })
+
+  it("skips the binding when an explicit tier resolves to the plain scalar", async () => {
+    const host = createFakeSdk()
+    const scalarMatch = configWith({ code_engineer_model: "scalar/code-engineer" })
+    const result = await runDispatchHandler(
+      deps(host, { config: scalarMatch, lifecycle: autoCompletingLifecycle(host) }),
+      caller,
+      { role: "code-engineer", prompt: "code", tier: "fast" },
+    )
+    expect(result).toBe("binding probe done")
+    const create = firstCreate(host)
+    expect(create.input.body.model).toBeUndefined()
+  })
+
+  it("continuations reuse the persisted bind decision of the original job", async () => {
+    const boundHost = createFakeSdk()
+    const bound = await createJob(boundHost, {
+      parentID: CALLER, directory: FAKE_DIRECTORY, role: "simple",
+      agentName: "simple", modelChain: ["tier/simple"], prompt: "work", clock: createFakeClock(0),
+      bindModels: true,
+    })
+    if (!bound.ok) throw bound.error
+    let boundContinue: Parameters<DispatchLifecycle["continue"]>[0] | undefined
+    const boundResult = await runContinueHandler(
+      deps(boundHost, { lifecycle: lifecycleOf({ continue: async (input) => { boundContinue = input; return "continued" } }) }),
+      caller,
+      { session_id: bound.value.jobID, prompt: "more" },
+    )
+    expect(boundResult).toBe("continued")
+    expect(boundContinue?.bindModels).toBe(true)
+
+    const plainHost = createFakeSdk()
+    const plain = await createJob(plainHost, {
+      parentID: CALLER, directory: FAKE_DIRECTORY, role: "simple",
+      agentName: "simple", modelChain: ["p/m"], prompt: "work", clock: createFakeClock(0),
+    })
+    if (!plain.ok) throw plain.error
+    let plainContinue: Parameters<DispatchLifecycle["continue"]>[0] | undefined
+    const plainResult = await runContinueHandler(
+      deps(plainHost, { lifecycle: lifecycleOf({ continue: async (input) => { plainContinue = input; return "continued" } }) }),
+      caller,
+      { session_id: plain.value.jobID, prompt: "more" },
+    )
+    expect(plainResult).toBe("continued")
+    expect(plainContinue?.bindModels).toBe(false)
   })
 })
 

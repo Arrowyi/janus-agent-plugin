@@ -144,6 +144,13 @@ export const JobSpecSchema = journalRecord("job-spec", {
   // Execution tier the dispatch requested, persisted for the review-seat
   // floor. Absent on default-seat dispatches.
   tier: z.enum(DISPATCH_TIERS).optional(),
+  // Create-time model binding decision (compare-and-skip): true when the
+  // dispatch's mode/tier routing resolved a model different from the role's
+  // plain scalar, so every session the job creates (root and retry children)
+  // pins the resolved chain model; absent when the chain equals the scalar
+  // (or is null), leaving the host agent's own model — plugin-registered or
+  // user-overridden at the host level — to stand.
+  bind_models: z.boolean().optional(),
   // Continuation fields. `session_id` is the existing dispatch session a
   // continuation job reuses as its attempt-0 target; it is not a child of the
   // continuation job root. `continued_from` is the original job root that

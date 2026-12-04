@@ -486,8 +486,17 @@ describe("buildTechLeadRuntimeBindings", () => {
     // then
     expect(block).toContain("## Runtime Bindings (injected by opencode-adapter)")
     expect(block).toContain("Tech-lead model: `opencode-go/glm-5.3`")
-    expect(block).toContain('Milestone reviewer: `code-reviewer` (`opencode-go/kimi-k3.1-pro`) with `protocol: "code_plan_review"`')
+    expect(
+      block,
+    ).toContain(
+      'Milestone reviewer: `code-reviewer` (fast `opencode-go/claude-haiku-5-5`, standard `opencode-go/kimi-k3.1-pro`, deep `opencode-go/kimi-k3.1-pro`) — the dispatch `tier` picks the model; `protocol: "code_plan_review"`',
+    )
     expect(block).toContain("reviews_job_ids")
+    expect(
+      block,
+    ).toContain(
+      "Code engineer: `code-engineer` (fast `opencode-go/glm-5.3-flash`, standard `opencode-go/deepseek-v4.1-flash`, deep `opencode-go/glm-5.3`) — the dispatch `tier` picks the model",
+    )
     expect(block).toContain("Solution reviewer: `solution-reviewer` (`opencode/claude-sonnet-5-5`)")
     expect(block).toContain('protocol: "design_premortem"')
     expect(block).toContain('stage: "plan"')
@@ -513,6 +522,27 @@ describe("buildTechLeadRuntimeBindings", () => {
 
     // then
     expect(block).toContain("Tech-lead model: `custom/lead`")
+  })
+
+  it("reflects user tier_models overrides in the tier-routed reviewer and coder lines", () => {
+    // given
+    const config = makeConfig({
+      tier_models: {
+        fast: { "code-reviewer": "custom/fast-reviewer", "code-engineer": "custom/fast-coder" },
+        standard: { "code-engineer": "custom/standard-coder" },
+      },
+    })
+
+    // when
+    const block = buildTechLeadRuntimeBindings(config, DESIGN_BINDING)
+
+    // then
+    expect(block).toContain("fast `custom/fast-reviewer`")
+    expect(block).toContain("fast `custom/fast-coder`")
+    expect(block).toContain("standard `custom/standard-coder`")
+    // The deep tier has no shipped default, so it falls back to the scalar.
+    expect(block).toContain("deep `opencode-go/kimi-k3.1-pro`")
+    expect(block).toContain("deep `opencode-go/glm-5.3`")
   })
 
   it("says both reviewer seats DISABLED when they are disabled", () => {

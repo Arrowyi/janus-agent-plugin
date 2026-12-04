@@ -139,8 +139,13 @@ export async function launchAttempt(context: AttemptContext, request: AttemptSub
   let sessionID = targetSessionID
   if (index > 0) {
     // Retry attempts always run in a fresh attempt child session, even for a
-    // continuation job whose attempt 0 reused the target session.
-    const child = await createAttemptSession(sessionPort, { jobID, directory: spec.directory, role: spec.role })
+    // continuation job whose attempt 0 reused the target session. The job's
+    // bind decision is job-wide: a bound job pins this attempt's chain entry,
+    // an unbound one leaves the host agent's own model standing.
+    const child = await createAttemptSession(sessionPort, {
+      jobID, directory: spec.directory, role: spec.role,
+      agentName: spec.agent_name, model: spec.bind_models === true ? model : null,
+    })
     if (!child.ok) throw new LaunchError(`failed to create attempt session: ${child.error.message}`, jobID)
     sessionID = child.value.sessionID
   }

@@ -113,7 +113,8 @@ Installed skills are advisory procedure, not authority. When a skill conflicts w
 
 ## Runtime Bindings (injected by opencode-adapter)
 - Tech-lead model: `opencode-go/glm-5.3`
-- Milestone reviewer: `code-reviewer` (`opencode-go/kimi-k3.1-pro`) with `protocol: "code_plan_review"` and `reviews_job_ids` for every completed milestone's patch
+- Milestone reviewer: `code-reviewer` (fast `opencode-go/claude-haiku-5-5`, standard `opencode-go/kimi-k3.1-pro`, deep `opencode-go/kimi-k3.1-pro`) — the dispatch `tier` picks the model; `protocol: "code_plan_review"` with `reviews_job_ids` for every completed milestone's patch
+- Code engineer: `code-engineer` (fast `opencode-go/glm-5.3-flash`, standard `opencode-go/deepseek-v4.1-flash`, deep `opencode-go/glm-5.3`) — the dispatch `tier` picks the model
 - Solution reviewer: `solution-reviewer` (`opencode/claude-sonnet-5-5`) — `protocol: "design_premortem"` for the architect's one-way decisions and `protocol: "code_plan_review"` for both `stage: "plan"` (before implementation) and `stage: "final"` (the integrated diff)
 - Escalation path: a one-way deviation from the accepted design.md goes back to the `architect` primary entry (user-facing handoff; architect is not dispatchable).
 - Design record: `/tmp/janus-snapshot/data/janus-agent/design/project-4aeeb80f` — read `design.md` 100% read-only (`architect` is its sole writer) and write `plan.md` beside it; the landed `plan.md` (all milestones verified, review resolved, final report delivered) deletes without confirmation

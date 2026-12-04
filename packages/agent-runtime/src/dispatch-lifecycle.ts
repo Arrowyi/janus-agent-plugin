@@ -55,6 +55,12 @@ export interface LaunchInput {
   /** Execution tier this dispatch runs at, persisted for the review-seat floor. */
   readonly tier?: DispatchTier
   /**
+   * Create-time model binding decision: when true, every session the job
+   * creates pins the resolved chain model; absent leaves the host agent's
+   * own model standing (compare-and-skip at the dispatch boundary).
+   */
+  readonly bindModels?: boolean
+  /**
    * When true, a successful launch returns a completed JSON envelope
    * (job_id, session_id, attempt, waited_ms, text) instead of plain text,
    * so the caller can later reuse `session_id` with
@@ -74,6 +80,8 @@ export interface ContinueInput {
   readonly sessionID: string
   /** The original job root that owned the reused target session. */
   readonly continuedFrom: string
+  /** Reused bind decision of the original job (see LaunchInput.bindModels). */
+  readonly bindModels?: boolean
   readonly waitMs?: number
   readonly startupGraceMs?: number
   readonly signal?: AbortSignal
@@ -180,6 +188,7 @@ export function createDispatchLifecycle(input: CreateDispatchLifecycleInput): Di
     readonly protocol?: DispatchProtocol
     readonly stage?: DispatchStage
     readonly tier?: DispatchTier
+    readonly bindModels?: boolean
     readonly signal?: AbortSignal
   }
 
@@ -205,16 +214,20 @@ export function createDispatchLifecycle(input: CreateDispatchLifecycleInput): Di
     const modelChain = [...request.modelChain]
     const continuation = options.continuation
     // One construction for the optional fields shared by the persisted spec
-    // and the in-memory mirror, so the two never drift.
+    // and the in-memory mirror, so the two never drift. The bind decision
+    // rides separately: the runtime input is `bindModels`, the spec persists
+    // `bind_models`.
     const specOptions = {
       ...(request.protocol !== undefined ? { protocol: request.protocol } : {}),
       ...(request.stage !== undefined ? { stage: request.stage } : {}),
       ...(request.tier !== undefined ? { tier: request.tier } : {}),
     }
+    const bindOption = request.bindModels === true ? { bindModels: true } : {}
     const created = await createJob(journal, sessionPort, {
       parentID: request.parentID, directory: request.directory,
       role: request.role, agentName: request.agentName, modelChain, prompt: request.prompt, clock,
       ...specOptions,
+      ...bindOption,
       ...(continuation !== undefined ? { sessionID: continuation.sessionID, continuedFrom: continuation.continuedFrom } : {}),
     })
     if (!created.ok) {
@@ -227,6 +240,7 @@ export function createDispatchLifecycle(input: CreateDispatchLifecycleInput): Di
       agent_name: request.agentName, model_chain: modelChain, parent_id: request.parentID,
       directory: request.directory, created_at: clock.now(),
       ...specOptions,
+      ...(request.bindModels === true ? { bind_models: true } : {}),
       ...(continuation !== undefined ? { session_id: continuation.sessionID, continued_from: continuation.continuedFrom } : {}),
     }
     const startTime = clock.now()

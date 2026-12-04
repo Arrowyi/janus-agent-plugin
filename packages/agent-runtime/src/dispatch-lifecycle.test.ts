@@ -6,6 +6,7 @@ import {
   parseOutcomeEnvelope,
   type Clock,
   type DispatchEnvelope,
+  type DispatchRole,
   type KeyedMutex,
 } from "./dispatch-contract.ts"
 import {
@@ -27,6 +28,8 @@ import {
   type FixtureTextPart,
 } from "./dispatch-test-fixtures.ts"
 import { createDispatchLifecycle } from "./dispatch-lifecycle.ts"
+import { resolveRoleTarget } from "./dispatch-handlers.ts"
+import { JanusPluginConfigSchema, resolveRoleModel, resolveRoleModelChain } from "./plugin-config.ts"
 import { createDispatchCancel, createSystemClock } from "./dispatch-cancel.ts"
 import { createKeyedMutex } from "./dispatch-mutex.ts"
 
@@ -225,6 +228,145 @@ describe("launch success", () => {
       }
     })
   }
+})
+
+describe("session-creation model binding (M1: tier/mode chains reach the created session)", () => {
+  const config = JanusPluginConfigSchema.parse({})
+
+  interface BoundCreate {
+    readonly input: { readonly body: { readonly agent?: string; readonly model?: { readonly providerID: string; readonly modelID: string } } }
+  }
+
+  function rootCreate(fake: FakeHost): BoundCreate {
+    const create = fake.calls.find((call) => (call as { method: string }).method === "create")
+    if (create === undefined) throw new Error("missing create call")
+    return create as BoundCreate
+  }
+
+  async function launchAndBind(
+    role: DispatchRole,
+    agentName: string,
+    modelChain: ReadonlyArray<string | null>,
+    bindModels?: boolean,
+  ): Promise<FakeHost> {
+    const clock = createFakeClock()
+    const fake = createAutoCompletingFake("bound", clock)
+    const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
+    expect(await lifecycle.launch({
+      role, prompt: "work", agentName, modelChain,
+      ...(bindModels === true ? { bindModels: true } : {}),
+      parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
+    })).toBe("bound")
+    return fake
+  }
+
+  it("binds the shipped tier default on the job root for tier dispatches", async () => {
+    for (const { role, tier, expected } of [
+      { role: "code-engineer" as const, tier: "fast" as const, expected: { providerID: "opencode-go", modelID: "glm-5.3-flash" } },
+      { role: "code-engineer" as const, tier: "standard" as const, expected: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" } },
+      { role: "code-reviewer" as const, tier: "fast" as const, expected: { providerID: "opencode-go", modelID: "claude-haiku-5-5" } },
+    ]) {
+      // The exact resolution the dispatch handler performs (dispatch-handlers
+      // resolveRoleTarget + resolveRoleModelChain) feeds the launch, and the
+      // resolved value differs from the plain scalar, so the handler's
+      // compare-and-skip decision binds it.
+      const { agentName, model } = resolveRoleTarget(config, role, { tier })
+      expect(model).toBe(`${expected.providerID}/${expected.modelID}`)
+      expect(model).not.toBe(resolveRoleModel(config, role))
+      const fake = await launchAndBind(role, agentName, resolveRoleModelChain(config, role, { tier }).map((m) => m ?? null), true)
+      const create = rootCreate(fake)
+      expect(create.input.body.agent).toBe(agentName)
+      expect(create.input.body.model).toEqual(expected)
+    }
+  })
+
+  it("leaves the create model unset for a tierless, modeless dispatch (host agent model stands)", async () => {
+    const role = "consultant-critic"
+    const { agentName, model } = resolveRoleTarget(config, role)
+    expect(model).toBe(resolveRoleModel(config, role))
+    const fake = await launchAndBind(role, agentName, [model!])
+    const create = rootCreate(fake)
+    expect(create.input.body.agent).toBe(agentName)
+    expect(create.input.body.model).toBeUndefined()
+  })
+
+  it("binds the mode model for a mode dispatch under mode_models", async () => {
+    const routed = JanusPluginConfigSchema.parse({ mode_models: { research: { "consultant-analyst": "mode/analyst" } } })
+    const { agentName, model } = resolveRoleTarget(routed, "consultant-analyst", { mode: "research" })
+    expect(model).toBe("mode/analyst")
+    const fake = await launchAndBind("consultant-analyst", agentName, [model!], true)
+    const create = rootCreate(fake)
+    expect(create.input.body.model).toEqual({ providerID: "mode", modelID: "analyst" })
+  })
+
+  it("binds the delegate agent and omits the model for the author-writer delegate empty chain", async () => {
+    const delegated = JanusPluginConfigSchema.parse({ writer_delegate_agent: "host-writer" })
+    const { agentName, model } = resolveRoleTarget(delegated, "author-writer")
+    expect(agentName).toBe("host-writer")
+    expect(model).toBeUndefined()
+    // The delegate's chain is [null] (dispatch-handlers writer_delegate path),
+    // so the create model stays unset and the host agent's own model stands.
+    const fake = await launchAndBind("author-writer", agentName, [model ?? null])
+    const create = rootCreate(fake)
+    expect(create.input.body.agent).toBe("host-writer")
+    expect(create.input.body.model).toBeUndefined()
+  })
+
+  it("creates the root without binding and without a create error for a separator-less chain head", async () => {
+    // Pre-binding error surface, restored: an unbound job never splits at
+    // create time, so the root session exists with the model unset and only
+    // the turn submission degrades (the submit-side split throw is swallowed
+    // into the unknown envelope), exactly as before the binding change.
+    const clock = createFakeClock()
+    const fake = createAutoCompletingFake("bound", clock)
+    const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
+    const result = await lifecycle.launch({
+      role: "consultant-analyst", prompt: "work", agentName: "consultant-analyst",
+      modelChain: ["no-slash-model"],
+      parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
+    })
+    const envelope = parseEnvelope(result)
+    expect(envelope.status).toBe("unknown")
+    const create = rootCreate(fake)
+    expect(create.input.body.agent).toBe("consultant-analyst")
+    expect(create.input.body.model).toBeUndefined()
+  })
+
+  it("leaves the retry attempt child unbound when the job carries no bind decision", async () => {
+    const clock = createFakeClock()
+    const fake = createFakeSdk()
+    const base = fake.session.promptAsync.bind(fake.session)
+    let attempt = 0
+    fake.session.promptAsync = async (input) => {
+      const result = await base(input)
+      attempt++
+      if (attempt === 1) {
+        fake.seedMessages(input.path.id, [completedAssistantMessage(input.body.messageID!, "", {
+          sessionID: input.path.id, id: `msg-fail-${input.path.id}`,
+          time: { created: clock.now(), completed: clock.now() },
+          error: { name: "APIError", data: { isRetryable: true, status: 429, message: "rate limited" } },
+        })])
+      } else {
+        fake.seedMessages(input.path.id, [completedAssistantMessage(input.body.messageID!, "fallback done", {
+          sessionID: input.path.id, id: `msg-ok-${input.path.id}`,
+          time: { created: clock.now(), completed: clock.now() },
+        })])
+      }
+      return result
+    }
+    const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
+    const result = await lifecycle.launch({
+      role: "author-writer", prompt: "write", agentName: "consultation-writer",
+      modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"],
+      parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
+    })
+    expect(result).toBe("fallback done")
+    const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; agent?: string; model?: { providerID: string; modelID: string } } } }>
+    expect(creates).toHaveLength(2)
+    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] attempt author-writer")
+    expect(creates[1]!.input.body.agent).toBe("consultation-writer")
+    expect(creates[1]!.input.body.model).toBeUndefined()
+  })
 })
 
 describe("store-backed journal binding (Flaw 1)", () => {
@@ -821,6 +963,7 @@ describe("writer fallback", () => {
       prompt: "write",
       agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"],
+      bindModels: true,
       parentID: FAKE_PARENT_ID,
       directory: FAKE_DIRECTORY,
       waitMs: 1_000,
@@ -831,9 +974,13 @@ describe("writer fallback", () => {
     expect(asyncs).toHaveLength(2)
     expect(asyncs[0]!.input.path.id).toBe("ses_fake_1")
     expect(asyncs[1]!.input.path.id).toBe("ses_fake_2")
-    const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string } } }>
+    const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; agent?: string; model?: { providerID: string; modelID: string } } } }>
     expect(creates).toHaveLength(2)
     expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] attempt author-writer")
+    // The bind decision covers the retry child too: the configured agent and
+    // the chain's next model are bound on the attempt session.
+    expect(creates[1]!.input.body.agent).toBe("consultation-writer")
+    expect(creates[1]!.input.body.model).toEqual({ providerID: "opencode-go", modelID: "glm-5.3" })
     expect(abortCount(fake)).toBe(0)
   })
 
@@ -1305,10 +1452,17 @@ describe("continuation lifecycle", () => {
     expect(result).toBe("chapter one prose")
     // One new session was created: the continuation job root. The prompt went
     // to the reused target session, not to a fresh attempt session.
-    const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; parentID: string } } }>
+    const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; parentID: string; agent?: string; model?: { providerID: string; modelID: string } } } }>
     expect(creates).toHaveLength(2)
     expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] author-writer")
     expect(creates[1]!.input.body.parentID).toBe(FAKE_PARENT_ID)
+    // The original launch made no bind decision (tierless, modeless), so the
+    // continuation root keeps the model unset exactly like the original root:
+    // the reused target session — prompted below, never re-created — keeps
+    // serving under its own binding, and the root's unset model never claims
+    // to serve it.
+    expect(creates[1]!.input.body.agent).toBe("consultation-writer")
+    expect(creates[1]!.input.body.model).toBeUndefined()
     const asyncs = fake.calls.filter((c) => (c as { method: string }).method === "promptAsync") as Array<{ input: { path: { id: string }; body: { agent?: string; parts: FixtureTextPart[] } } }>
     expect(asyncs).toHaveLength(2)
     expect(asyncs[0]!.input.path.id).toBe("ses_fake_1")
@@ -1320,6 +1474,35 @@ describe("continuation lifecycle", () => {
     expect(loaded.value.spec.session_id).toBe("ses_fake_1")
     expect(loaded.value.spec.continued_from).toBe("ses_fake_1")
     expect(loaded.value.receipts[0]!.session_id).toBe("ses_fake_1")
+  })
+
+  it("binds the continuation root when the job carries the persisted bind decision", async () => {
+    const clock = createFakeClock()
+    const fake = createAutoCompletingFake("chapter two prose", clock)
+    const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
+    await lifecycle.launch({
+      role: "author-writer", prompt: "draft chapter two", agentName: "consultation-writer",
+      modelChain: ["opencode/claude-sonnet-5-5"], bindModels: true,
+      parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
+    })
+
+    const result = await lifecycle.continue({
+      role: "author-writer", prompt: "apply the review fix to chapter two", agentName: "consultation-writer",
+      modelChain: ["opencode/claude-sonnet-5-5"], bindModels: true,
+      parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
+      sessionID: "ses_fake_1", continuedFrom: "ses_fake_1", waitMs: 1_000,
+    })
+
+    expect(result).toBe("chapter two prose")
+    // The bind decision is a job-wide fact: the continuation root binds the
+    // persisted chain head, while the reused target session serves the turn.
+    const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; agent?: string; model?: { providerID: string; modelID: string } } } }>
+    expect(creates).toHaveLength(2)
+    expect(creates[1]!.input.body.agent).toBe("consultation-writer")
+    expect(creates[1]!.input.body.model).toEqual({ providerID: "opencode", modelID: "claude-sonnet-5-5" })
+    const records = fake.journal.records.get("ses_fake_2") ?? []
+    const spec = records.find((record) => record.kind === "job-spec")
+    expect(spec?.kind === "job-spec" ? spec.bind_models : undefined).toBe(true)
   })
 
   it("records the pre-submit target tail as baseline_entry_id and forwards it to readTurn", async () => {

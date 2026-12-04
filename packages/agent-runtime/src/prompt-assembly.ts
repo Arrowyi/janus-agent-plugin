@@ -225,12 +225,20 @@ const DISPATCH_JOB_TOOLS_LINE =
 const AUTHOR_WRITER_SESSION_LINE =
   " In doc mode, store the first author-writer dispatch envelope's `session_id` as `writer_session_id` in the brief and use `janus_dispatch_continue` for that document's maintenance edits (one writer session per document, no cross-document reuse); on a lost, foreign, or busy writer session, wait or make a fresh dispatch with the brief and update the stored id."
 
+/** Tier lists for the tier-routed seats rendered into runtime bindings. */
+const DOC_SEAT_TIERS: readonly ConfigTier[] = ["fast", "standard"]
+const CODING_SEAT_TIERS: readonly ConfigTier[] = ["fast", "standard", "deep"]
+
 /**
- * The resolved model of a two-tier documentation seat at each tier, rendered
- * for runtime bindings so prompts name tiers while the bindings name models.
+ * The resolved model of a tier-routed seat at each tier, rendered for runtime
+ * bindings so prompts name tiers while the bindings name models.
  */
-function twoTierModelList(pluginConfig: JanusPluginConfig, role: "author-writer" | "author-reviewer"): string {
-  return (["fast", "standard"] as const)
+function tierModelList(
+  pluginConfig: JanusPluginConfig,
+  role: "author-writer" | "author-reviewer" | "code-reviewer" | "code-engineer",
+  tiers: readonly ConfigTier[],
+): string {
+  return tiers
     .map((tier) => `${tier} \`${resolveRoleModel(pluginConfig, role, { tier })}\``)
     .join(", ")
 }
@@ -267,7 +275,8 @@ export function buildSimpleRuntimeBindings(
 
 /**
  * The tech-lead's runtime bindings: its own model, the two reviewer seats it
- * dispatches (per-milestone patches and the plan/final gates), the dynamic
+ * dispatches (per-milestone patches and the plan/final gates) and the coder
+ * seat, each tier-routed through resolveRoleModel, the dynamic
  * escalation path back to the architect, the design record it plans beside,
  * and the job-tool discipline. No memory namespace and no ledger (coding
  * sessions keep state in plan.md, not consultation memory).
@@ -280,8 +289,12 @@ export function buildTechLeadRuntimeBindings(
   const modelLine = `- Tech-lead model: \`${resolveRoleModel(pluginConfig, "tech-lead")}\``
 
   const reviewerLine = pluginConfig.code_reviewer_enabled
-    ? `- Milestone reviewer: \`${pluginConfig.code_reviewer_agent}\` (\`${resolveRoleModel(pluginConfig, "code-reviewer")}\`) with \`protocol: "code_plan_review"\` and \`reviews_job_ids\` for every completed milestone's patch`
+    ? `- Milestone reviewer: \`${pluginConfig.code_reviewer_agent}\` (${tierModelList(pluginConfig, "code-reviewer", CODING_SEAT_TIERS)}) — the dispatch \`tier\` picks the model; \`protocol: "code_plan_review"\` with \`reviews_job_ids\` for every completed milestone's patch`
     : "- Milestone reviewer: code-reviewer DISABLED by configuration"
+
+  const coderLine = pluginConfig.code_engineer_enabled
+    ? `- Code engineer: \`${pluginConfig.code_engineer_agent}\` (${tierModelList(pluginConfig, "code-engineer", CODING_SEAT_TIERS)}) — the dispatch \`tier\` picks the model`
+    : "- Code engineer: code-engineer DISABLED by configuration"
   const solutionLine = pluginConfig.solution_reviewer_enabled
     ? `- Solution reviewer: \`${pluginConfig.solution_reviewer_agent}\` (\`${resolveRoleModel(pluginConfig, "solution-reviewer")}\`) — \`protocol: "design_premortem"\` for the architect's one-way decisions and \`protocol: "code_plan_review"\` for both \`stage: "plan"\` (before implementation) and \`stage: "final"\` (the integrated diff)`
     : "- Solution reviewer: solution-reviewer DISABLED by configuration"
@@ -293,6 +306,7 @@ export function buildTechLeadRuntimeBindings(
   const lines = [
     modelLine,
     reviewerLine,
+    coderLine,
     solutionLine,
     architectLine,
     designLine,
@@ -451,7 +465,7 @@ export function buildAuthorWriterRuntimeBindings(
 ): string {
   const roots = normalizeWriterDocsRoots(pluginConfig.writer_docs_roots)
 
-  const modelLine = `- Author-writer models: ${twoTierModelList(pluginConfig, "author-writer")} — the dispatch \`tier\` picks the seat; the same rules apply at both tiers`
+  const modelLine = `- Author-writer models: ${tierModelList(pluginConfig, "author-writer", DOC_SEAT_TIERS)} — the dispatch \`tier\` picks the seat; the same rules apply at both tiers`
 
   const modeLine =
     roots.length > 0
@@ -485,7 +499,7 @@ export function buildAuthorReviewerRuntimeBindings(
   designStateDir: string = resolveDesignStateDir(),
   hostLabel: string = DEFAULT_HOST_LABEL,
 ): string {
-  const modelLine = `- Author-reviewer models: ${twoTierModelList(pluginConfig, "author-reviewer")} — the dispatch \`tier\` picks the seat; the stage budgets apply at both tiers`
+  const modelLine = `- Author-reviewer models: ${tierModelList(pluginConfig, "author-reviewer", DOC_SEAT_TIERS)} — the dispatch \`tier\` picks the seat; the stage budgets apply at both tiers`
   const authorLine = `- Author state dir (read-only reference): \`${authorStateDir}\` — document briefs live here; read only the exact brief path the dispatch supplies, never glob the directory`
   const designLine = `- Design state dir (read-only reference): \`${designStateDir}\` — design records live here; read only the design.md path the dispatch names, never glob the directory`
   const leafLine = "- You are a leaf: no edits, no bash, no dispatch, no memory tools"
@@ -592,7 +606,7 @@ export function buildAuthorRuntimeBindings(
     pluginConfig.writer_delegate_agent !== undefined
       ? `- Prose executor: delegated to \`${pluginConfig.writer_delegate_agent}\``
       : pluginConfig.author_writer_enabled
-        ? `- Prose executor: author-writer \`${pluginConfig.author_writer_agent}\` (${twoTierModelList(pluginConfig, "author-writer")}) — the sole author of reader-facing prose`
+        ? `- Prose executor: author-writer \`${pluginConfig.author_writer_agent}\` (${tierModelList(pluginConfig, "author-writer", DOC_SEAT_TIERS)}) — the sole author of reader-facing prose`
         : "- Prose executor: author-writer DISABLED by configuration"
 
   const roleParts = [
@@ -606,7 +620,7 @@ export function buildAuthorRuntimeBindings(
       ? `consultant-critic \`${pluginConfig.consultant_critic_agent}\` (${resolveRoleModel(pluginConfig, "consultant-critic")}) with \`protocol: "counter_evidence"\``
       : "consultant-critic DISABLED by configuration",
     pluginConfig.author_reviewer_enabled
-      ? `author-reviewer \`${pluginConfig.author_reviewer_agent}\` (${twoTierModelList(pluginConfig, "author-reviewer")}) for independent staged document review`
+      ? `author-reviewer \`${pluginConfig.author_reviewer_agent}\` (${tierModelList(pluginConfig, "author-reviewer", DOC_SEAT_TIERS)}) for independent staged document review`
       : "author-reviewer DISABLED by configuration",
   ]
   const teamLine = `- Documentation team: ${roleParts.join(", ")}`

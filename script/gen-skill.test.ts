@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 
 import {
   SKILLS,
+  USER_FACING_STYLE_MARKER,
   generatedMarker,
   injectMarkers,
   renderSkill,
@@ -41,6 +43,18 @@ describe("gen-skill", () => {
         expect(rendered.split(text).length - 1).toBe(1)
         expect(rendered).not.toContain(fragment.marker)
       }
+    }
+  })
+
+  test("the user-facing-style fragment is embedded exactly once in every generated skill", async () => {
+    const fragment = (
+      await readFile(join(import.meta.dir, "..", "assets/principles/user-facing-style.md"), "utf8")
+    ).trim()
+
+    for (const skill of SKILLS) {
+      const rendered = await renderSkill(skill)
+      expect(rendered.split(fragment).length - 1).toBe(1)
+      expect(rendered).not.toContain(USER_FACING_STYLE_MARKER)
     }
   })
 

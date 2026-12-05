@@ -6,6 +6,7 @@ import {
   ARCHITECTURE_PRINCIPLES_ASSET,
   MENTAL_MODEL_REVIEW_ASSET,
   ROLE_PROMPT_SPECS,
+  USER_FACING_STYLE_ASSET,
   buildArchitectRuntimeBindings,
   buildAuthorReviewerRuntimeBindings,
   buildAuthorRuntimeBindings,
@@ -1112,6 +1113,43 @@ describe("R&D principle fragment subscriptions", () => {
         expectedRoles.has(role),
       )
     }
+  })
+
+  it("subscribes the user-facing-style fragment to exactly the 8 human-facing roles", () => {
+    // given — every seat whose output reaches a human user or reader takes the
+    // shared style fragment; the 7 structural leaves (read-only explorer/analyst/
+    // critic/auditor, the two reviewers, and the code engineer) never do
+    const humanFacingRoles = new Set<AgentRoleKey>([
+      "janus",
+      "simple",
+      "consultant",
+      "architect",
+      "tech-lead",
+      "author",
+      "author-writer",
+      "author-reviewer",
+    ])
+    const structuralLeaves = new Set<AgentRoleKey>([
+      "common-explorer",
+      "consultant-analyst",
+      "consultant-critic",
+      "consultant-auditor",
+      "solution-reviewer",
+      "code-engineer",
+      "code-reviewer",
+    ])
+
+    // when // then — positive and negative across every registered role
+    for (const role of AGENT_ROLES) {
+      expect(ROLE_PROMPT_SPECS[role].fragments.includes(USER_FACING_STYLE_ASSET)).toBe(
+        humanFacingRoles.has(role),
+      )
+      expect(humanFacingRoles.has(role)).toBe(!structuralLeaves.has(role))
+    }
+    // the two sets must partition all registered roles exactly
+    expect(humanFacingRoles.size).toBe(8)
+    expect(structuralLeaves.size).toBe(7)
+    expect(humanFacingRoles.size + structuralLeaves.size).toBe(AGENT_ROLES.length)
   })
 })
 

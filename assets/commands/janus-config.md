@@ -51,7 +51,7 @@ c 查看已改项   v 校验   r 全部重置   ? 帮助   0 退出
 ## Group view
 
 1. Call `catalog` with `key: "<group number or id>"`.
-2. Show the field table numbered within the group: `# | 字段 | 当前值 | 默认值 | 来源 | 说明` (at most 6 columns; shorten long values). Template rows (keys with `<mode>`, `<tier>`, `<role>`, `<cap_role>`, `<model_key>`) mean "add an entry"; list the user's existing entries under them.
+2. Show the field table numbered within the group: `# | 字段 | 当前值 | 默认值 | 来源 | 说明`. Template rows (keys with `<mode>`, `<tier>`, `<role>`, `<cap_role>`, `<model_key>`) mean "add an entry"; list the user's existing entries under them.
 3. Stop with: `回复编号修改该项；b 返回上级；0 退出`.
 
 ## Change a value
@@ -156,7 +156,7 @@ Output:
 
 ## Output rules
 
-- The first line gives the result or the current status; tables are compact, at most 6 columns.
+- The first line gives the result or the current status; tables stay compact and scannable, and keep values readable — use `label: value` lines when a value is too long for a cell.
 - Ask one question per round, with numbered choices whenever possible; every menu offers a way back (`b`) and out (`0`).
 - Use plain words for errors ("这个值需要是正整数"), not raw schema dumps; show the raw text only if the user asks.
 - Never write without an explicit confirmation; after every write, report the read-back check, the rollback, and the restart reminder.

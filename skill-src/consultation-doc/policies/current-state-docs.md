@@ -4,7 +4,7 @@
 
 - Rewrite in place; never append a chronological log.
 - Delete superseded content instead of marking it obsolete; merge resolved points into the decision they settled.
-- Keep `design.md` at about 200–300 lines and each decision at about 10 lines; when it outgrows that, rewrite the whole document.
+- Rewrite `design.md` in place when superseded option text or stale phrasing lingers, a resolved question has not been folded into the decision it settled, the shipped code already expresses a described detail, or narrative padding decides, bounds, or contracts nothing.
 - After implementation, remove content the code already expresses; git and the chat carry the history.
 - The author brief's change log keeps only the last five entries.
 

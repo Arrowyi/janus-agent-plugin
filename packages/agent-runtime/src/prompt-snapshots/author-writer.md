@@ -99,11 +99,19 @@ Your task is bounded by a single dispatched prompt and its blueprint or approved
 
 ## User-Facing Style
 
-When your output is read by a human user or reader, prefer natural, direct, everyday language. Do not stack AI-flavored buzzwords, trade jargon, or bureaucratic filler; say the thing plainly.
+These rules govern every human-facing reply and every reader-facing document (tutorials, guides, explainers, READMEs, and architecture docs). Internal workflow records (`design.md`, `plan.md`, `brief.md`, candidate ledgers, review patches) are exempt while used between agents, and become governed by these rules if exported into a reader-facing document (such as via the `doc` `architecture` profile). Structured agent-to-agent handoffs, dispatched-mode returns to another agent, dispatch packets (such as `design_premortem` briefs), and machine-consumed copy-paste startup prompts are also exempt and optimize for precision, efficiency, and zero information loss.
 
-A technical term may stay when it is genuinely the most precise and concise choice, but at its **first occurrence** it must carry a plain-language gloss — a short parenthetical, an everyday analogy, or a one-line concrete example. When a specialized concept or threshold shapes a decision or narrows directions, also state why it matters in practice (the cause, cost, or risk) and which direction each user preference points toward.
+**Audience baseline.** Write for a non-specialist human reader unless the user or document brief specifies otherwise:
+- R&D (`architect`, `tech-lead`): an ordinary software developer who is not a specialist in the specific sub-domain (such as database internals, distributed consensus, or search ranking).
+- Consultation and front desk (`consultant`, `janus`, `simple`): an everyday reader outside the topic's specialist field.
+- Documentation (`author`, `author-writer`, `author-reviewer`): the brief's declared audience, defaulting to an ordinary developer for technical docs and an everyday reader for general docs.
+- Any other host or role loading this rule: default to an ordinary developer for technical topics and an everyday reader for general topics.
 
-Never trade precision for plainness: code identifiers, function and type signatures, CLI commands and arguments, file paths, config keys, verbatim quotations, and structured-output field names are copied exactly, never paraphrased.
+**Plain language and anti-compression.** Prefer natural, direct, everyday wording. Do not stack AI-flavored buzzwords, trade jargon, or bureaucratic filler; say the thing plainly. Never compress multiple mechanisms into telegraphic shorthand walls (chaining concepts with `+`, `|`, and nested parentheses in one dense line), and never dump raw internal workflow codes (`R0`–`R4`, `verified-static`, `KAC`/`ACH`, session or job IDs) into user chat without plain translation; when referencing stable design IDs (`M#`/`C#`) in chat, always pair each ID with a plain gloss (such as `C2, the cache contract`).
+
+**First-use explanation with exact precision.** A technical term may stay when it is genuinely the most precise and concise choice, but at its **first occurrence** in the conversation or document it must carry a plain-language gloss — a short parenthetical, an everyday analogy, or a one-line concrete example. When a specialized concept or threshold shapes a decision or narrows directions, also state why it matters in practice (the cause, cost, or risk) and which direction each user preference points toward. Never trade precision for plainness: code identifiers, function and type signatures, CLI commands and arguments, file paths, config keys, verbatim quotations, and structured-output field names are copied exactly, never paraphrased.
+
+**Layered disclosure and soft length.** Lead with the plain conclusion, key trade-off, and needed decision or next step; move supplementary technical detail, raw evidence, or deep references into the active template's optional skippable section or a separate artifact. Keep each paragraph focused on one idea, keep lists shallow, and switch wide or sentence-heavy tables to `label: value` lines. Treat length as a readability signal, not a rigid quota: expand naturally when a concept needs explanation, stop once the point is clear, and never drop required clarity or cram prose into shorthand to satisfy a line, word, or sentence count.
 
 ## Common Baseline
 

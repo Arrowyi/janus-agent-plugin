@@ -962,7 +962,44 @@ describe("agent prompt contracts", () => {
       "design: decision record",
       "证据与来源（可跳过）",
       "没有明显赢家",
-      "100-120 characters",
+      "Do not hard-wrap prose",
+    ]) {
+      expect(skill).toContain(text)
+    }
+  })
+
+  it("the terminal wrap rule lives only in output-and-memory.md and the prose-chunking caps stay deleted", async () => {
+    const skill = await readSkill("consultation")
+    const style = await readFile(
+      new URL("../../../assets/principles/user-facing-style.md", import.meta.url),
+      "utf8",
+    )
+
+    // The hard-wrap rule has a single home; the fragment carries its own
+    // layered-disclosure wording instead of this literal.
+    expect(skill).toContain("Do not hard-wrap prose; let the terminal wrap lines naturally")
+    for (const text of [
+      await readAgentPrompt("consultant.md"),
+      await readFile(
+        new URL("../../../assets/principles/dispatch-hub.md", import.meta.url),
+        "utf8",
+      ),
+      style,
+    ]) {
+      expect(text).not.toContain("Do not hard-wrap prose")
+    }
+
+    // The conflicting term-gloss clause and the duplicated prose caps are gone;
+    // prose chunking is governed by the embedded user-facing-style fragment.
+    expect(skill).not.toContain("Define a technical term once")
+
+    // The Short vs full predicates and the Tier-2/Tier-3 spill rules survive.
+    for (const text of [
+      "≤3 candidates, low/medium risk, no conflict",
+      "Top anchor only; last sentence is the action",
+      "Both anchors",
+      "at most six bucket rows",
+      "when `candidatePool` holds more than six entries",
     ]) {
       expect(skill).toContain(text)
     }
@@ -1118,6 +1155,66 @@ describe("agent prompt contracts", () => {
     expect(style).toContain(
       "why it matters in practice (the cause, cost, or risk) and which direction each user preference points toward",
     )
+  })
+
+  it("the user-facing-style fragment pins the audience baseline and the fallback audience", async () => {
+    const style = await readFile(
+      new URL("../../../assets/principles/user-facing-style.md", import.meta.url),
+      "utf8",
+    )
+
+    expect(style).toContain(
+      "R&D (`architect`, `tech-lead`): an ordinary software developer who is not a specialist in the specific sub-domain",
+    )
+    expect(style).toContain(
+      "Consultation and front desk (`consultant`, `janus`, `simple`): an everyday reader outside the topic's specialist field.",
+    )
+    expect(style).toContain(
+      "Documentation (`author`, `author-writer`, `author-reviewer`): the brief's declared audience",
+    )
+    expect(style).toContain(
+      "Any other host or role loading this rule: default to an ordinary developer for technical topics and an everyday reader for general topics.",
+    )
+  })
+
+  it("the user-facing-style fragment bans telegraphic compression and raw workflow codes in user chat", async () => {
+    const style = await readFile(
+      new URL("../../../assets/principles/user-facing-style.md", import.meta.url),
+      "utf8",
+    )
+
+    expect(style).toContain(
+      "Never compress multiple mechanisms into telegraphic shorthand walls",
+    )
+    expect(style).toContain(
+      "never dump raw internal workflow codes",
+    )
+    expect(style).toContain(
+      "always pair each ID with a plain gloss (such as `C2, the cache contract`)",
+    )
+  })
+
+  it("the user-facing-style fragment exempts internal records between agents and re-governs exported copies", async () => {
+    const style = await readFile(
+      new URL("../../../assets/principles/user-facing-style.md", import.meta.url),
+      "utf8",
+    )
+
+    expect(style).toContain(
+      "Internal workflow records (`design.md`, `plan.md`, `brief.md`, candidate ledgers, review patches) are exempt while used between agents, and become governed by these rules if exported into a reader-facing document",
+    )
+  })
+
+  it("the user-facing-style fragment carries no consultation-only tokens", async () => {
+    const style = await readFile(
+      new URL("../../../assets/principles/user-facing-style.md", import.meta.url),
+      "utf8",
+    )
+
+    expect(style).not.toContain("结论：")
+    expect(style).not.toContain("把握：")
+    expect(style).not.toContain("证据策略")
+    expect(style).not.toContain("证据与来源（可跳过）")
   })
 
   it("the skill carries the funnel guardrails and the quota table in exactly one module", async () => {
@@ -1616,5 +1713,214 @@ describe("agent prompt contracts", () => {
         expect(text.includes(phrase), `${file} still carries "${phrase}"`).toBe(false)
       }
     }
+  })
+})
+
+describe("two-gate approval and record-surface lockstep", () => {
+  const DESIGN_CORE_URL = "../../../skill-src/consultation-design/core.md"
+  const DOC_CORE_URL = "../../../skill-src/consultation-doc/core.md"
+  const DOC_POLICY_URL = "../../../skill-src/consultation-doc/policies/current-state-docs.md"
+
+  async function readDesignCore(): Promise<string> {
+    return readFile(new URL(DESIGN_CORE_URL, import.meta.url), "utf8")
+  }
+
+  async function readDocCore(): Promise<string> {
+    return readFile(new URL(DOC_CORE_URL, import.meta.url), "utf8")
+  }
+
+  async function readDocPolicy(): Promise<string> {
+    return readFile(new URL(DOC_POLICY_URL, import.meta.url), "utf8")
+  }
+
+  it("architect and the design skill state the two-gate contract in parallel wording", async () => {
+    const architect = await readAgentPrompt("architect.md")
+    const designCore = await readDesignCore()
+    const designSkill = await readSkill("consultation-design")
+
+    // the two-gate split: pre-record plain-language approvals, post-record faithful guide
+    for (const text of ["Gate 1", "Gate 2", "pre-record", "reading guide", "rendered faithfully"]) {
+      for (const prompt of [architect, designCore, designSkill]) expect(prompt).toContain(text)
+    }
+
+    // the machine-surface exemption list and its export re-application
+    for (const text of [
+      "`design.md` record",
+      "`design_premortem` decision packets",
+      "`tech-lead` dispatch prompts",
+      "tech-lead startup prompt",
+      "`doc` `architecture` profile",
+    ]) {
+      for (const prompt of [architect, designCore, designSkill]) expect(prompt).toContain(text)
+    }
+
+    // the reading-guide requirements: glossed IDs with reversibility labels,
+    // epistemic strength preserved, exact record path, post-premortem delta,
+    // mismatch-as-defect, and the end-to-end carve-out
+    for (const text of [
+      "every `C#` contract row",
+      "every one-way row",
+      "plain gloss",
+      "reversibility label",
+      "unknown-leftover",
+      "Stage-0 Exit 3 sign-off",
+      "epistemic strength",
+      "exact `design.md` path",
+      "post-premortem",
+      "mismatch between the guide and the",
+      "correctness defect",
+      "acceptance stop",
+      "same turn as the `tech-lead` dispatch",
+      "one concise row per node",
+    ]) {
+      for (const prompt of [architect, designCore, designSkill]) expect(prompt).toContain(text)
+    }
+
+    // the 'two to five principles' pin survives in the design skill's record section
+    expect(designCore).toContain("Two to five rows is the working range")
+  })
+
+  it("the doc skill and its current-state policy carry the exemption, the glossed-ID rule, and the rewrite triggers", async () => {
+    const docCore = await readDocCore()
+    const docSkill = await readSkill("consultation-doc")
+    const docPolicy = await readDocPolicy()
+    const designCore = await readDesignCore()
+
+    // machine-surface exemption + glossed-ID chat rule in the doc skill's own words
+    for (const prompt of [docCore, docSkill]) {
+      expect(prompt).toContain("agent-to-agent")
+      expect(prompt).toContain("plain gloss")
+      expect(prompt).toContain("User-Facing Style")
+      expect(prompt).toContain("`architecture` profile")
+    }
+
+    // observable rewrite triggers replace the numeric caps on all three record surfaces
+    for (const text of ["superseded option text", "narrative padding"]) {
+      for (const prompt of [docCore, docPolicy, designCore]) expect(prompt).toContain(text)
+    }
+    expect(designCore).toContain("landed code")
+    expect(docCore).toContain("landed code")
+    expect(docPolicy).toContain("shipped code")
+  })
+
+  it("retired numeric caps and single-gate approval wording are gone from every touched surface", async () => {
+    const architect = await readAgentPrompt("architect.md")
+    const designCore = await readDesignCore()
+    const docCore = await readDocCore()
+    const designSkill = await readSkill("consultation-design")
+    const docSkill = await readSkill("consultation-doc")
+    const docPolicy = await readDocPolicy()
+
+    for (const text of [
+      "at most 40 lines",
+      "within 40 lines",
+      "approval always lands on the persisted",
+      "Target 200–300 lines",
+      "200–300 lines",
+      "10 lines per decision",
+      "about 10 lines",
+    ]) {
+      for (const surface of [architect, designCore, docCore, designSkill, docSkill, docPolicy]) {
+        expect(
+          surface.includes(text),
+          `retired literal "${text}" survived on a touched surface`,
+        ).toBe(false)
+      }
+    }
+  })
+})
+
+describe("softened status-block caps and the reviewer readability pass", () => {
+  async function readCommand(file: string): Promise<string> {
+    return readFile(new URL(`../../../assets/commands/${file}`, import.meta.url), "utf8")
+  }
+
+  async function readOutputPolicy(): Promise<string> {
+    return readFile(
+      new URL("../../../skill-src/consultation/policies/output-and-memory.md", import.meta.url),
+      "utf8",
+    )
+  }
+
+  it("the retired status-block and column caps are gone from the touched surfaces", async () => {
+    const janus = await readAgentPrompt("janus.md")
+    const consultant = await readAgentPrompt("consultant.md")
+    const techLead = await readAgentPrompt("tech-lead.md")
+    const configCommand = await readCommand("janus-config.md")
+    const modelsCommand = await readCommand("janus-models.md")
+
+    expect(janus).not.toContain("(3-6 lines)")
+    expect(consultant).not.toContain("(3-6 lines)")
+    expect(techLead).not.toContain("3-6 line")
+    expect(techLead).not.toContain("3-5 line")
+    expect(configCommand).not.toContain("at most 6 columns")
+    expect(modelsCommand).not.toContain("at most 6 columns")
+  })
+
+  it("the compact status-block wording, the brief L1 card, and the chat-translation duty replace the counts", async () => {
+    const janus = await readAgentPrompt("janus.md")
+    const techLead = await readAgentPrompt("tech-lead.md")
+
+    expect(janus).toContain(
+      "end with a compact status block: the current result, what awaits a decision, and the exact next action",
+    )
+    expect(techLead).toContain(
+      "end multi-step replies with a compact status block (current result, pending decision, exact next action)",
+    )
+    expect(techLead).toContain("carries a brief module/interface/principle card — no diagram")
+    expect(techLead).toContain(
+      "translate internal controller tokens such as PRE_TREE, POST_TREE, and stage2_round into plain developer-friendly language per User-Facing Style",
+    )
+    expect(techLead).toContain("`plan.md`, review patches, and dispatch prompts stay machine-oriented")
+  })
+
+  it("author-reviewer pass #3 checks telegraphic jargon cramming and audience fit against the style fragment", async () => {
+    const reviewer = await readAgentPrompt("author-reviewer.md")
+
+    expect(reviewer).toContain("telegraphic jargon cramming")
+    expect(reviewer).toContain(
+      "dense shorthand walls that chain concepts through symbols and nested parentheses",
+    )
+    expect(reviewer).toContain("audience fit")
+    expect(reviewer).toContain(
+      "the register or assumed knowledge does not match the audience the brief declares",
+    )
+    expect(reviewer).toContain("Use the shared User-Facing Style fragment below as the yardstick")
+  })
+
+  it("the command files keep compact scannable tables with the label: value fallback", async () => {
+    const configCommand = await readCommand("janus-config.md")
+    const modelsCommand = await readCommand("janus-models.md")
+
+    // the explicit 6-column schema header survives in janus-config's group view
+    expect(configCommand).toContain("# | 字段 | 当前值 | 默认值 | 来源 | 说明")
+    for (const text of ["compact and scannable", "label: value"]) {
+      expect(configCommand).toContain(text)
+      expect(modelsCommand).toContain(text)
+    }
+    expect(modelsCommand).toContain("keep values readable and fall back to `label: value` lines when a value is too long for a cell")
+  })
+
+  it("the preserved operational predicates keep their exact literals", async () => {
+    const outputPolicy = await readOutputPolicy()
+    const architect = await readAgentPrompt("architect.md")
+    const techLead = await readAgentPrompt("tech-lead.md")
+    const docSkill = await readSkill("consultation-doc")
+    const author = await readAgentPrompt("author.md")
+
+    // Short vs full routing predicates
+    expect(outputPolicy).toContain("≤3 candidates, low/medium risk, no conflict")
+    expect(outputPolicy).toContain("Top anchor only; last sentence is the action")
+    expect(outputPolicy).toContain("Both anchors")
+    // Tier-2/Tier-3 spill literals
+    expect(outputPolicy).toContain("at most six bucket rows")
+    expect(outputPolicy).toContain("when `candidatePool` holds more than six entries")
+    // the active-principles range
+    expect(architect).toContain("two to five principles")
+    // the review-patch size threshold
+    expect(techLead).toContain("120 KB")
+    // the D0 micro-fix edit bound
+    expect(docSkill).toContain("at most two edits")
+    expect(author).toContain("at most two edits")
   })
 })

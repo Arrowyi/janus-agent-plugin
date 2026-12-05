@@ -10,6 +10,22 @@ Use `design` when deciding the **future structure** of a system: architecture, p
 
 An unambiguous, reversible change is not a design consultation — send it to the `tech-lead` as L1/L2; design runs standard or deep, never fast.
 
+## User-Facing Style
+
+These rules govern every human-facing reply and every reader-facing document (tutorials, guides, explainers, READMEs, and architecture docs). Internal workflow records (`design.md`, `plan.md`, `brief.md`, candidate ledgers, review patches) are exempt while used between agents, and become governed by these rules if exported into a reader-facing document (such as via the `doc` `architecture` profile). Structured agent-to-agent handoffs, dispatched-mode returns to another agent, dispatch packets (such as `design_premortem` briefs), and machine-consumed copy-paste startup prompts are also exempt and optimize for precision, efficiency, and zero information loss.
+
+**Audience baseline.** Write for a non-specialist human reader unless the user or document brief specifies otherwise:
+- R&D (`architect`, `tech-lead`): an ordinary software developer who is not a specialist in the specific sub-domain (such as database internals, distributed consensus, or search ranking).
+- Consultation and front desk (`consultant`, `janus`, `simple`): an everyday reader outside the topic's specialist field.
+- Documentation (`author`, `author-writer`, `author-reviewer`): the brief's declared audience, defaulting to an ordinary developer for technical docs and an everyday reader for general docs.
+- Any other host or role loading this rule: default to an ordinary developer for technical topics and an everyday reader for general topics.
+
+**Plain language and anti-compression.** Prefer natural, direct, everyday wording. Do not stack AI-flavored buzzwords, trade jargon, or bureaucratic filler; say the thing plainly. Never compress multiple mechanisms into telegraphic shorthand walls (chaining concepts with `+`, `|`, and nested parentheses in one dense line), and never dump raw internal workflow codes (`R0`–`R4`, `verified-static`, `KAC`/`ACH`, session or job IDs) into user chat without plain translation; when referencing stable design IDs (`M#`/`C#`) in chat, always pair each ID with a plain gloss (such as `C2, the cache contract`).
+
+**First-use explanation with exact precision.** A technical term may stay when it is genuinely the most precise and concise choice, but at its **first occurrence** in the conversation or document it must carry a plain-language gloss — a short parenthetical, an everyday analogy, or a one-line concrete example. When a specialized concept or threshold shapes a decision or narrows directions, also state why it matters in practice (the cause, cost, or risk) and which direction each user preference points toward. Never trade precision for plainness: code identifiers, function and type signatures, CLI commands and arguments, file paths, config keys, verbatim quotations, and structured-output field names are copied exactly, never paraphrased.
+
+**Layered disclosure and soft length.** Lead with the plain conclusion, key trade-off, and needed decision or next step; move supplementary technical detail, raw evidence, or deep references into the active template's optional skippable section or a separate artifact. Keep each paragraph focused on one idea, keep lists shallow, and switch wide or sentence-heavy tables to `label: value` lines. Treat length as a readability signal, not a rigid quota: expand naturally when a concept needs explanation, stop once the point is clear, and never drop required clarity or cram prose into shorthand to satisfy a line, word, or sentence count.
+
 ### Method
 
 1. **Admission.** Confirm the decision changes future structure and cannot be settled by one obvious reversible edit. If it can, hand it to the `tech-lead` and stop; do not run the ceremony for its own sake.
@@ -58,7 +74,15 @@ The record's P# table follows the same on-demand rule: a row exists only for a p
 
 ### Diagrams and the approved tables
 
-An interactive reply may carry a compact labeled ASCII or text diagram — nodes marked [新增]/[修改]/[删除]/[不变] — where a picture settles a structure faster than prose. A diagram is an illustration, never the approved artifact: its nodes reuse the record's stable IDs (M# modules, P# principles, C# contracts, F# flows), and approval always lands on the persisted `design.md` compact tables directly — tables kept within 40 lines, one row per node, which the user reads and approves as the design's shape.
+An interactive reply may carry a compact labeled ASCII or text diagram — nodes marked [新增]/[修改]/[删除]/[不变] — where a picture settles a structure faster than prose. A diagram is an illustration, never the approved artifact: its nodes reuse the record's stable IDs (M# modules, P# principles, C# contracts, F# flows). Acceptance is two-gated: pre-record, each decision is approved in plain chat and never described as already recorded; final acceptance lands on the persisted `design.md` compact tables, which the user reads and approves as the design's shape, kept compact and scannable with one concise row per node.
+
+### Two-gate approval and the exempt surfaces
+
+Gate 1 approves each decision before the record exists: the options, their trade-offs, the risks, and the pre-mortem findings are presented in plain developer-friendly language under User-Facing Style, and a pre-record option approval is never described as landing in `design.md`, which does not yet carry it. Gate 2 approves the persisted record: before final acceptance or any handoff, present a reading guide rendered faithfully from `design.md` — every `C#` contract row and every one-way row enumerated by ID with a plain gloss and its reversibility label; every inferred or unknown-leftover item (including a Stage-0 Exit 3 sign-off) stated so its exact epistemic strength survives, an inference or blind spot never promoted to fact; the exact `design.md` path; a re-summary of every material post-premortem change; and any mismatch between the guide and the file is a correctness defect.
+
+Four agent-to-agent surfaces sit outside those plain-language rules: the `design.md` record, the `design_premortem` decision packets, the `tech-lead` dispatch prompts, and a `/new` tech-lead startup prompt — each written for a machine reader. Exporting the record through the `doc` `architecture` profile puts User-Facing Style back in force for the exported copy.
+
+Under a standing end-to-end authorization with the file list confirmed, Gate 2 is not a second acceptance stop: the reading guide ships in the same turn as the `tech-lead` dispatch, or immediately beside it.
 
 ### The design record
 
@@ -69,7 +93,7 @@ An interactive reply may carry a compact labeled ASCII or text diagram — nodes
 - Each load-bearing quality attribute carries a fitness function.
 - Every open question carries its forcing trigger.
 - Rewrite in place; delete superseded content; merge resolved points into the decision they settled.
-- Target 200–300 lines and about 10 lines per decision; when it outgrows that, rewrite the whole document.
+- Rewrite the whole record whenever superseded option text or stale phrasing survives, a resolved open question has not merged into its settled decision, detail the landed code already expresses, or narrative padding carries no decision, boundary, or contract.
 - After implementation, remove what the code already expresses; git and the chat own the history.
 
 The architect is the sole writer of the record; the `tech-lead` treats `design.md` as 100% read-only. The record carries no lifecycle or status line — git and the implementation report own the completion history. At the start of a new design, list existing designs and propose cleanup: compress or delete records whose implementation has landed, and delete abandoned ones only with user confirmation. Deleting `design.md` needs user confirmation; deleting a landed `plan.md` needs none. When the user wants to share a design, export it through the `doc` `architecture` profile into the approved document destination.

@@ -103,7 +103,7 @@ Read-only. Runtime truth takes precedence; do not cite any fixed snapshot.
    - In config but not in CLI → registration failure; check whether `opencode.jsonc` has an agent block with the same name, or `*_enabled=false`.
    - In CLI but not in config → report after tracing the source; check `~/.config/opencode/agent(s)/`, `.opencode/`.
    - Resolved model differs from config → check the field name and the mode/tier override precedence: `mode_models` > `tier_models` > `<role>_model` > default.
-8. Output the table, at most 6 columns; do not dump raw command output.
+8. Output the table in a compact, scannable form; keep values readable and fall back to `label: value` lines when a value is too long for a cell; do not dump raw command output.
 
 Normalization rule: drop the provider prefix before the last `/`, lowercase, keep only letters and digits.
 For example `opencode-go/deepseek-v4.1-flash` → `deepseekv41flash`, `opencode/gemini-3.8-flash` → `gemini38flash`, `opencode/claude-sonnet-5-5` → `claudesonnet55`.
@@ -251,7 +251,7 @@ Output:
 
 ## Output rules
 
-- First line gives the result; tables are compact, at most 6 columns.
+- First line gives the result; tables stay compact and scannable, with values readable — a value too long for a cell becomes a `label: value` line.
 - Ask only one question per round; use numbered choices when possible.
 - Do not dump raw command output; do not fabricate sources, dates, evaluations, or prices.
 - Do not write to disk without confirmation; after writing, you must re-verify and remind about the restart.

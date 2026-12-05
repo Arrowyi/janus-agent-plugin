@@ -50,12 +50,14 @@ export const CHANNEL_POLICY_MARKER = "<!-- CHANNEL-POLICY -->"
 export const ENGINEERING_PRINCIPLES_MARKER = "<!-- ENGINEERING-PRINCIPLES -->"
 export const ARCHITECTURE_PRINCIPLES_MARKER = "<!-- ARCHITECTURE-PRINCIPLES -->"
 export const MENTAL_MODEL_REVIEW_MARKER = "<!-- MENTAL-MODEL-REVIEW -->"
+export const USER_FACING_STYLE_MARKER = "<!-- USER-FACING-STYLE -->"
 
 export const CONSULTATION_FRAGMENTS: readonly SkillFragment[] = [
   fragment("mode-routing", MODE_ROUTING_MARKER, "principles/mode-routing.md"),
   fragment("claim-types", CLAIM_TYPES_MARKER, "principles/claim-types.md"),
   fragment("source-criteria", SOURCE_CRITERIA_MARKER, "principles/source-criteria.md"),
   fragment("channel-policy", CHANNEL_POLICY_MARKER, "principles/channel-policy.md"),
+  fragment("user-facing-style", USER_FACING_STYLE_MARKER, "principles/user-facing-style.md"),
 ]
 
 export const DESIGN_FRAGMENTS: readonly SkillFragment[] = [
@@ -74,6 +76,12 @@ export const DESIGN_FRAGMENTS: readonly SkillFragment[] = [
     MENTAL_MODEL_REVIEW_MARKER,
     "principles/mental-model-review.md",
   ),
+  fragment("user-facing-style", USER_FACING_STYLE_MARKER, "principles/user-facing-style.md"),
+]
+
+/** The consultation-doc skill's fragment set. */
+export const DOC_FRAGMENTS: readonly SkillFragment[] = [
+  fragment("user-facing-style", USER_FACING_STYLE_MARKER, "principles/user-facing-style.md"),
 ]
 
 /** The core consultation skill's fragment set. */
@@ -116,7 +124,7 @@ export const SKILLS: readonly SkillDefinition[] = [
       { file: "core.md", part: 2 },
       { file: "policies/current-state-docs.md" },
     ],
-    fragments: [],
+    fragments: DOC_FRAGMENTS,
   },
 ]
 

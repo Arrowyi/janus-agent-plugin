@@ -36,7 +36,7 @@ Then the mode body. Evidence and disagreements go under `证据与来源（可�
 下一步：<refined or confirmed next action>
 ```
 
-The bottom anchor is the last thing the reader sees; short answers (about 8-15 lines) use the top anchor only.
+The bottom anchor is the last thing the reader sees; short answers use the top anchor only.
 
 ### Confidence and close alternatives
 
@@ -50,20 +50,19 @@ Never present medium/low confidence as certain. For `select`/`guide`, if the top
 
 ### Terminal conventions
 
-- 100-120 characters is a comfort zone, not a limit; do not hard-wrap prose.
-- Keep paragraphs to 1-3 sentences; bullet depth at most 2; headings at most 3.
-- Tables at most 3-4 columns with short cells; if wider or sentence-heavy, use `label: value` lines.
+- Do not hard-wrap prose; let the terminal wrap lines naturally.
 - Commands go in code fences, one per line.
 - Bold only the key conclusion; never rely on bold for meaning.
 - No academic filler (`综上所述`, `值得注意的是`, `一方面...另一方面`) and no method narration before the answer.
-- Define a technical term once, only if it changes the decision.
 - Mirror the user's language, keeping the anchor structure and translating its labels when the user is not writing in Chinese.
 - End with an action, never with "供参考".
 
+<!-- USER-FACING-STYLE -->
+
 ### Short vs full
 
-- **Short (8-15 lines):** one decision or claim, ≤3 candidates, low/medium risk, no conflict. Top anchor only; last sentence is the action.
-- **Full (20-40 lines plus evidence):** multiple candidates/claims, high risk, conflicting evidence, deep tier, `research`/`doc`, or an irreversible decision. Both anchors.
+- **Short:** one decision or claim, ≤3 candidates, low/medium risk, no conflict. Top anchor only; last sentence is the action.
+- **Full:** multiple candidates/claims, high risk, conflicting evidence, deep tier, `research`/`doc`, or an irreversible decision. Both anchors.
 - Do not label the answer short or full. If asked for "只要结论", use short; if "详细/深度", use full.
 
 ### Three-tier disclosure (open pools)

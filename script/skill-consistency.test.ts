@@ -173,6 +173,17 @@ describe("consultation mode consistency", () => {
     }
   })
 
+  test("the user-facing-style fragment is embedded once in each of the three generated skills", async () => {
+    const fragment = (await readAsset("assets/principles/user-facing-style.md")).trim()
+
+    for (const name of Object.keys(SKILL_PATHS) as Array<keyof typeof SKILL_PATHS>) {
+      const skill = await readAsset(skillPath(name))
+      expect(skill).toContain(fragment)
+      expect(skill.split(fragment).length - 1).toBe(1)
+      expect(skill).not.toContain("<!-- USER-FACING-STYLE -->")
+    }
+  })
+
   test("every installed skill asset is generated from its skill-src", async () => {
     for (const name of Object.keys(SKILL_PATHS) as Array<keyof typeof SKILL_PATHS>) {
       const skill = await readAsset(skillPath(name))

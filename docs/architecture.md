@@ -129,7 +129,7 @@ simple      -> 无（叶节点）
 | 权重 | 适用 | 心智模型视图 | 执行与审查 |
 |---|---|---|---|
 | `L0` 直接改 | 一行修复、错别字、重命名、配置值；diff 一句话说清 | 无视图 | `code-engineer` `fast` 执行；带持久变更的 `L0` 仍经 `code-reviewer` `fast`，没有自审捷径 |
-| `L1` 简要计划 | 一两个文件、需求明确、有现成模式 | 无 `design.md` 时，`plan.md` 里放一张 3–5 行的模块/接口/原则卡，不画图 | 里程碑进 `plan.md`；`code-engineer` `fast` 加 `code-reviewer` `fast` |
+| `L1` 简要计划 | 一两个文件、需求明确、有现成模式 | 无 `design.md` 时，`plan.md` 里放一张简明的模块/接口/原则卡，不画图 | 里程碑进 `plan.md`；`code-engineer` `fast` 加 `code-reviewer` `fast` |
 | `L2` 设计加计划 | 多文件或多模块、API/schema/迁移、不止一种合理设计 | 有 `design.md` 时，只把已接受的决策映射到文件与里程碑，不重画架构；无 `design.md` 的独立 `L2`，仅当改动局部为 `R1`/`R2` 且决策皆可回退（two-way）时，在 `plan.md` 写一张局部 Mini-Design 卡，交 Stage-1 `solution-reviewer` 质询 | Stage-1 计划评审后 `code-engineer` `fast` 逐里程碑执行，每里程碑 `code-reviewer` 审补丁 |
 | `L3` 质量门 | 并发、事务、迁移、鉴权、资金、数据删除、加密等不可逆或高爆炸半径 | `tech-lead` 规划前须先有 `architect` 的完整心智模型视图，并通过 `solution-reviewer` 的 `design_premortem` | `code-engineer` `standard` 加 `code-reviewer` `standard`；全部里程碑后 `solution-reviewer` Stage-2 终评 |
 
@@ -194,9 +194,9 @@ opencode-adapter
 - `engineering-principles.md`（代码与模块工艺）：`architect`、`tech-lead`、`code-engineer`、`code-reviewer`、`solution-reviewer`，即全部五个研发角色。
 - `architecture-principles.md`（系统与边界架构原则：受 YAGNI——不做当下不需要的事——门控的战略 DDD（领域驱动设计）、关注点分离、契约优先与演进兼容、最小权限与失败闭锁、故障隔离/幂等/可逆性、原则冲突显式权衡）：`architect`、`tech-lead`、`solution-reviewer`；不注入 `code-engineer` 与 `code-reviewer`。
 - `mental-model-review.md`（心智模型审查基线：按改动局部定级的 `R0`–`R4` 清晰度体制且优先级 `R4 > R3 > R2/R1`、现状 As-Found 与目标 To-Be 分离、五级证据标签 `verified-static`/`verified-observed`/`inferred`/`stale-conflicted`/`unknown-leftover`、按需 2–5 条主动塑造设计的 `P#` 原则表规则、防美化与防理解幻觉护栏）：仅注入产出方 `architect` 与 `tech-lead`，不注入 `code-engineer`、`code-reviewer`、`solution-reviewer`；审查席通过协议卡片 `design_premortem.md` 与 `code_plan_review.md` 接收核验规则。
-- `user-facing-style.md`：八个面向人的角色 `janus`、`simple`、`consultant`、`tech-lead`、`architect`、`author`、`author-writer`、`author-reviewer`；七个结构性叶节点不注入。
+- `user-facing-style.md`：八个面向人的角色 `janus`、`simple`、`consultant`、`tech-lead`、`architect`、`author`、`author-writer`、`author-reviewer`；七个结构性叶节点不注入。同一片段还经 `script/gen-skill.ts` 的片段标记各嵌入一次三个生成技能（consultation、consultation-design、consultation-doc）。
 
-每个组装后的角色提示词在 `packages/agent-runtime/src/prompt-snapshots/` 下有经评审的金样快照，共 15 份，测试按字节断言；更新流程见 [../AGENTS.md](../AGENTS.md)。`skill-src/**` 经 `bun run gen:skill`（已接入构建）生成 `assets/skills/*/SKILL.md`；其中 `assets/skills/consultation-design/SKILL.md` 还把 `engineering-principles.md`、`architecture-principles.md` 与 `mental-model-review.md` 三个片段嵌入各自的标记位（`script/gen-skill.ts` 的 `DESIGN_FRAGMENTS`）。
+每个组装后的角色提示词在 `packages/agent-runtime/src/prompt-snapshots/` 下有经评审的金样快照，共 15 份，测试按字节断言；更新流程见 [../AGENTS.md](../AGENTS.md)。`skill-src/**` 经 `bun run gen:skill`（已接入构建）生成 `assets/skills/*/SKILL.md`；`consultation` 技能经 `CONSULTATION_FRAGMENTS` 嵌入五个片段（`mode-routing`、`claim-types`、`source-criteria`、`channel-policy`、`user-facing-style`），`consultation-design` 技能经 `DESIGN_FRAGMENTS` 嵌入四个片段（`engineering-principles`、`architecture-principles`、`mental-model-review`、`user-facing-style`），`consultation-doc` 技能经 `DOC_FRAGMENTS` 嵌入一个片段（`user-facing-style`）。
 
 **模型适配块不属于静态组装，它有两种投递模式。** 适配块是 `assets/model-prompts/<规范化模型键>.md`（或用户的 `model_prompts` 覆盖）；它按模型而非角色索引，与提供商无关，没有对应块的模型不注入。角色 asset 与模型无关，模型特有内容绝不写进角色 asset，角色规则绝不写进模型块。键的规范化规则：去掉提供商前缀、转小写、只保留字母数字（`deepseek/deepseek-v4-pro` 与 `opencode-go/deepseek-v4-pro` 都解析为 `deepseekv4pro`）。
 

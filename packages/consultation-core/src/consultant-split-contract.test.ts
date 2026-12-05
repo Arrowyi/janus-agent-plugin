@@ -50,7 +50,7 @@ const PROMPT_DETAIL_ONLY_MARKERS = [
   "### select: choose and try",
   "sectionPlan",
   "temporal bursts",
-  "100-120 characters",
+  "Do not hard-wrap prose",
   "Tier decision dimensions",
   "six-part scenario",
   "one-way-door pre-mortem",
@@ -70,7 +70,7 @@ const CORE_SKILL_MARKERS = [
   "### research: bottom line then meaning",
   "### guide: shortest path first",
   "temporal bursts",
-  "100-120 characters",
+  "Do not hard-wrap prose",
 ] as const
 
 const DESIGN_SKILL_MARKERS = [

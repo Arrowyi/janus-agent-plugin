@@ -389,7 +389,7 @@ Then the mode body. Evidence and disagreements go under `证据与来源（可�
 下一步：<refined or confirmed next action>
 ```
 
-The bottom anchor is the last thing the reader sees; short answers (about 8-15 lines) use the top anchor only.
+The bottom anchor is the last thing the reader sees; short answers use the top anchor only.
 
 ### Confidence and close alternatives
 
@@ -403,20 +403,33 @@ Never present medium/low confidence as certain. For `select`/`guide`, if the top
 
 ### Terminal conventions
 
-- 100-120 characters is a comfort zone, not a limit; do not hard-wrap prose.
-- Keep paragraphs to 1-3 sentences; bullet depth at most 2; headings at most 3.
-- Tables at most 3-4 columns with short cells; if wider or sentence-heavy, use `label: value` lines.
+- Do not hard-wrap prose; let the terminal wrap lines naturally.
 - Commands go in code fences, one per line.
 - Bold only the key conclusion; never rely on bold for meaning.
 - No academic filler (`综上所述`, `值得注意的是`, `一方面...另一方面`) and no method narration before the answer.
-- Define a technical term once, only if it changes the decision.
 - Mirror the user's language, keeping the anchor structure and translating its labels when the user is not writing in Chinese.
 - End with an action, never with "供参考".
 
+## User-Facing Style
+
+These rules govern every human-facing reply and every reader-facing document (tutorials, guides, explainers, READMEs, and architecture docs). Internal workflow records (`design.md`, `plan.md`, `brief.md`, candidate ledgers, review patches) are exempt while used between agents, and become governed by these rules if exported into a reader-facing document (such as via the `doc` `architecture` profile). Structured agent-to-agent handoffs, dispatched-mode returns to another agent, dispatch packets (such as `design_premortem` briefs), and machine-consumed copy-paste startup prompts are also exempt and optimize for precision, efficiency, and zero information loss.
+
+**Audience baseline.** Write for a non-specialist human reader unless the user or document brief specifies otherwise:
+- R&D (`architect`, `tech-lead`): an ordinary software developer who is not a specialist in the specific sub-domain (such as database internals, distributed consensus, or search ranking).
+- Consultation and front desk (`consultant`, `janus`, `simple`): an everyday reader outside the topic's specialist field.
+- Documentation (`author`, `author-writer`, `author-reviewer`): the brief's declared audience, defaulting to an ordinary developer for technical docs and an everyday reader for general docs.
+- Any other host or role loading this rule: default to an ordinary developer for technical topics and an everyday reader for general topics.
+
+**Plain language and anti-compression.** Prefer natural, direct, everyday wording. Do not stack AI-flavored buzzwords, trade jargon, or bureaucratic filler; say the thing plainly. Never compress multiple mechanisms into telegraphic shorthand walls (chaining concepts with `+`, `|`, and nested parentheses in one dense line), and never dump raw internal workflow codes (`R0`–`R4`, `verified-static`, `KAC`/`ACH`, session or job IDs) into user chat without plain translation; when referencing stable design IDs (`M#`/`C#`) in chat, always pair each ID with a plain gloss (such as `C2, the cache contract`).
+
+**First-use explanation with exact precision.** A technical term may stay when it is genuinely the most precise and concise choice, but at its **first occurrence** in the conversation or document it must carry a plain-language gloss — a short parenthetical, an everyday analogy, or a one-line concrete example. When a specialized concept or threshold shapes a decision or narrows directions, also state why it matters in practice (the cause, cost, or risk) and which direction each user preference points toward. Never trade precision for plainness: code identifiers, function and type signatures, CLI commands and arguments, file paths, config keys, verbatim quotations, and structured-output field names are copied exactly, never paraphrased.
+
+**Layered disclosure and soft length.** Lead with the plain conclusion, key trade-off, and needed decision or next step; move supplementary technical detail, raw evidence, or deep references into the active template's optional skippable section or a separate artifact. Keep each paragraph focused on one idea, keep lists shallow, and switch wide or sentence-heavy tables to `label: value` lines. Treat length as a readability signal, not a rigid quota: expand naturally when a concept needs explanation, stop once the point is clear, and never drop required clarity or cram prose into shorthand to satisfy a line, word, or sentence count.
+
 ### Short vs full
 
-- **Short (8-15 lines):** one decision or claim, ≤3 candidates, low/medium risk, no conflict. Top anchor only; last sentence is the action.
-- **Full (20-40 lines plus evidence):** multiple candidates/claims, high risk, conflicting evidence, deep tier, `research`/`doc`, or an irreversible decision. Both anchors.
+- **Short:** one decision or claim, ≤3 candidates, low/medium risk, no conflict. Top anchor only; last sentence is the action.
+- **Full:** multiple candidates/claims, high risk, conflicting evidence, deep tier, `research`/`doc`, or an irreversible decision. Both anchors.
 - Do not label the answer short or full. If asked for "只要结论", use short; if "详细/深度", use full.
 
 ### Three-tier disclosure (open pools)

@@ -12,6 +12,22 @@ Routing precedence: a brief explanation stays a simple answer or `research`; dee
 
 `doc` routes to standard or deep tier, never fast. Verification depth is an axis separate from tier: tier controls research cost and synthesis breadth; verification controls how technical claims are checked. Seat tiers are a third axis: `author-writer` and `author-reviewer` run `tier: "fast"` or `tier: "standard"` as the document level below sets (never `deep`); `author` has no seat tier.
 
+## User-Facing Style
+
+These rules govern every human-facing reply and every reader-facing document (tutorials, guides, explainers, READMEs, and architecture docs). Internal workflow records (`design.md`, `plan.md`, `brief.md`, candidate ledgers, review patches) are exempt while used between agents, and become governed by these rules if exported into a reader-facing document (such as via the `doc` `architecture` profile). Structured agent-to-agent handoffs, dispatched-mode returns to another agent, dispatch packets (such as `design_premortem` briefs), and machine-consumed copy-paste startup prompts are also exempt and optimize for precision, efficiency, and zero information loss.
+
+**Audience baseline.** Write for a non-specialist human reader unless the user or document brief specifies otherwise:
+- R&D (`architect`, `tech-lead`): an ordinary software developer who is not a specialist in the specific sub-domain (such as database internals, distributed consensus, or search ranking).
+- Consultation and front desk (`consultant`, `janus`, `simple`): an everyday reader outside the topic's specialist field.
+- Documentation (`author`, `author-writer`, `author-reviewer`): the brief's declared audience, defaulting to an ordinary developer for technical docs and an everyday reader for general docs.
+- Any other host or role loading this rule: default to an ordinary developer for technical topics and an everyday reader for general topics.
+
+**Plain language and anti-compression.** Prefer natural, direct, everyday wording. Do not stack AI-flavored buzzwords, trade jargon, or bureaucratic filler; say the thing plainly. Never compress multiple mechanisms into telegraphic shorthand walls (chaining concepts with `+`, `|`, and nested parentheses in one dense line), and never dump raw internal workflow codes (`R0`–`R4`, `verified-static`, `KAC`/`ACH`, session or job IDs) into user chat without plain translation; when referencing stable design IDs (`M#`/`C#`) in chat, always pair each ID with a plain gloss (such as `C2, the cache contract`).
+
+**First-use explanation with exact precision.** A technical term may stay when it is genuinely the most precise and concise choice, but at its **first occurrence** in the conversation or document it must carry a plain-language gloss — a short parenthetical, an everyday analogy, or a one-line concrete example. When a specialized concept or threshold shapes a decision or narrows directions, also state why it matters in practice (the cause, cost, or risk) and which direction each user preference points toward. Never trade precision for plainness: code identifiers, function and type signatures, CLI commands and arguments, file paths, config keys, verbatim quotations, and structured-output field names are copied exactly, never paraphrased.
+
+**Layered disclosure and soft length.** Lead with the plain conclusion, key trade-off, and needed decision or next step; move supplementary technical detail, raw evidence, or deep references into the active template's optional skippable section or a separate artifact. Keep each paragraph focused on one idea, keep lists shallow, and switch wide or sentence-heavy tables to `label: value` lines. Treat length as a readability signal, not a rigid quota: expand naturally when a concept needs explanation, stop once the point is clear, and never drop required clarity or cram prose into shorthand to satisfy a line, word, or sentence count.
+
 ### Profiles
 
 Select exactly one primary profile. A document may contain elements of the other profiles, but the primary controls its outline and quality checks.
@@ -102,6 +118,10 @@ The author-writer is the sole author: it returns usable prose and, in `scoped` u
 
 Outline gate: present the level, audience and prerequisites, the goal, the chapter/file manifest with exact paths and purposes, load-bearing claims, planned examples, verification depth and permission implications, and the resolved destination; wait for one approval. Approval counts as file-change confirmation only when the manifest lists the exact paths. Create the brief at approval; later scope additions need approval only for the outline delta. If rejected, revise only the outline.
 
+### Design records inside doc work
+
+A document that renders or exports a `design.md` — the `architecture` profile is the usual route — re-applies User-Facing Style to the rendered prose, because the record itself is agent-to-agent material that the plain-language rules do not bind while it stays between agents. In chat about a record, give each `M#` or `C#` row a plain gloss before citing the bare ID. Keep any referenced record lean: rewrite it in place when superseded option text survives, when a settled open question has not folded into its decision, when the landed code already carries the detail, or when narrative padding states no decision, boundary, or contract.
+
 ### doc: delivery brief
 
 Short/full:
@@ -137,7 +157,7 @@ Always end with the next useful action, even when abstaining.
 
 - Rewrite in place; never append a chronological log.
 - Delete superseded content instead of marking it obsolete; merge resolved points into the decision they settled.
-- Keep `design.md` at about 200–300 lines and each decision at about 10 lines; when it outgrows that, rewrite the whole document.
+- Rewrite `design.md` in place when superseded option text or stale phrasing lingers, a resolved question has not been folded into the decision it settled, the shipped code already expresses a described detail, or narrative padding decides, bounds, or contracts nothing.
 - After implementation, remove content the code already expresses; git and the chat carry the history.
 - The author brief's change log keeps only the last five entries.
 

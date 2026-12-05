@@ -1,4 +1,5 @@
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { resolveAsset } from "@janus-agent/agent-runtime"
 import { resolveOpencodeConfigDir } from "./skill-installer.ts"
@@ -93,9 +94,20 @@ async function installCommandFile(
   }
 
   await mkdir(targetDir, { recursive: true })
-  const tmpFile = `${targetFile}.tmp`
-  await writeFile(tmpFile, content, "utf8")
-  await rename(tmpFile, targetFile)
+  const tmpFile = `${targetFile}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tmpFile, content, "utf8")
+    await rename(tmpFile, targetFile)
+  } catch (error) {
+    // Best-effort cleanup of this write's own unique temp; the original
+    // error propagates.
+    try {
+      await rm(tmpFile, { force: true })
+    } catch {
+      // cleanup is non-fatal
+    }
+    throw error
+  }
 }
 
 /**

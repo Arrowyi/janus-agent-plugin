@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach } from "bun:test"
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { readFile } from "node:fs/promises"
@@ -205,6 +205,66 @@ describe("installConsultationSkills", () => {
       await installConsultationSkills(process.env)
       expect(existsSync(join(retired, "SKILL.md"))).toBe(false)
       expect(existsSync(join(retired, "NOTES.md"))).toBe(true)
+    } finally {
+      rmSync(tmpConfigDir, { recursive: true, force: true })
+    }
+  })
+
+  function tmpResidue(dir: string): string[] {
+    try {
+      return readdirSync(dir).filter((entry) => entry.endsWith(".tmp"))
+    } catch {
+      return []
+    }
+  }
+
+  it("16 concurrent installs into one fresh config dir all resolve byte-exact with zero temp residue", async () => {
+    const tmpConfigDir = mkdtempSync(join(tmpdir(), "skill-concurrent-"))
+    process.env.OPENCODE_CONFIG_DIR = tmpConfigDir
+
+    try {
+      const results = await Promise.allSettled(
+        Array.from({ length: 16 }, () => installConsultationSkills(process.env)),
+      )
+      for (const result of results) expect(result.status).toBe("fulfilled")
+      for (const name of CONSULTATION_SKILLS) {
+        const assetContent = await readFile(resolveAsset(`skills/${name}/SKILL.md`), "utf8")
+        expect(readFileSync(targetFile(tmpConfigDir, name), "utf8")).toBe(assetContent)
+      }
+      const residue = [
+        ...tmpResidue(join(tmpConfigDir, "skills")),
+        ...CONSULTATION_SKILLS.flatMap((name) => tmpResidue(join(tmpConfigDir, "skills", name))),
+      ]
+      expect(residue).toEqual([])
+    } finally {
+      rmSync(tmpConfigDir, { recursive: true, force: true })
+    }
+  })
+
+  it("cleans up its unique temp and rethrows when the target path is a non-empty directory", async () => {
+    const tmpConfigDir = mkdtempSync(join(tmpdir(), "skill-rename-fail-"))
+    process.env.OPENCODE_CONFIG_DIR = tmpConfigDir
+
+    try {
+      // Stage the consultation SKILL.md path as a non-empty directory: the
+      // target readFile error is swallowed, the temp write succeeds, and the
+      // rename onto the directory target fails.
+      mkdirSync(targetFile(tmpConfigDir, "consultation"), { recursive: true })
+      writeFileSync(join(targetFile(tmpConfigDir, "consultation"), "occupied"), "not a file\n")
+
+      let rejected: unknown
+      try {
+        await installConsultationSkills(process.env)
+      } catch (error) {
+        rejected = error
+      }
+      expect(rejected).toBeDefined()
+
+      const residue = [
+        ...tmpResidue(join(tmpConfigDir, "skills")),
+        ...CONSULTATION_SKILLS.flatMap((name) => tmpResidue(join(tmpConfigDir, "skills", name))),
+      ]
+      expect(residue).toEqual([])
     } finally {
       rmSync(tmpConfigDir, { recursive: true, force: true })
     }

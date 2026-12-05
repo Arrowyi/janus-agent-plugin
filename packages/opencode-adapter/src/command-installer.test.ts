@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -75,6 +75,50 @@ describe("installMemoryCommands", () => {
     const after = await readFile(target, "utf8")
     // then
     expect(after).toBe("<!-- user-modified -->\ncustom")
+  })
+
+  function tmpResidue(entries: string[]): string[] {
+    return entries.filter((entry) => entry.endsWith(".tmp"))
+  }
+
+  test("16 concurrent installs into one fresh config dir all resolve with exact content and zero temp residue", async () => {
+    // given: a reference install to pin the in-code expected content byte-exact
+    const referenceDir = await tempConfigDir()
+    await installMemoryCommands(envFor(referenceDir))
+    const expected = await readFile(
+      join(referenceDir, "commands", `${MEMORY_COMMAND_PREFIX}.md`),
+      "utf8",
+    )
+    // when: 16 concurrent installs into one fresh config dir
+    const configDir = await tempConfigDir()
+    const results = await Promise.allSettled(
+      Array.from({ length: 16 }, () => installMemoryCommands(envFor(configDir))),
+    )
+    // then
+    for (const result of results) expect(result.status).toBe("fulfilled")
+    const file = await readFile(join(configDir, "commands", `${MEMORY_COMMAND_PREFIX}.md`), "utf8")
+    expect(file).toBe(expected)
+    const residue = tmpResidue(await readdir(join(configDir, "commands")))
+    expect(residue).toEqual([])
+  })
+
+  test("rejects and cleans up its temp when the target path is a non-empty directory", async () => {
+    // given: the target path is a non-empty directory — the target readFile
+    // error is swallowed, the temp write succeeds, and the rename fails
+    const configDir = await tempConfigDir()
+    const target = join(configDir, "commands", `${MEMORY_COMMAND_PREFIX}.md`)
+    await mkdir(join(target, "occupied"), { recursive: true })
+    // when
+    let rejected: unknown
+    try {
+      await installMemoryCommands(envFor(configDir))
+    } catch (error) {
+      rejected = error
+    }
+    // then
+    expect(rejected).toBeDefined()
+    const residue = tmpResidue(await readdir(join(configDir, "commands")))
+    expect(residue).toEqual([])
   })
 })
 

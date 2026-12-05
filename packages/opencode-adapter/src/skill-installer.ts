@@ -1,4 +1,5 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { resolveAsset } from "@janus-agent/agent-runtime"
@@ -60,9 +61,20 @@ async function installSkill(env: NodeJS.ProcessEnv, skillName: string): Promise<
   }
 
   await mkdir(targetDir, { recursive: true })
-  const tmpFile = `${targetFile}.tmp`
-  await writeFile(tmpFile, assetContent, "utf8")
-  await rename(tmpFile, targetFile)
+  const tmpFile = `${targetFile}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tmpFile, assetContent, "utf8")
+    await rename(tmpFile, targetFile)
+  } catch (error) {
+    // Best-effort cleanup of this write's own unique temp; the original
+    // error propagates.
+    try {
+      await rm(tmpFile, { force: true })
+    } catch {
+      // cleanup is non-fatal
+    }
+    throw error
+  }
 }
 
 /**

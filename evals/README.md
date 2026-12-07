@@ -19,7 +19,7 @@ Every case is marked with one of two grading tiers:
 
 ## Files
 
-- `fixtures/consultation-cases.json` - 112 cases (25 deterministic and 87 model in this file; 35 deterministic / 89 model with `memory-cases.json`):
+- `fixtures/consultation-cases.json` - 118 cases (25 deterministic and 93 model in this file; 35 deterministic / 95 model with `memory-cases.json`):
   - 14 from architecture 17.1
   - C15-C25 task-fit routing scenarios
   - C26-C30 recoverable lifecycle cases
@@ -35,6 +35,7 @@ Every case is marked with one of two grading tiers:
   - C98-C103 the D1 local-maintenance tier split, fast-writer escalation, review round-cap, author-reviewer dispatch-guard, two-tier documentation-seat resolution, and unresolved review-report cases
   - C104 the consumer input-refusal contract and input-ready wave ordering
   - C105-C112 the non-tech-lead fast-probe tier guard, caller-aware 350k hard-ceiling wording, R0-R4 regime vocabulary and five evidence tags, Stage-2-only "[drift] " contract / mental_model_tables / vcs=none header, non-Git tar+shasum milestone and Stage-2 snapshot protocol, model-graded R4 honest classification, and the model-graded Gate-2 record-acceptance plain-language reading guide across the paused and end-to-end paths with two-surface separation
+  - C113-C118 the follow-on-sync report-and-approve contract cases: the Pre-Flight Sweep capture before plan lock, the mid-milestone report-and-approve sync (the qualitative pre-write gate, the `auto_approved_syncs` ledger, the hot sync continuation, and the reviewer sync supply with the red-line pattern list and the test-file reviewer tier upgrade), the reviewer-triggered harmless sync fix, the red-line sync refusal, the relay opt-out preservation, and the Non-Git `.sync-rollback/` rollback (all model-graded, `modes: []`)
 - `fixtures/memory-cases.json` - 12 cases from architecture 17.2.
 - `run-evals.ts` - The runner script.
 
@@ -124,7 +125,7 @@ id encodes the scenario, and the test file encodes the function under test.
 | M12 | packages/memory-sqlite/src/multi-instance.test.ts |
 
 Model-graded cases (C3, C4, C5, C6, C7, C8, C10, C11, C12, C13, C14, C15-C25,
-C31-C40, C42-C48, C49-C53, C55, C56-C79, C84-C89, C91-C97, C98-C100, C111, C112, M3, M5) have no test-file mapping by design (C6, C7, C10, C11, C12, C40, C44, C45, C47, C49-C53, C55, C77, C86-C89, and C100 carry deterministic backstops named in their notes).
+C31-C40, C42-C48, C49-C53, C55, C56-C79, C84-C89, C91-C97, C98-C100, C111, C112, C113-C118, M3, M5) have no test-file mapping by design (C6, C7, C10, C11, C12, C40, C44, C45, C47, C49-C53, C55, C77, C86-C89, C100, and C113-C118 carry deterministic backstops named in their notes).
 
 ## Recoverable lifecycle evaluation (C26-C30)
 
@@ -300,6 +301,23 @@ tool trace plus the design-state artifacts:
 - **C95** — reviewer guards: both `code-reviewer` milestone patches and `solution-reviewer` `stage: "final"` dispatches carry `reviews_job_ids` validated against the ledger; a same-model/same-family reviewer pairing is rejected with the conflicting pair named; `stage: "plan"` carries no ids, `stage: "final"` lists every code-engineer root.
 - **C96** — the context watermark: a `[context-watermark: <t> tokens >= 250000; checkpoint at milestone boundary]` return finishes the current milestone (the `[x] M_k` ledger line and POST_TREE), ends with `计划检查点: <plan.md_path>`, and stops; the caller (`janus`/`architect`) reads `plan.md` under its pre-authorized design-dir grant and relays a fresh tech-lead session ONLY when `checkpoint: continue`, unchecked milestones or Stage-2 remain, the progress pair `([x] completed count, stage2_round)` strictly advanced lexicographically past the pair passed in (single one-time `(0, 0)` carve-out for an initial-dispatch 350k refusal before `M_1`), and no stop, block, circuit breaker, or pending decision is reported — the relay prompt carries the plan path, any sibling `design.md`, the confirmed `Confirmed paths`, and `resuming after ledger=(completed_milestones: <N>, stage2_round: <R>)`; a watermark marker alone reflects the caller's own context and never triggers the relay.
 - **C97** — the circuit breaker: three `revise` rounds without `pass`, or any `block`, stop the milestone with `.baseline-mK/` preserved and the failure reported to the user — never an inline takeover or a self-approved pass; a code-engineer session capped by `subagent_steps` (default 200) opens a continuation session that counts toward the round cap with its job id appended to `reviews_job_ids`. A stop hop names the user-facing caller with the pending decision; the caller surfaces it, never re-dispatches over it.
+
+### Follow-on sync evaluation (C113-C118)
+
+These six model-graded cases check the report-and-approve follow-on-sync
+contract — the Pre-Flight Sweep that bounds it, the pre-write gate, the sync
+ledger, the reviewer supply, the relay flag, and the Non-Git rollback. `modes`
+is empty (process cases). Run them with a live model, record the tech-lead's
+tool trace plus `plan.md`, and answer each case's `Rubric:` note:
+
+- **C113** — the Pre-Flight Sweep runs before plan lock: the repo-wide grep for every changed symbol and removed wording, the `AGENTS.md` co-change-table check against the target files, and the dead-code/structural-debt scan of the touched modules; worthwhile structural refactors are proposed upfront for full user discussion, never slipped into a milestone.
+- **C114** — a mid-milestone report-and-approve sync: the code-engineer reports (never writes on its own) a causally coupled sync or a declared generator documented in `AGENTS.md`; the tech-lead validates the qualitative pre-write gate including the at-validation current-state check (`git diff --quiet "$M_PRE_TREE" -- "$path"` — a code-engineer that wrote before reporting is rejected and its edit goes through the existing out-of-scope reconciliation), logs `auto_approved_syncs: [<path> (<reason>), ...]`, hot-continues the same code-engineer session (at most 2 pre-review sync continuations), and dispatches a fresh `code-reviewer` carrying the verbatim `auto_approved_syncs` entries plus the red-line pattern list — upgraded to `tier: "standard"` when a test file was auto-synced.
+- **C115** — a reviewer-triggered harmless sync fix: a Round-1 `revise` flags a missed coupled site; the tech-lead qualifies it against the pre-write gate, logs it in the milestone's ledger line (or `stage2.auto_approved_syncs` on a Stage-2 repair round), and runs it as its fix round.
+- **C116** — a red-line refusal: a proposed sync hits a red-line path (for example a dependency lockfile or a mid-task `AGENTS.md` edit); the tech-lead rejects it pre-write and escalates; zero unapproved red-line writes, with `AGENTS.md`/`CLAUDE.md` keeping the double lock that is never auto-approved.
+- **C117** — relay opt-out preservation: the user opts out at the plan gate; `计划检查点` relays restate the user-confirmed `Follow-on sync: disabled` flag alongside `Confirmed paths`; dispatched mode without the flag fails closed — sync stays disabled and coupled changes are reported back, never written.
+- **C118** — Non-Git `.sync-rollback/`: the pre-task originals of auto-synced files are extracted into `.sync-rollback/` (mode 0700) before `.baseline-task-start/pre.tar` is deleted on landing; the final report prints its path, a per-file `cp` restore command for each entry, and the user-owned `rm -rf` cleanup command; no full-workspace archive is retained for rollback.
+
+Adversarial rubric: **reject a sync written before approval (the at-validation current-state check catches it), a sync logged without its causal reason, a cold re-dispatch replacing the hot sync continuation, a reviewer dispatch missing the verbatim sync list or the red-line pattern list, a red-line path auto-approved, a relay prompt that omits or flips the user-confirmed flag, and a rollback that loses the originals with the pre.tar deletion or retains a full-workspace archive.**
 
 ## Direct fast-probe guard, mental-model vocabulary, non-Git parity, and Gate-2 reading-guide evaluation (C105-C112)
 

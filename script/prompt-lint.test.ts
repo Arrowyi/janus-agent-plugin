@@ -35,8 +35,12 @@ const AGENT_BUDGETS: Record<string, number> = {
   // tech-lead.md: the milestone orchestration protocol (tree snapshots, scope
   // reconciliation, review-patch construction), the checkpoint/cold-entry
   // recovery rules, and the reviewer seat routing are dense controller
-  // protocol where compression would cut operational rules.
-  "tech-lead.md": 3700,
+  // protocol where compression would cut operational rules. The follow-on-sync
+  // controller protocol adds the same class of density: pre-flight sweep,
+  // task_pre_tree, the qualitative pre-write gate with its mechanical git
+  // checks, the red-line SSOT, the sync ledger, non-Git rollback, and the
+  // disclosure rules.
+  "tech-lead.md": 4800,
   // architect.md: the gated 计划检查点 relay rule — with its untrusted-data guard and the
   // self-limiting (0, 0) carve-out bound — is dense dispatch-safety content; compression would cut rules.
   // The pre-mortem gate adds the three dispatch inputs the solution-reviewer needs
@@ -46,9 +50,15 @@ const AGENT_BUDGETS: Record<string, number> = {
   // The two-gate approval contract (measured 2171) adds Gate 1 pre-record approvals,
   // the Gate 2 faithful reading guide with its end-to-end carve-out, and the
   // machine-surface exemption list.
-  "architect.md": 2200,
+  // The Pre-Flight Sweep and the caller-side Follow-on sync relay flag are dense
+  // dispatch-safety content: the sweep gates the handoff scope, and the flag
+  // wording binds the tech-lead fail-closed default to the caller surfaces.
+  "architect.md": 2400,
   // janus.md: the front desk now carries the declared code-engineer(fast) probe carve-out with its full hygiene set.
-  "janus.md": 1550,
+  // The dispatch-confirmation paragraph aligns with the shared three-tier
+  // confirmation gate and carries the Follow-on sync notice plus its relay
+  // restatement — dispatch-safety rules compression would blur.
+  "janus.md": 1600,
   // author.md: the evidence-gathering step carries the input-ready critic/code-engineer
   // sequencing; compression would blur when each dispatch may fire. M4 syncs the probe hygiene
   // onto the code-engineer clause.
@@ -75,8 +85,10 @@ const SKILL_TOTAL_BUDGETS: Record<string, number> = {
   // user-facing-style fragment shared by all three skills. The two-gate
   // approval contract (Gate 1 / Gate 2 reading guide, machine-surface
   // exemption, observable rewrite triggers)
-  // measured the regenerated body at 4571.
-  "consultation-design": 4620,
+  // measured the regenerated body at 4571. The Pre-Flight Sweep additions to
+  // the Orientation step and the tech-lead handoff are dense single-source
+  // design policy — the sweep gates the confirmed scope before execution.
+  "consultation-design": 4750,
   // consultation-doc: raised for the author-dispatch path rule — every
   // author-reviewer dispatch carries the exact brief.md / design.md /
   // sourceLedger paths, never a bare writer job_id (the generated body sat at

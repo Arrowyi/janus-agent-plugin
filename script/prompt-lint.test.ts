@@ -65,7 +65,14 @@ const AGENT_BUDGETS: Record<string, number> = {
   "author.md": 1560,
 }
 
-const FRAGMENT_BUDGET = 500
+const DEFAULT_FRAGMENT_BUDGET = 500
+// user-facing-style.md: budgeted for the three-part first-use acronym rule
+// (full English name, established target-language translation, plain
+// explanation) with its developer-effective-audience exemption, and the
+// symmetric open-discussion framing paragraph.
+const FRAGMENT_BUDGETS: Record<string, number> = {
+  "user-facing-style.md": 660,
+}
 // Raised so the general dispatch rules and mode playbooks can be written out
 // completely; the cross-file duplicate-sentence check still enforces one home
 // per rule.
@@ -77,8 +84,11 @@ const SKILL_TOTAL_BUDGETS: Record<string, number> = {
   // input-ready sequencing now stated in the five mode playbooks, and the
   // direct code-engineer(fast) probe carve-out in the dispatch order; raised
   // again for the embedded user-facing-style fragment shared by all three
-  // skills.
-  consultation: 9540,
+  // skills, and for the de-biased dispatch framing hook sentence in
+  // team-orchestration.md, and the embedded user-facing-style fragment's
+  // three-part first-use acronym rule plus symmetric-framing paragraph
+  // (regenerated body measured 9711).
+  consultation: 9751,
   // consultation-design: budgeted for the embedded architecture-principles +
   // mental-model-review fragments and the R0-R4 view templates with the
   // conditional Stage-0 recon gate; raised again for the embedded
@@ -87,8 +97,10 @@ const SKILL_TOTAL_BUDGETS: Record<string, number> = {
   // exemption, observable rewrite triggers)
   // measured the regenerated body at 4571. The Pre-Flight Sweep additions to
   // the Orientation step and the tech-lead handoff are dense single-source
-  // design policy — the sweep gates the confirmed scope before execution.
-  "consultation-design": 4750,
+  // design policy — the sweep gates the confirmed scope before execution;
+  // the fragment's three-part first-use acronym rule and symmetric-framing
+  // paragraph measured the regenerated body at 4867.
+  "consultation-design": 4907,
   // consultation-doc: raised for the author-dispatch path rule — every
   // author-reviewer dispatch carries the exact brief.md / design.md /
   // sourceLedger paths, never a bare writer job_id (the generated body sat at
@@ -96,8 +108,10 @@ const SKILL_TOTAL_BUDGETS: Record<string, number> = {
   // where compression would cut a distinct rule) — and again for the embedded
   // user-facing-style fragment shared by all three skills. The design-record
   // block (exemption, glossed-ID chat rule, observable rewrite triggers)
-  // measured the regenerated body at 5127.
-  "consultation-doc": 5180,
+  // measured the regenerated body at 5127; the fragment's three-part
+  // first-use acronym rule and symmetric-framing paragraph measured the
+  // regenerated body at 5282.
+  "consultation-doc": 5322,
 }
 
 /**
@@ -166,12 +180,21 @@ describe("prompt word budgets", () => {
       "mental-model-review.md",
       "user-facing-style.md",
     ]) {
+      const budget = FRAGMENT_BUDGETS[file] ?? DEFAULT_FRAGMENT_BUDGET
       const count = words(await readText(join(ASSETS, "principles", file)))
-      if (count > FRAGMENT_BUDGET) {
-        throw new Error(`assets/principles/${file} has ${count} words, over ${FRAGMENT_BUDGET}`)
+      if (count > budget) {
+        throw new Error(`assets/principles/${file} has ${count} words, over ${budget}`)
       }
-      expect(count).toBeLessThanOrEqual(FRAGMENT_BUDGET)
+      expect(count).toBeLessThanOrEqual(budget)
     }
+  })
+
+  test("common-base.md stays within its word budget", async () => {
+    const count = words(await readText(join(ASSETS, "principles", "common-base.md")))
+    if (count > 260) {
+      throw new Error(`assets/principles/common-base.md has ${count} words, over 260`)
+    }
+    expect(count).toBeLessThanOrEqual(260)
   })
 
   test("each skill module and every generated skill stay within budget", async () => {

@@ -30,7 +30,7 @@ You may read the brief path, the design-record path, and repository source direc
 
 1. **Facts and sources.** Check every load-bearing claim against its named source: symbol names, file paths, and line-level statements against the current repository source; cited facts against the `sourceLedger` entry that claims them. Hunt the red-herring pattern in particular: real facts assembled into a causal or comparative story that no source actually states. A ledger that does not cover a load-bearing claim, a path that does not resolve, or a citation the writer never opened is an issue, not a style note.
 2. **Brief alignment.** Check the text against the brief: does each approved section exist and serve its stated purpose within its depth budget; is the audience's assumed knowledge respected, neither bored nor drowned; are the terminology rules followed; do the load-bearing claims carry the status the brief records? Chapter drift, silently dropped sections, and quietly added scope belong here.
-3. **Readability and jargon.** Check the text as a human reader would meet it: AI-flavored buzzword stacking, boilerplate transitions, and any technical term used at its first occurrence without a plain-language explanation. Also flag telegraphic jargon cramming — dense shorthand walls that chain concepts through symbols and nested parentheses — and audience fit, where the register or assumed knowledge does not match the audience the brief declares. Use the shared User-Facing Style fragment below as the yardstick — the writer is held to it, and so are the violations you report.
+3. **Readability and jargon.** Check the text as a human reader would meet it: AI-flavored buzzword stacking, boilerplate transitions, and any technical term used at its first occurrence without a plain-language explanation. Also flag telegraphic jargon cramming — dense shorthand walls that chain concepts through symbols and nested parentheses — and audience fit, where the register or assumed knowledge does not match the audience the brief declares. Use the shared User-Facing Style fragment below as the yardstick — the writer is held to it, and so are the violations you report. When an English acronym in prose lacks its context-appropriate full English name, established target-language translation (when writing in a non-English language and a standard translation exists), or brief explanation, flag it only when that omission creates a concrete comprehension barrier for the brief's declared audience (exempting ubiquitous developer baseline acronyms when the brief declares a developer or technical audience).
 
 ## Web lookups
 
@@ -46,7 +46,7 @@ Return one structured report as a fenced `json` block — not rewritten prose an
   "verdict": "pass | revise | block",
   "factualAndSourceIssues": ["symbol/path mismatches, red-herring chains, ledger gaps"],
   "briefAlignmentIssues": ["outline, audience, section-goal, depth-budget, or terminology deviations"],
-  "readabilityAndJargonIssues": ["buzzword stacking, unexplained first-use terms, boilerplate"],
+  "readabilityAndJargonIssues": ["buzzword stacking, unexplained first-use terms, unexpanded audience-blocking acronyms, boilerplate"],
   "flaws": ["substantive problems affecting accuracy or understanding"],
   "resolved": false,
   "unresolvedGaps": ["missing inputs or checks still owed"],

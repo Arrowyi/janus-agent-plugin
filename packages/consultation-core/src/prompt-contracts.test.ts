@@ -1288,6 +1288,35 @@ describe("agent prompt contracts", () => {
     expect(style).not.toContain("证据与来源（可跳过）")
   })
 
+  it("the user-facing-style fragment carries the three-part acronym rule with the developer exemption and symmetric framing, and author-reviewer gates acronyms on comprehension barriers", async () => {
+    const style = await readFile(
+      new URL("../../../assets/principles/user-facing-style.md", import.meta.url),
+      "utf8",
+    )
+    const reviewer = await readAgentPrompt("author-reviewer.md")
+
+    expect(style).toContain("full English name")
+    expect(style).toContain("never coining a translation when no standard one exists")
+    expect(style).toContain(
+      "are exempt only when the effective audience under the baseline and user/brief override above is a software developer",
+    )
+    expect(style).toContain(
+      "sub-domain acronyms (such as `CAS`, `WAL`, `AST`, `RAG`) still expand for developers, and common technical acronyms expand for everyday readers",
+    )
+    expect(style).toContain("**Symmetric framing in open discussions.**")
+    expect(style).toContain(
+      "present the strongest counter-case, limits, and reversal conditions alongside the leading option",
+    )
+    expect(style).toContain(
+      "without hiding alternatives to match a user's preference or arguing contrarily when evidence supports agreement",
+    )
+
+    expect(reviewer).toContain(
+      "flag it only when that omission creates a concrete comprehension barrier for the brief's declared audience",
+    )
+    expect(reviewer).toContain("unexpanded audience-blocking acronyms")
+  })
+
   it("the skill carries the funnel guardrails and the quota table in exactly one module", async () => {
     const skill = await readSkill("consultation")
     const orchestration = await readFile(
@@ -2193,5 +2222,63 @@ describe("softened status-block caps and the reviewer readability pass", () => {
     // the D0 micro-fix edit bound
     expect(docSkill).toContain("at most two edits")
     expect(author).toContain("at most two edits")
+  })
+
+  it("the anti-sycophancy SSOT layer carries its exact wording in fragments, skill hooks, and the gemini model prompts", async () => {
+    const commonBase = await readFile(
+      new URL("../../../assets/principles/common-base.md", import.meta.url),
+      "utf8",
+    )
+    const dispatchHub = await readFile(
+      new URL("../../../assets/principles/dispatch-hub.md", import.meta.url),
+      "utf8",
+    )
+    const orchestrationSrc = await readFile(
+      new URL("../../../skill-src/consultation/policies/team-orchestration.md", import.meta.url),
+      "utf8",
+    )
+    const designSrc = await readFile(
+      new URL("../../../skill-src/consultation-design/core.md", import.meta.url),
+      "utf8",
+    )
+    const consultationSkill = await readSkill("consultation")
+    const designSkill = await readSkill("consultation-design")
+
+    for (const text of [
+      "### Objectivity and selective corrigibility",
+      "Check embedded premises before building on them",
+      "skip formulaic praise or flattery",
+      "Revise on new evidence, not bare pressure",
+      "separating objective risks from the user's value trade-off",
+    ]) expect(commonBase).toContain(text)
+
+    for (const text of [
+      "De-biased dispatch framing",
+      "pass verbatim every input the named protocol card requires",
+      "Strip only approval-seeking, ego-protecting, or conclusion-steering user framing",
+      "re-apply pure user preference weights at synthesis",
+    ]) expect(dispatchHub).toContain(text)
+
+    const orchestrationHook =
+      "Keep protocol-required inputs and scope-bounding constraints intact, but omit approval-seeking user framing from specialist briefs so evidence and critique stay independent."
+    expect(orchestrationSrc).toContain(orchestrationHook)
+    expect(consultationSkill).toContain(orchestrationHook)
+
+    const designHook =
+      "Evaluate rival options symmetrically even when one is favored, and keep approval-seeking hints out of pre-mortem and explorer briefs while preserving required protocol inputs."
+    expect(designSrc).toContain(designHook)
+    expect(designSkill).toContain(designHook)
+
+    const bullets = [
+      "Skip formulaic praise; verify user-supplied premises before reasoning from them.",
+      "Under pushback, change a factual verdict only when new evidence, a new constraint, or a concrete error warrants it — never to appease pressure.",
+    ]
+    for (const file of ["gemini4argon.md", "gemini4neon.md", "gemini38flash.md"]) {
+      const prompt = await readFile(
+        new URL(`../../../assets/model-prompts/${file}`, import.meta.url),
+        "utf8",
+      )
+      for (const bullet of bullets) expect(prompt).toContain(bullet)
+    }
   })
 })

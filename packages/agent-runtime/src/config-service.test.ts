@@ -32,7 +32,7 @@ describe("runConfigAction", () => {
 
   test("catalog by group number renders a field table with defaults", async () => {
     const out = await runConfigAction({ action: "catalog", key: "2" }, env)
-    expect(out).toContain("| `code_engineer_model` | \"opencode-go/glm-5.3\"")
+    expect(out).toContain("| `code_engineer_junior_model` | \"opencode-go/glm-5.3-flash\"")
     expect(out).toContain("默认")
     expect(await runConfigAction({ action: "catalog", key: "nope" }, env)).toStartWith("Error:")
   })
@@ -46,19 +46,19 @@ describe("runConfigAction", () => {
   })
 
   test("set previews without writing, then writes with apply", async () => {
-    const preview = await runConfigAction({ action: "set", key: "code_engineer_model", value: "acme/x" }, env)
+    const preview = await runConfigAction({ action: "set", key: "code_engineer_junior_model", value: "acme/x" }, env)
     expect(preview).toContain("尚未写入")
-    expect(preview).toContain('code_engineer_model: "opencode-go/glm-5.3" -> "acme/x"')
+    expect(preview).toContain('code_engineer_junior_model: "opencode-go/glm-5.3-flash" -> "acme/x"')
     expect(existsSync(configPath)).toBe(false)
 
-    const applied = await runConfigAction({ action: "set", key: "code_engineer_model", value: "acme/x", apply: true }, env)
+    const applied = await runConfigAction({ action: "set", key: "code_engineer_junior_model", value: "acme/x", apply: true }, env)
     expect(applied).toContain("已写入")
     expect(applied).toContain("回读校验: 通过")
     expect(applied).toContain(`rm "${configPath}"`)
-    expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ code_engineer_model: "acme/x" })
+    expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ code_engineer_junior_model: "acme/x" })
 
-    const got = await runConfigAction({ action: "get", key: "code_engineer_model" }, env)
-    expect(got).toBe('code_engineer_model = "acme/x"（用户设置）')
+    const got = await runConfigAction({ action: "get", key: "code_engineer_junior_model" }, env)
+    expect(got).toBe('code_engineer_junior_model = "acme/x"（用户设置）')
   })
 
   test("invalid values are refused even with apply", async () => {
@@ -86,10 +86,16 @@ describe("runConfigAction", () => {
     expect(out).toContain("下一轮对话即生效")
   })
 
-  test("two-tier documentation seats refuse a deep tier model", async () => {
-    const set = await runConfigAction({ action: "set", key: "tier_models.deep.author-reviewer", value: "a/b", apply: true }, env)
-    expect(set).toContain("tier_models.standard.author-reviewer")
-    expect(existsSync(configPath)).toBe(false)
+  test("validate reports removed legacy role keys with the seat replacements (QS1)", async () => {
+    await Bun.write(configPath, '{ "author_reviewer_model": "a/b" }')
+    const out = await runConfigAction({ action: "validate" }, env)
+    expect(out).toContain("author_reviewer_junior_model")
+    expect(out).toContain("author_reviewer_senior_model")
+  })
+
+  test("a deep tier model for a documentation seat is valid config (tier is a routing override)", async () => {
+    await Bun.write(configPath, '{ "tier_models": { "deep": { "author-reviewer-senior": "a/b" } } }')
+    expect(await runConfigAction({ action: "validate" }, env)).not.toContain("校验失败")
   })
 
   test("unknown keys keep the out-of-catalog refusal", async () => {

@@ -36,18 +36,22 @@ const ROLE_MODELS = [
   "consultant",
   "architect",
   "tech-lead",
-  "code-engineer",
-  "code-engineer-fast",
+  "code-engineer-junior",
+  "code-engineer-senior",
+  "code-reviewer-junior",
+  "code-reviewer-senior",
   "solution-reviewer",
   "author",
+  "author-writer-junior",
+  "author-writer-senior",
+  "author-reviewer-junior",
+  "author-reviewer-senior",
   "common-explorer",
   "consultant-analyst",
   "consultant-critic",
   "consultant-auditor",
-  "code-reviewer",
+  "code-engineer-fast",
   "code-engineer-compact",
-  "author-writer",
-  "author-reviewer",
   "delegate",
 ] as const
 
@@ -75,22 +79,26 @@ function fixturePluginConfig(overrides: Record<string, unknown> = {}): Record<st
     architect_model: "fixture/architect",
     tech_lead_model: "fixture/tech-lead",
     author_model: "fixture/author",
-    code_engineer_model: "fixture/code-engineer",
+    code_engineer_junior_model: "fixture/code-engineer-junior",
+    code_engineer_senior_model: "fixture/code-engineer-senior",
+    code_reviewer_junior_model: "fixture/code-reviewer-junior",
+    code_reviewer_senior_model: "fixture/code-reviewer-senior",
     solution_reviewer_model: "fixture/solution-reviewer",
     simple_model: "fixture/simple",
     common_explorer_model: "fixture/common-explorer",
     consultant_analyst_model: "fixture/consultant-analyst",
     consultant_critic_model: "fixture/consultant-critic",
     consultant_auditor_model: "fixture/consultant-auditor",
-    code_reviewer_model: "fixture/code-reviewer",
-    author_writer_model: "fixture/author-writer",
-    author_reviewer_model: "fixture/author-reviewer",
+    author_writer_junior_model: "fixture/author-writer-junior",
+    author_writer_senior_model: "fixture/author-writer-senior",
+    author_reviewer_junior_model: "fixture/author-reviewer-junior",
+    author_reviewer_senior_model: "fixture/author-reviewer-senior",
     writer_delegate_model: "fixture/delegate",
-    // Tier-routing fixture: a tier "fast" code-engineer dispatch binds
-    // `code-engineer-fast`, distinct from the agent-registered
-    // `code-engineer`, so the per-create-model gate can observe which id
-    // the host actually serves.
-    tier_models: { fast: { "code-engineer": "fixture/code-engineer-fast" } },
+    // Tier-routing fixture: a `tier: "fast"` `code-engineer-junior` dispatch
+    // binds `code-engineer-fast`, distinct from the agent-registered
+    // `code-engineer-junior`, so the per-create-model gate can observe which
+    // id the host actually serves.
+    tier_models: { fast: { "code-engineer-junior": "fixture/code-engineer-fast" } },
     install_skill: false,
     install_commands: false,
     memory_enabled: false,

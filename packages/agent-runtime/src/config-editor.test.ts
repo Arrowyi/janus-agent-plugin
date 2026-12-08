@@ -35,13 +35,13 @@ describe("planChange + applyChange", () => {
   test("creates a missing file and its directory", async () => {
     const state = await readConfigState(env)
     expect(state.exists).toBe(false)
-    const plan = planChange(state, { kind: "set", key: "code_engineer_model", value: "acme/code-engineer-x" })
+    const plan = planChange(state, { kind: "set", key: "code_engineer_junior_model", value: "acme/code-engineer-x" })
     expect(plan.errors).toEqual([])
     expect(plan.noop).toBe(false)
     const result = await applyChange(plan)
     expect(result.backupPath).toBeUndefined()
     const text = await readFile(configPath, "utf8")
-    expect(JSON.parse(text)).toEqual({ code_engineer_model: "acme/code-engineer-x" })
+    expect(JSON.parse(text)).toEqual({ code_engineer_junior_model: "acme/code-engineer-x" })
   })
 
   test("preserves comments and backs up the previous file", async () => {
@@ -61,10 +61,10 @@ describe("planChange + applyChange", () => {
   })
 
   test("nested routing keys create and prune their parents", async () => {
-    const set = planChange(await readConfigState(env), { kind: "set", key: "mode_models.design.code-reviewer", value: "acme/rev" })
+    const set = planChange(await readConfigState(env), { kind: "set", key: "mode_models.design.code-reviewer-senior", value: "acme/rev" })
     await applyChange(set)
-    expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ mode_models: { design: { "code-reviewer": "acme/rev" } } })
-    const unset = planChange(await readConfigState(env), { kind: "unset", key: "mode_models.design.code-reviewer" })
+    expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ mode_models: { design: { "code-reviewer-senior": "acme/rev" } } })
+    const unset = planChange(await readConfigState(env), { kind: "unset", key: "mode_models.design.code-reviewer-senior" })
     await applyChange(unset)
     expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({})
   })
@@ -78,6 +78,27 @@ describe("planChange + applyChange", () => {
     })
     await applyChange(planChange(await readConfigState(env), { kind: "unset", key: "team_caps.round_cap" }))
     expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({})
+  })
+
+  test("context_watermark reports effective defaults when unset and seeds its siblings on set", async () => {
+    // given — the block is absent
+    const state = await readConfigState(env)
+    expect(effectiveValue(state, ["context_watermark", "enabled"])).toEqual({ value: true, source: "default" })
+    expect(effectiveValue(state, ["context_watermark", "warn_tokens"])).toEqual({ value: 250_000, source: "default" })
+    expect(effectiveValue(state, ["context_watermark", "hard_ceiling_tokens"])).toEqual({ value: 350_000, source: "default" })
+
+    // when — one child is set
+    const plan = planChange(state, { kind: "set", key: "context_watermark.warn_tokens", value: "300000" })
+    expect(plan.errors).toEqual([])
+    await applyChange(plan)
+
+    // then — every sibling is materialized with the shipped value
+    expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({
+      context_watermark: { enabled: true, warn_tokens: 300_000, hard_ceiling_tokens: 350_000 },
+    })
+    const after = await readConfigState(env)
+    expect(effectiveValue(after, ["context_watermark", "warn_tokens"])).toEqual({ value: 300_000, source: "user" })
+    expect(effectiveValue(after, ["context_watermark", "hard_ceiling_tokens"])).toEqual({ value: 350_000, source: "user" })
   })
 
   test("tier_role_caps seeds all three tiers", async () => {
@@ -116,20 +137,21 @@ describe("planChange + applyChange", () => {
   test("unknown keys and bad values are refused", async () => {
     const state = await readConfigState(env)
     expect(planChange(state, { kind: "set", key: "bogus_key", value: "1" }).errors[0]).toContain("未知配置项")
-    expect(planChange(state, { kind: "set", key: "code_engineer_model", value: "no-provider" }).errors[0]).toContain("provider/model")
+    expect(planChange(state, { kind: "set", key: "code_engineer_junior_model", value: "no-provider" }).errors[0]).toContain("provider/model")
     expect(planChange(state, { kind: "set", key: "team_caps.round_cap", value: "1.5" }).errors[0]).toContain("整数")
   })
 
-  test("validateConfigText reports schema errors for unknown keys and two-tier deep entries", async () => {
+  test("validateConfigText reports schema errors for unknown keys and removed legacy role keys", async () => {
     expect(validateConfigText('{ "bogus_key": "a/b" }\n').errors.join("\n")).toContain("schema 校验失败")
-    const deep = validateConfigText('{ "tier_models": { "deep": { "author-writer": "c/d" } } }\n').errors.join("\n")
-    expect(deep).toContain("tier_models.standard.author-writer")
-    expect(validateConfigText('{ "code_engineer_model": "acme/x" }\n').errors).toEqual([])
+    const legacy = validateConfigText('{ "author_reviewer_model": "c/d" }\n').errors.join("\n")
+    expect(legacy).toContain("author_reviewer_senior_model")
+    expect(legacy).toContain("author_reviewer_junior_model")
+    expect(validateConfigText('{ "code_engineer_junior_model": "acme/x" }\n').errors).toEqual([])
   })
 
   test("setting the current value is a no-op", async () => {
-    await seed('{ "code_engineer_model": "acme/x" }\n')
-    const plan = planChange(await readConfigState(env), { kind: "set", key: "code_engineer_model", value: "acme/x" })
+    await seed('{ "code_engineer_junior_model": "acme/x" }\n')
+    const plan = planChange(await readConfigState(env), { kind: "set", key: "code_engineer_junior_model", value: "acme/x" })
     expect(plan.noop).toBe(true)
     await expect(applyChange(plan)).rejects.toThrow()
     const seeded = planChange(await readConfigState(env), { kind: "set", key: "team_caps.round_cap", value: "3" })
@@ -149,7 +171,7 @@ describe("planChange + applyChange", () => {
   })
 
   test("an unknown key can be unset to repair the file", async () => {
-    await seed('{ "old_field": 1, "code_engineer_model": "acme/x" }\n')
+    await seed('{ "old_field": 1, "code_engineer_junior_model": "acme/x" }\n')
     const state = await readConfigState(env)
     expect(state.errors.length).toBeGreaterThan(0)
     const plan = planChange(state, { kind: "unset", key: "old_field" })
@@ -159,7 +181,7 @@ describe("planChange + applyChange", () => {
   })
 
   test("reset empties the file and keeps a backup", async () => {
-    await seed('{ "code_engineer_model": "acme/x" }\n')
+    await seed('{ "code_engineer_junior_model": "acme/x" }\n')
     const result = await applyChange(planChange(await readConfigState(env), { kind: "reset" }))
     expect(await readFile(configPath, "utf8")).toBe("{}\n")
     expect(await readFile(result.backupPath ?? "", "utf8")).toContain("acme/x")
@@ -172,14 +194,14 @@ describe("effective values", () => {
     const state = await readConfigState(env)
     expect(effectiveValue(state, ["architect_model"])).toEqual({ value: "acme/judge", source: "inherited" })
     expect(effectiveValue(state, ["consultant_model"])).toEqual({ value: "acme/judge", source: "user" })
-    expect(effectiveValue(state, ["code_engineer_model"]).source).toBe("default")
-    expect(effectiveValue(state, ["tier_models", "fast", "code-engineer"]).value).toBe("opencode-go/glm-5.3-flash")
-    expect(effectiveValue(state, ["tier_models", "deep", "code-engineer"])).toEqual({ value: undefined, source: "unset" })
+    expect(effectiveValue(state, ["code_engineer_junior_model"]).source).toBe("default")
+    expect(effectiveValue(state, ["tier_models", "fast", "code-engineer-junior"])).toEqual({ value: undefined, source: "unset" })
+    expect(effectiveValue(state, ["tier_models", "deep", "code-engineer-senior"])).toEqual({ value: undefined, source: "unset" })
     expect(effectiveValue(state, ["writer_delegate_agent"]).source).toBe("unset")
   })
 
   test("userSetPaths lists leaf paths", () => {
-    const { raw } = validateConfigText('{ "code_engineer_model": "a/b", "mode_models": { "doc": { "author-writer": "a/c" } }, "model_prompts": { "glm53": "" } }')
-    expect(userSetPaths(raw)).toEqual([["code_engineer_model"], ["mode_models", "doc", "author-writer"], ["model_prompts", "glm53"]])
+    const { raw } = validateConfigText('{ "code_engineer_junior_model": "a/b", "mode_models": { "doc": { "author-writer-senior": "a/c" } }, "model_prompts": { "glm53": "" } }')
+    expect(userSetPaths(raw)).toEqual([["code_engineer_junior_model"], ["mode_models", "doc", "author-writer-senior"], ["model_prompts", "glm53"]])
   })
 })

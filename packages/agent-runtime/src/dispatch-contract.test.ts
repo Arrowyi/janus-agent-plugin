@@ -144,7 +144,7 @@ function sampleAsk(overrides: Record<string, unknown> = {}): Record<string, unkn
     permission: "bash",
     patterns: ["ls"],
     age_ms: 0,
-    job_chain: [{ job_id: FAKE_JOB_ID, role: "code-engineer", session_id: FAKE_SESSION_ID }],
+    job_chain: [{ job_id: FAKE_JOB_ID, role: "code-engineer-junior", session_id: FAKE_SESSION_ID }],
     ...overrides,
   }
 }
@@ -154,7 +154,8 @@ describe("dispatch role constants", () => {
     expect(DISPATCH_ROLES).toEqual([
       "consultant", "tech-lead", "author", "simple",
       "common-explorer", "consultant-analyst", "consultant-critic", "consultant-auditor", "solution-reviewer",
-      "code-engineer", "code-reviewer", "author-writer", "author-reviewer",
+      "code-engineer-junior", "code-engineer-senior", "code-reviewer-junior", "code-reviewer-senior",
+      "author-writer-junior", "author-writer-senior", "author-reviewer-junior", "author-reviewer-senior",
     ])
     expect(PRODUCTION_WAIT_BUDGET_MS).toBe(1_800_000)
     expect(DEFAULT_WAIT_MS).toBe(PRODUCTION_WAIT_BUDGET_MS)
@@ -195,7 +196,7 @@ describe("journal record parsing", () => {
   })
 
   it("represents an undefined delegate model as explicit null", () => {
-    const parsed = assertOk(parseJournalRecord(makeJobSpec({ role: "author-writer", model_chain: [null] })))
+    const parsed = assertOk(parseJournalRecord(makeJobSpec({ role: "author-writer-senior", model_chain: [null] })))
     expect(parsed.kind).toBe("job-spec")
     if (parsed.kind === "job-spec") expect(parsed.model_chain).toEqual([null])
   })
@@ -239,6 +240,44 @@ describe("journal record parsing", () => {
     expect(assertError(parseJournalRecord({ ...receipt, session_id: undefined })).message).toContain("session_id")
     expect(assertError(parseJournalRecord({ ...receipt, message_id: undefined })).message).toContain("message_id")
     expect(assertError(parseJournalRecord({ ...makeAttemptReservation(), message_id: "not-msg-prefixed" })).message).toContain("message_id")
+  })
+})
+
+describe("legacy journal read normalization (QS2)", () => {
+  it("maps a legacy job-spec role + fast tier to the junior seat", () => {
+    for (const [legacy, junior] of [
+      ["code-engineer", "code-engineer-junior"],
+      ["code-reviewer", "code-reviewer-junior"],
+      ["author-writer", "author-writer-junior"],
+      ["author-reviewer", "author-reviewer-junior"],
+    ] as const) {
+      const parsed = assertOk(parseJournalRecord(makeJobSpec({ role: legacy, tier: "fast" })))
+      expect(parsed.kind).toBe("job-spec")
+      if (parsed.kind === "job-spec") expect(parsed.role).toBe(junior)
+    }
+  })
+
+  it("maps a legacy job-spec role with standard/deep/absent tier to the senior seat", () => {
+    for (const [legacy, senior] of [
+      ["code-engineer", "code-engineer-senior"],
+      ["code-reviewer", "code-reviewer-senior"],
+      ["author-writer", "author-writer-senior"],
+      ["author-reviewer", "author-reviewer-senior"],
+    ] as const) {
+      for (const tier of ["standard", "deep", undefined] as const) {
+        const parsed = assertOk(parseJournalRecord(makeJobSpec({ role: legacy, ...(tier === undefined ? {} : { tier }) })))
+        expect(parsed.kind).toBe("job-spec")
+        if (parsed.kind === "job-spec") expect(parsed.role).toBe(senior)
+      }
+    }
+  })
+
+  it("does not normalize non-job-spec records or canonical roles", () => {
+    // Non-job-spec records are never normalized: a stray `role` on a
+    // reservation is not stripped, so strict parsing rejects it.
+    assertError(parseJournalRecord(makeAttemptReservation({ role: "code-engineer" })))
+    const canonical = assertOk(parseJournalRecord(makeJobSpec({ role: "code-engineer-junior", tier: "standard" })))
+    if (canonical.kind === "job-spec") expect(canonical.role).toBe("code-engineer-junior")
   })
 })
 
@@ -453,7 +492,7 @@ describe("permission reply args and pending-ask schemas", () => {
 describe("continue and wait args", () => {
   it("accepts valid continue args and rejects bad values", () => {
     expect(assertOk(parseContinueArgs({ session_id: FAKE_SESSION_ID, prompt: "apply the fix" })).role).toBeUndefined()
-    expect(assertOk(parseContinueArgs({ session_id: FAKE_SESSION_ID, prompt: "apply the fix", role: "author-writer" })).role).toBe("author-writer")
+    expect(assertOk(parseContinueArgs({ session_id: FAKE_SESSION_ID, prompt: "apply the fix", role: "author-writer-senior" })).role).toBe("author-writer-senior")
     expect(assertError(parseContinueArgs({ session_id: "", prompt: "x" })).message).toContain("session_id")
     expect(assertError(parseContinueArgs({ session_id: FAKE_SESSION_ID, prompt: "x", role: "oracle" })).message).toContain("role")
     expect(assertError(parseContinueArgs({ session_id: FAKE_SESSION_ID })).message).toContain("prompt")

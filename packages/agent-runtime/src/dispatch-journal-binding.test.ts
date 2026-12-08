@@ -19,7 +19,7 @@ function session(id: string, overrides: Partial<HostSessionInfo> = {}): HostSess
     id,
     parentID: PARENT_ID,
     directory: DIRECTORY,
-    title: `${DISPATCH_MARKER}code-engineer`,
+    title: `${DISPATCH_MARKER}code-engineer-junior`,
     time: { created: 1, updated: 2 },
     ...overrides,
   }
@@ -29,8 +29,8 @@ function jobSpec(overrides: Partial<JobSpec> = {}): JobSpec {
   return {
     v: 1,
     kind: "job-spec",
-    role: "code-engineer",
-    agent_name: "code-engineer",
+    role: "code-engineer-junior",
+    agent_name: "code-engineer-junior",
     model_chain: ["opencode/glm-5.3"],
     prompt: "do the work",
     parent_id: PARENT_ID,
@@ -82,7 +82,7 @@ describe("journal binding", () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.value.jobID).toBe(JOB_ID)
-    expect(result.value.spec.role).toBe("code-engineer")
+    expect(result.value.spec.role).toBe("code-engineer-junior")
     expect(result.value.children).toEqual([])
   })
 

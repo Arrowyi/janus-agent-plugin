@@ -10,11 +10,17 @@ import {
   ROLE_CAPABILITY_INTENTS,
   ROLE_DESCRIPTIONS,
   computeProjectId,
+  isAuthorReviewerRole,
+  isAuthorWriterRole,
+  isCodeEngineerRole,
+  isCodeReviewerRole,
+  resolveAgentRoleMap,
   resolveAuthorStateDir,
   resolveCapabilityDirPatterns,
   resolveDesignStateDir,
   resolveJournalStateDir,
   resolveLedgerStateDir,
+  resolveRoleRegistrations,
   resolveSimpleWorkspaceDir,
   type AgentRoleKey,
   type CapabilityDir,
@@ -65,16 +71,20 @@ function expectEditRules(role: AgentRoleKey, expected: readonly CapabilityRule[]
 }
 
 describe("role specs", () => {
-  it("owns all 15 role keys", () => {
-    expect(AGENT_ROLES).toHaveLength(15)
+  it("owns all 19 role keys", () => {
+    expect(AGENT_ROLES).toHaveLength(19)
     expect([...AGENT_ROLES].map(String).sort()).toEqual(
       [
         "architect",
         "author",
-        "author-reviewer",
-        "author-writer",
-        "code-engineer",
-        "code-reviewer",
+        "author-reviewer-junior",
+        "author-reviewer-senior",
+        "author-writer-junior",
+        "author-writer-senior",
+        "code-engineer-junior",
+        "code-engineer-senior",
+        "code-reviewer-junior",
+        "code-reviewer-senior",
         "common-explorer",
         "consultant",
         "consultant-analyst",
@@ -92,6 +102,82 @@ describe("role specs", () => {
     for (const role of AGENT_ROLES) {
       expect(typeof ROLE_DESCRIPTIONS[role]).toBe("string")
       expect(ROLE_DESCRIPTIONS[role].length).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe("resolveRoleRegistrations", () => {
+  it("registers all 19 roles in family order, enabled by default", () => {
+    const registrations = resolveRoleRegistrations(CONFIG)
+    expect(registrations.map((registration) => registration.role)).toEqual([...AGENT_ROLES])
+    expect(registrations.every((registration) => registration.enabled)).toBe(true)
+  })
+
+  it("pins the serving mode and step cap per role", () => {
+    const modeOf = (role: AgentRoleKey): string =>
+      resolveRoleRegistrations(CONFIG).find((registration) => registration.role === role)!.mode
+    for (const role of ["janus", "simple", "tech-lead"] as const) expect(modeOf(role)).toBe("all")
+    for (const role of ["consultant", "architect", "author"] as const) expect(modeOf(role)).toBe("primary")
+    for (const role of AGENT_ROLES) {
+      if (["janus", "simple", "tech-lead", "consultant", "architect", "author"].includes(role)) continue
+      expect(modeOf(role)).toBe("subagent")
+    }
+    const stepsOf = (role: AgentRoleKey): number | undefined =>
+      resolveRoleRegistrations(CONFIG).find((registration) => registration.role === role)!.steps
+    for (const seat of ["code-engineer-junior", "code-engineer-senior", "author-writer-junior", "author-writer-senior"] as const) {
+      expect(stepsOf(seat)).toBe(CONFIG.subagent_steps)
+    }
+    expect(
+      resolveRoleRegistrations(CONFIG).filter(
+        (registration) =>
+          !["code-engineer-junior", "code-engineer-senior", "author-writer-junior", "author-writer-senior"].includes(registration.role) &&
+          registration.steps !== undefined,
+      ),
+    ).toEqual([])
+  })
+
+  it("disables both bundled author-writer seats when writer_delegate_agent is configured", () => {
+    const delegated = JanusPluginConfigSchema.parse({ writer_delegate_agent: "host-writer" })
+    const registrations = resolveRoleRegistrations(delegated)
+    for (const role of ["author-writer-junior", "author-writer-senior"] as const) {
+      expect(registrations.find((registration) => registration.role === role)!.enabled).toBe(false)
+    }
+    expect(registrations.find((registration) => registration.role === "janus")!.enabled).toBe(true)
+  })
+})
+
+describe("resolveAgentRoleMap", () => {
+  it("maps every configured agent name to its canonical role", () => {
+    const roleMap = resolveAgentRoleMap(CONFIG)
+    for (const registration of resolveRoleRegistrations(CONFIG)) {
+      expect(roleMap.get(registration.agentName)).toBe(registration.role)
+    }
+    expect(roleMap.size).toBe(AGENT_ROLES.length)
+  })
+
+  it("maps a configured writer_delegate_agent to author-writer-senior", () => {
+    const roleMap = resolveAgentRoleMap(JanusPluginConfigSchema.parse({ writer_delegate_agent: "host-writer" }))
+    expect(roleMap.get("host-writer")).toBe("author-writer-senior")
+    expect(roleMap.size).toBe(AGENT_ROLES.length + 1)
+  })
+})
+
+describe("role-group predicates", () => {
+  it("matches exactly the roles of their split group", () => {
+    const groupOf = (role: AgentRoleKey): string[] => {
+      const group = role.replace(/-(junior|senior)$/, "")
+      const flags: ReadonlyArray<readonly [string, (r: AgentRoleKey) => boolean]> = [
+        ["code-engineer", isCodeEngineerRole],
+        ["code-reviewer", isCodeReviewerRole],
+        ["author-writer", isAuthorWriterRole],
+        ["author-reviewer", isAuthorReviewerRole],
+      ]
+      return flags.filter(([, predicate]) => predicate(role)).map(([name]) => name)
+    }
+    for (const role of AGENT_ROLES) {
+      const split = /^(code-engineer|code-reviewer|author-writer|author-reviewer)-(junior|senior)$/.exec(role)
+      const expectedGroup = split?.[1]
+      expect(groupOf(role)).toEqual(expectedGroup === undefined ? [] : [expectedGroup])
     }
   })
 })
@@ -240,7 +326,7 @@ describe("shared rule constants", () => {
   })
 })
 
-describe("journal dir final denies (all 15 roles)", () => {
+describe("journal dir final denies (all 19 roles)", () => {
   const journalPatterns = [`${resolveJournalStateDir(ENV)}/*`]
 
   for (const role of AGENT_ROLES) {
@@ -369,78 +455,82 @@ describe("matrix: simple", () => {
   })
 })
 
-describe("matrix: code-engineer", () => {
-  it("allows workspace edits", () => {
-    expect(intentFor("code-engineer").workspaceEdit.effect).toBe("allow")
-    expect(intentFor("code-engineer").workspaceEdit.rules ?? []).toEqual([])
-  })
+describe("matrix: code-engineer seats", () => {
+  for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+    it(`${role} allows workspace edits`, () => {
+      expect(intentFor(role).workspaceEdit.effect).toBe("allow")
+      expect(intentFor(role).workspaceEdit.rules ?? []).toEqual([])
+    })
 
-  it("denies external access except the shared tmpdir read+edit allow", () => {
-    const intent = intentFor("code-engineer")
-    expect(intent.external.effect).toBe("deny")
-    expectGrants("code-engineer", [
-      { dir: "shared-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
-    ])
-    const tmp = tmpdir()
-    // Derive the expected scopes from the same inputs as the implementation so
-    // the assertion stays portable across hosts whose tmpdir aliases collapse.
-    const expectedScopes = [
-      ...new Set([
-        `${tmp}/opencode`,
-        `${realpathSync(tmp)}/opencode`,
-        "/tmp/opencode",
-        "/private/tmp/opencode",
-      ]),
-    ].map((scopeDir) => `${scopeDir}/**`)
-    expect(resolveCapabilityDirPatterns("shared-tmpdir", CONTEXT)).toEqual(expectedScopes)
-  })
+    it(`${role} denies external access except the shared tmpdir read+edit allow`, () => {
+      const intent = intentFor(role)
+      expect(intent.external.effect).toBe("deny")
+      expectGrants(role, [
+        { dir: "shared-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
+      ])
+      const tmp = tmpdir()
+      // Derive the expected scopes from the same inputs as the implementation so
+      // the assertion stays portable across hosts whose tmpdir aliases collapse.
+      const expectedScopes = [
+        ...new Set([
+          `${tmp}/opencode`,
+          `${realpathSync(tmp)}/opencode`,
+          "/tmp/opencode",
+          "/private/tmp/opencode",
+        ]),
+      ].map((scopeDir) => `${scopeDir}/**`)
+      expect(resolveCapabilityDirPatterns("shared-tmpdir", CONTEXT)).toEqual(expectedScopes)
+    })
 
-  it("allows shell minus CODE_ENGINEER_BASH_DENY_RULES, denies subagent/dispatch/memory, inherits webfetch", () => {
-    const intent = intentFor("code-engineer")
-    expect(intent.shell.effect).toBe("allow")
-    expect(intent.shell.rules).toHaveLength(Object.keys(CODE_ENGINEER_BASH_DENY_RULES).length)
-    for (const [pattern, effect] of Object.entries(CODE_ENGINEER_BASH_DENY_RULES)) {
-      expect(literalRule("code-engineer", pattern)?.effect).toBe(effect)
-    }
-    expect(intent.subagent).toBe("deny")
-    expect(intent.webfetch).toBe("inherit")
-    expect(intent.dispatch).toBe("deny")
-    expect(intent.memory).toBe("deny")
-  })
+    it(`${role} allows shell minus CODE_ENGINEER_BASH_DENY_RULES, denies subagent/dispatch/memory, inherits webfetch`, () => {
+      const intent = intentFor(role)
+      expect(intent.shell.effect).toBe("allow")
+      expect(intent.shell.rules).toHaveLength(Object.keys(CODE_ENGINEER_BASH_DENY_RULES).length)
+      for (const [pattern, effect] of Object.entries(CODE_ENGINEER_BASH_DENY_RULES)) {
+        expect(literalRule(role, pattern)?.effect).toBe(effect)
+      }
+      expect(intent.subagent).toBe("deny")
+      expect(intent.webfetch).toBe("inherit")
+      expect(intent.dispatch).toBe("deny")
+      expect(intent.memory).toBe("deny")
+    })
+  }
 })
 
-describe("matrix: author-writer", () => {
-  it("denies workspace edits except the writer roots allow", () => {
-    const intent = intentFor("author-writer")
-    expect(intent.workspaceEdit.effect).toBe("deny")
-    expect(editDirRule("author-writer", "writer-roots")).toEqual({
-      target: { kind: "dir", dir: "writer-roots" },
-      effect: "allow",
+describe("matrix: author-writer seats", () => {
+  for (const role of ["author-writer-junior", "author-writer-senior"] as const) {
+    it(`${role} denies workspace edits except the writer roots allow`, () => {
+      const intent = intentFor(role)
+      expect(intent.workspaceEdit.effect).toBe("deny")
+      expect(editDirRule(role, "writer-roots")).toEqual({
+        target: { kind: "dir", dir: "writer-roots" },
+        effect: "allow",
+      })
+      expectEditRules(role, [
+        { target: { kind: "dir", dir: "writer-roots" }, effect: "allow" },
+      ])
+      expect(resolveCapabilityDirPatterns("writer-roots", CONTEXT)).toEqual(
+        CONFIG.writer_docs_roots.map((root) => `${root}/**`),
+      )
     })
-    expectEditRules("author-writer", [
-      { target: { kind: "dir", dir: "writer-roots" }, effect: "allow" },
-    ])
-    expect(resolveCapabilityDirPatterns("writer-roots", CONTEXT)).toEqual(
-      CONFIG.writer_docs_roots.map((root) => `${root}/**`),
-    )
-  })
 
-  it("denies external access except author-dir read allow / edit deny", () => {
-    const intent = intentFor("author-writer")
-    expect(intent.external.effect).toBe("deny")
-    expectGrants("author-writer", [
-      { dir: "author", externalDirectory: "allow", read: "allow", edit: "deny" },
-    ])
-  })
+    it(`${role} denies external access except author-dir read allow / edit deny`, () => {
+      const intent = intentFor(role)
+      expect(intent.external.effect).toBe("deny")
+      expectGrants(role, [
+        { dir: "author", externalDirectory: "allow", read: "allow", edit: "deny" },
+      ])
+    })
 
-  it("denies shell/subagent/dispatch/memory and allows webfetch", () => {
-    const intent = intentFor("author-writer")
-    expect(intent.shell.effect).toBe("deny")
-    expect(intent.subagent).toBe("deny")
-    expect(intent.webfetch).toBe("allow")
-    expect(intent.dispatch).toBe("deny")
-    expect(intent.memory).toBe("deny")
-  })
+    it(`${role} denies shell/subagent/dispatch/memory and allows webfetch`, () => {
+      const intent = intentFor(role)
+      expect(intent.shell.effect).toBe("deny")
+      expect(intent.subagent).toBe("deny")
+      expect(intent.webfetch).toBe("allow")
+      expect(intent.dispatch).toBe("deny")
+      expect(intent.memory).toBe("deny")
+    })
+  }
 })
 
 describe("matrix: read-only research leaves", () => {
@@ -467,8 +557,8 @@ describe("matrix: read-only research leaves", () => {
 })
 
 describe("matrix: reviewer seats", () => {
-  it("solution-reviewer and code-reviewer add design read allow / edit deny", () => {
-    for (const role of ["solution-reviewer", "code-reviewer"] as const) {
+  it("solution-reviewer and both code-reviewer seats add design read allow / edit deny", () => {
+    for (const role of ["solution-reviewer", "code-reviewer-junior", "code-reviewer-senior"] as const) {
       const intent = intentFor(role)
       expect(intent.workspaceEdit.effect).toBe("deny")
       expect(intent.external.effect).toBe("deny")
@@ -483,18 +573,20 @@ describe("matrix: reviewer seats", () => {
     }
   })
 
-  it("author-reviewer adds author + design read allow / edit deny", () => {
-    const intent = intentFor("author-reviewer")
-    expect(intent.workspaceEdit.effect).toBe("deny")
-    expect(intent.external.effect).toBe("deny")
-    expect(intent.shell.effect).toBe("deny")
-    expect(intent.subagent).toBe("deny")
-    expect(intent.webfetch).toBe("allow")
-    expect(intent.dispatch).toBe("deny")
-    expect(intent.memory).toBe("deny")
-    expectGrants("author-reviewer", [
-      { dir: "author", externalDirectory: "allow", read: "allow", edit: "deny" },
-      { dir: "design", externalDirectory: "allow", read: "allow", edit: "deny" },
-    ])
+  it("both author-reviewer seats add author + design read allow / edit deny", () => {
+    for (const role of ["author-reviewer-junior", "author-reviewer-senior"] as const) {
+      const intent = intentFor(role)
+      expect(intent.workspaceEdit.effect).toBe("deny")
+      expect(intent.external.effect).toBe("deny")
+      expect(intent.shell.effect).toBe("deny")
+      expect(intent.subagent).toBe("deny")
+      expect(intent.webfetch).toBe("allow")
+      expect(intent.dispatch).toBe("deny")
+      expect(intent.memory).toBe("deny")
+      expectGrants(role, [
+        { dir: "author", externalDirectory: "allow", read: "allow", edit: "deny" },
+        { dir: "design", externalDirectory: "allow", read: "allow", edit: "deny" },
+      ])
+    }
   })
 })

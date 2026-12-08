@@ -22,13 +22,13 @@ import {
   createKeyedMutex,
   createPendingAsksProbe,
   createSystemClock,
+  ensureStateDirs,
   loadPluginConfig,
 } from "@janus-agent/agent-runtime"
 
 import {
   applyAgentDefinitions,
   buildAgentDefinitions,
-  ensureStateDirs,
   type AgentEditorPort,
 } from "./agent-transform.ts"
 import {
@@ -120,8 +120,12 @@ export async function runSetup(
   }
 
   const definitions = await buildAgentDefinitions({ pluginConfig, namespace, directory, env })
+  const codingLaneAgentNames = new Set([
+    pluginConfig.code_engineer_junior_agent,
+    pluginConfig.code_engineer_senior_agent,
+  ])
   const agentRegistration = await ctx.agent.transform((editor) =>
-    applyAgentDefinitions(editor, definitions, pluginConfig.code_engineer_agent),
+    applyAgentDefinitions(editor, definitions, codingLaneAgentNames),
   )
 
   // MCP: the janus-memory local server, resolved once for the whole setup.

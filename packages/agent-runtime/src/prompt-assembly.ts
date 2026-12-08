@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises"
 import { resolveAsset } from "./asset-paths.ts"
 import {
   normalizeWriterDocsRoots,
+  resolveContextWatermarkConfig,
   resolveCostGuardUsd,
   resolveRoleModel,
   resolveTeamCaps,
@@ -225,22 +226,25 @@ const DISPATCH_JOB_TOOLS_LINE =
 const AUTHOR_WRITER_SESSION_LINE =
   " In doc mode, store the first author-writer dispatch envelope's `session_id` as `writer_session_id` in the brief and use `janus_dispatch_continue` for that document's maintenance edits (one writer session per document, no cross-document reuse); on a lost, foreign, or busy writer session, wait or make a fresh dispatch with the brief and update the stored id."
 
-/** Tier lists for the tier-routed seats rendered into runtime bindings. */
-const DOC_SEAT_TIERS: readonly ConfigTier[] = ["fast", "standard"]
-const CODING_SEAT_TIERS: readonly ConfigTier[] = ["fast", "standard", "deep"]
+/** The two single-model seats every split role family carries. */
+export type RoleSeat = "junior" | "senior"
+
+const SEAT_LABEL: Readonly<Record<RoleSeat, string>> = {
+  junior: "junior",
+  senior: "senior",
+}
 
 /**
- * The resolved model of a tier-routed seat at each tier, rendered for runtime
- * bindings so prompts name tiers while the bindings name models.
+ * The context-watermark policy line shared by the three dispatch controllers
+ * (tech-lead, janus, architect): the active thresholds, or the explicit
+ * DISABLED state so a controller knows automatic watermark checkpoints are off.
  */
-function tierModelList(
-  pluginConfig: JanusPluginConfig,
-  role: "author-writer" | "author-reviewer" | "code-reviewer" | "code-engineer",
-  tiers: readonly ConfigTier[],
-): string {
-  return tiers
-    .map((tier) => `${tier} \`${resolveRoleModel(pluginConfig, role, { tier })}\``)
-    .join(", ")
+function contextWatermarkLine(pluginConfig: JanusPluginConfig): string {
+  const watermark = resolveContextWatermarkConfig(pluginConfig)
+  if (!watermark.enabled) {
+    return "- Context watermark: DISABLED by configuration — automatic watermark checkpoints are inactive"
+  }
+  return `- Context watermark: warn at ${watermark.warn_tokens} tokens (a \`[context-watermark: ...]\` return marker); code-engineer hard ceiling at ${watermark.hard_ceiling_tokens} tokens`
 }
 
 /**
@@ -275,11 +279,10 @@ export function buildSimpleRuntimeBindings(
 
 /**
  * The tech-lead's runtime bindings: its own model, the two reviewer seats it
- * dispatches (per-milestone patches and the plan/final gates) and the coder
- * seat, each tier-routed through resolveRoleModel, the dynamic
- * escalation path back to the architect, the design record it plans beside,
- * and the job-tool discipline. No memory namespace and no ledger (coding
- * sessions keep state in plan.md, not consultation memory).
+ * dispatches (per-milestone patches and the plan/final gates) and the two coder
+ * seats, the dynamic escalation path back to the architect, the design record
+ * it plans beside, and the job-tool discipline. No memory namespace and no
+ * ledger (coding sessions keep state in plan.md, not consultation memory).
  */
 export function buildTechLeadRuntimeBindings(
   pluginConfig: JanusPluginConfig,
@@ -288,13 +291,23 @@ export function buildTechLeadRuntimeBindings(
 ): string {
   const modelLine = `- Tech-lead model: \`${resolveRoleModel(pluginConfig, "tech-lead")}\``
 
-  const reviewerLine = pluginConfig.code_reviewer_enabled
-    ? `- Milestone reviewer: \`${pluginConfig.code_reviewer_agent}\` (${tierModelList(pluginConfig, "code-reviewer", CODING_SEAT_TIERS)}) — the dispatch \`tier\` picks the model; \`protocol: "code_plan_review"\` with \`reviews_job_ids\` for every completed milestone's patch`
-    : "- Milestone reviewer: code-reviewer DISABLED by configuration"
+  const reviewerLines = [
+    pluginConfig.code_reviewer_junior_enabled
+      ? `- Junior milestone reviewer: \`${pluginConfig.code_reviewer_junior_agent}\` (\`${resolveRoleModel(pluginConfig, "code-reviewer-junior")}\`) — \`protocol: "code_plan_review"\` with \`reviews_job_ids\` for junior milestones' patches`
+      : "- Junior milestone reviewer: code-reviewer-junior DISABLED by configuration",
+    pluginConfig.code_reviewer_senior_enabled
+      ? `- Senior milestone reviewer: \`${pluginConfig.code_reviewer_senior_agent}\` (\`${resolveRoleModel(pluginConfig, "code-reviewer-senior")}\`) — \`protocol: "code_plan_review"\` with \`reviews_job_ids\` for senior milestones' patches and any >120 KB patch`
+      : "- Senior milestone reviewer: code-reviewer-senior DISABLED by configuration",
+  ]
 
-  const coderLine = pluginConfig.code_engineer_enabled
-    ? `- Code engineer: \`${pluginConfig.code_engineer_agent}\` (${tierModelList(pluginConfig, "code-engineer", CODING_SEAT_TIERS)}) — the dispatch \`tier\` picks the model`
-    : "- Code engineer: code-engineer DISABLED by configuration"
+  const coderLines = [
+    pluginConfig.code_engineer_junior_enabled
+      ? `- Junior code engineer: \`${pluginConfig.code_engineer_junior_agent}\` (\`${resolveRoleModel(pluginConfig, "code-engineer-junior")}\`) — L1/L2 milestones, mechanical coding, and unit tests`
+      : "- Junior code engineer: code-engineer-junior DISABLED by configuration",
+    pluginConfig.code_engineer_senior_enabled
+      ? `- Senior code engineer: \`${pluginConfig.code_engineer_senior_agent}\` (\`${resolveRoleModel(pluginConfig, "code-engineer-senior")}\`) — L3 core logic and its red-green tests`
+      : "- Senior code engineer: code-engineer-senior DISABLED by configuration",
+  ]
   const solutionLine = pluginConfig.solution_reviewer_enabled
     ? `- Solution reviewer: \`${pluginConfig.solution_reviewer_agent}\` (\`${resolveRoleModel(pluginConfig, "solution-reviewer")}\`) — \`protocol: "design_premortem"\` for the architect's one-way decisions and \`protocol: "code_plan_review"\` for both \`stage: "plan"\` (before implementation) and \`stage: "final"\` (the integrated diff)`
     : "- Solution reviewer: solution-reviewer DISABLED by configuration"
@@ -305,11 +318,12 @@ export function buildTechLeadRuntimeBindings(
 
   const lines = [
     modelLine,
-    reviewerLine,
-    coderLine,
+    ...reviewerLines,
+    ...coderLines,
     solutionLine,
     architectLine,
     designLine,
+    contextWatermarkLine(pluginConfig),
     DISPATCH_JOB_TOOLS_LINE,
   ]
   return `## Runtime Bindings (injected by ${hostLabel})\n${lines.join("\n")}`
@@ -341,9 +355,9 @@ export function buildJanusRuntimeBindings(
   const codeEngineerLine = pluginConfig.tech_lead_enabled
     ? `- \`tech-lead\` (agent \`${pluginConfig.tech_lead_agent}\`, \`${resolveRoleModel(pluginConfig, "tech-lead")}\`) — bugs, features, refactors, tests, repo work; dispatch via \`janus_dispatch\` (role="tech-lead")`
     : "- Coding entry: tech-lead DISABLED by configuration"
-  const codeProbeLine = pluginConfig.code_engineer_enabled
-    ? `- \`code-engineer\` (agent \`${pluginConfig.code_engineer_agent}\`, \`${resolveRoleModel(pluginConfig, "code-engineer", { tier: "fast" })}\`) — zero-persistent-change probes and executable spot-checks at \`tier: "fast"\`; dispatch via \`janus_dispatch\` (role="code-engineer")`
-    : "- Probe seat: code-engineer DISABLED by configuration"
+  const codeProbeLine = pluginConfig.code_engineer_junior_enabled
+    ? `- \`code-engineer-junior\` (agent \`${pluginConfig.code_engineer_junior_agent}\`, \`${resolveRoleModel(pluginConfig, "code-engineer-junior")}\`) — zero-persistent-change probes and executable spot-checks; dispatch via \`janus_dispatch\` (role="code-engineer-junior")`
+    : "- Probe seat: code-engineer-junior DISABLED by configuration"
   const architectLine = pluginConfig.architect_enabled
     ? `- \`architect\` (agent \`${pluginConfig.architect_agent}\`, \`${resolveRoleModel(pluginConfig, "architect")}\`) — architecture and system design from a one-sentence requirement; a primary entry the user selects (not dispatchable)`
     : "- Architecture entry: architect DISABLED by configuration"
@@ -367,6 +381,7 @@ export function buildJanusRuntimeBindings(
       : [
           `- Design state dir: \`${design.designStateDir}/${design.projectId}\` — read-only reference for checking \`plan.md\` on a \`tech-lead\` checkpoint relay; never edit \`design.md\` or \`plan.md\``,
         ]),
+    contextWatermarkLine(pluginConfig),
     dispatchLine,
   ]
   return lines.join("\n")
@@ -416,9 +431,9 @@ export function buildConsultantRuntimeBindings(
     ? `- Economical leaf: \`${pluginConfig.simple_agent}\` (\`${resolveRoleModel(pluginConfig, "simple")}\`) for bounded quick-answer tasks`
     : "- Economical leaf: simple DISABLED by configuration"
 
-  const codeProbeLine = pluginConfig.code_engineer_enabled
-    ? `- Executable probe: code-engineer \`${pluginConfig.code_engineer_agent}\` (\`${resolveRoleModel(pluginConfig, "code-engineer", { tier: "fast" })}\`) at \`tier: "fast"\` for one-off runs that leave no persistent file change`
-    : "- Executable probe: code-engineer DISABLED by configuration"
+  const codeProbeLine = pluginConfig.code_engineer_junior_enabled
+    ? `- Executable probe: code-engineer-junior \`${pluginConfig.code_engineer_junior_agent}\` (\`${resolveRoleModel(pluginConfig, "code-engineer-junior")}\`) for one-off runs that leave no persistent file change`
+    : "- Executable probe: code-engineer-junior DISABLED by configuration"
 
   const caps = resolveTeamCaps(pluginConfig)
   const tiers = resolveTierRoleCaps(pluginConfig)
@@ -453,19 +468,65 @@ export function buildConsultantRuntimeBindings(
 }
 
 /**
- * Build the runtime bindings block injected into the author-writer prompt:
- * its model, write mode (`scoped` with roots, `read-only` without), the
- * writable roots, the author state dir to read briefs from, the targeted
- * search budget, and the leaf rule (no bash, no dispatch, no memory).
+ * Build the runtime bindings block injected into a code-engineer seat prompt:
+ * the seat identity, its single model, and the leaf rule.
+ */
+export function buildCodeEngineerRuntimeBindings(
+  pluginConfig: JanusPluginConfig,
+  seat: RoleSeat,
+  hostLabel: string = DEFAULT_HOST_LABEL,
+): string {
+  const role = seat === "junior" ? "code-engineer-junior" : "code-engineer-senior"
+  const scope =
+    seat === "junior"
+      ? "L1/L2 spec-complete modules, CRUD/schema/glue code, unit tests from a scenario checklist, batch mechanical coding, and one-off probes"
+      : "L3 high-risk core logic — concurrency, idempotency, replay, transaction boundaries, auth, money, data deletion or migration, encryption — and its red-green failing-test proofs"
+  const lines = [
+    `- Seat: \`${role}\` (${SEAT_LABEL[seat]} Code Engineer) — ${scope}`,
+    `- Model: \`${resolveRoleModel(pluginConfig, role)}\` — this seat runs one model; a dispatch \`tier\` only routes an override`,
+    "- You are a leaf: do not dispatch another agent; report up instead.",
+  ]
+  return `## Runtime Bindings (injected by ${hostLabel})\n${lines.join("\n")}`
+}
+
+/**
+ * Build the runtime bindings block injected into a code-reviewer seat prompt:
+ * the seat identity, its single model, the design state dir read reference,
+ * and the leaf rule.
+ */
+export function buildCodeReviewerRuntimeBindings(
+  pluginConfig: JanusPluginConfig,
+  seat: RoleSeat,
+  designStateDir: string = resolveDesignStateDir(),
+  hostLabel: string = DEFAULT_HOST_LABEL,
+): string {
+  const role = seat === "junior" ? "code-reviewer-junior" : "code-reviewer-senior"
+  const lines = [
+    `- Seat: \`${role}\` (${SEAT_LABEL[seat]} Code Reviewer)`,
+    `- Model: \`${resolveRoleModel(pluginConfig, role)}\` — this seat runs one model`,
+    `- Design state dir (read-only reference): \`${designStateDir}\` — design records live here; read only the design.md path the dispatch names, never glob the directory`,
+    "- You are a leaf: no edits, no bash, no dispatch, no memory tools",
+  ]
+  return `## Runtime Bindings (injected by ${hostLabel})\n${lines.join("\n")}`
+}
+
+/**
+ * Build the runtime bindings block injected into an author-writer seat prompt:
+ * the seat identity, its single model, write mode (`scoped` with roots,
+ * `read-only` without), the writable roots, the author state dir to read
+ * briefs from, the targeted search budget, and the leaf rule (no bash, no
+ * dispatch, no memory).
  */
 export function buildAuthorWriterRuntimeBindings(
   pluginConfig: JanusPluginConfig,
+  seat: RoleSeat,
   authorStateDir: string,
   hostLabel: string = DEFAULT_HOST_LABEL,
 ): string {
+  const role = seat === "junior" ? "author-writer-junior" : "author-writer-senior"
   const roots = normalizeWriterDocsRoots(pluginConfig.writer_docs_roots)
 
-  const modelLine = `- Author-writer models: ${tierModelList(pluginConfig, "author-writer", DOC_SEAT_TIERS)} — the dispatch \`tier\` picks the seat; the same rules apply at both tiers`
+  const modelLine = `- Seat: \`${role}\` (${SEAT_LABEL[seat]} Author-Writer) — model \`${resolveRoleModel(pluginConfig, role)}\`; this seat runs one model`
 
   const modeLine =
     roots.length > 0
@@ -489,17 +550,19 @@ export function buildAuthorWriterRuntimeBindings(
 }
 
 /**
- * Build the runtime bindings block injected into the author-reviewer prompt:
- * its resolved model per tier, the read-only state-dir references that
+ * Build the runtime bindings block injected into an author-reviewer seat prompt:
+ * the seat identity, its single model, the read-only state-dir references that
  * pre-position the input paths a dispatch must supply, and the leaf rule.
  */
 export function buildAuthorReviewerRuntimeBindings(
   pluginConfig: JanusPluginConfig,
+  seat: RoleSeat,
   authorStateDir: string = resolveAuthorStateDir(),
   designStateDir: string = resolveDesignStateDir(),
   hostLabel: string = DEFAULT_HOST_LABEL,
 ): string {
-  const modelLine = `- Author-reviewer models: ${tierModelList(pluginConfig, "author-reviewer", DOC_SEAT_TIERS)} — the dispatch \`tier\` picks the seat; the stage budgets apply at both tiers`
+  const role = seat === "junior" ? "author-reviewer-junior" : "author-reviewer-senior"
+  const modelLine = `- Seat: \`${role}\` (${SEAT_LABEL[seat]} Author-Reviewer) — model \`${resolveRoleModel(pluginConfig, role)}\`; this seat runs one model`
   const authorLine = `- Author state dir (read-only reference): \`${authorStateDir}\` — document briefs live here; read only the exact brief path the dispatch supplies, never glob the directory`
   const designLine = `- Design state dir (read-only reference): \`${designStateDir}\` — design records live here; read only the design.md path the dispatch names, never glob the directory`
   const leafLine = "- You are a leaf: no edits, no bash, no dispatch, no memory tools"
@@ -550,9 +613,9 @@ export function buildArchitectRuntimeBindings(
     ? `- Documentation handoff: \`author\` (\`${pluginConfig.author_agent}\`) — dispatch substantial documentation (\`janus_dispatch\` with \`role: "author"\`, \`return_handle: true\`) and continue that session; the user may also switch to the entry directly`
     : "- Documentation handoff: author DISABLED by configuration"
 
-  const codeProbeLine = pluginConfig.code_engineer_enabled
-    ? `- Design probe seat: code-engineer \`${pluginConfig.code_engineer_agent}\` (\`${resolveRoleModel(pluginConfig, "code-engineer", { tier: "fast" })}\`) — confirm a design claim by dispatching a \`tier: "fast"\` probe session that leaves no persistent change`
-    : "- Design probe seat: code-engineer DISABLED by configuration"
+  const codeProbeLine = pluginConfig.code_engineer_junior_enabled
+    ? `- Design probe seat: code-engineer-junior \`${pluginConfig.code_engineer_junior_agent}\` (\`${resolveRoleModel(pluginConfig, "code-engineer-junior")}\`) — confirm a design claim by dispatching a probe session that leaves no persistent change`
+    : "- Design probe seat: code-engineer-junior DISABLED by configuration"
 
   const simpleLine = pluginConfig.simple_enabled
     ? `- Economical leaf: \`${pluginConfig.simple_agent}\` (\`${resolveRoleModel(pluginConfig, "simple")}\`) for bounded quick-answer tasks`
@@ -577,6 +640,7 @@ export function buildArchitectRuntimeBindings(
     designLine,
     capsLine,
     tierMatrixLine,
+    contextWatermarkLine(pluginConfig),
     DISPATCH_JOB_TOOLS_LINE,
     `- Memory namespace: \`${namespace}\``,
   ]
@@ -604,24 +668,32 @@ export function buildAuthorRuntimeBindings(
 
   const writerLine =
     pluginConfig.writer_delegate_agent !== undefined
-      ? `- Prose executor: delegated to \`${pluginConfig.writer_delegate_agent}\``
-      : pluginConfig.author_writer_enabled
-        ? `- Prose executor: author-writer \`${pluginConfig.author_writer_agent}\` (${tierModelList(pluginConfig, "author-writer", DOC_SEAT_TIERS)}) — the sole author of reader-facing prose`
-        : "- Prose executor: author-writer DISABLED by configuration"
+      ? `- Prose executor: delegated to \`${pluginConfig.writer_delegate_agent}\` (both writer seats route here)`
+      : `- Prose executors: ${[
+          pluginConfig.author_writer_junior_enabled
+            ? `author-writer-junior \`${pluginConfig.author_writer_junior_agent}\` (\`${resolveRoleModel(pluginConfig, "author-writer-junior")}\`, D0/D1 maintenance)`
+            : "author-writer-junior DISABLED by configuration",
+          pluginConfig.author_writer_senior_enabled
+            ? `author-writer-senior \`${pluginConfig.author_writer_senior_agent}\` (\`${resolveRoleModel(pluginConfig, "author-writer-senior")}\`, D2/D3)`
+            : "author-writer-senior DISABLED by configuration",
+        ].join(" and ")} — the sole authors of reader-facing prose`
 
   const roleParts = [
     pluginConfig.common_explorer_enabled
       ? `common-explorer \`${pluginConfig.common_explorer_agent}\` (${resolveRoleModel(pluginConfig, "common-explorer")})`
       : "common-explorer DISABLED by configuration",
-    pluginConfig.code_engineer_enabled
-      ? `code-engineer \`${pluginConfig.code_engineer_agent}\` (${resolveRoleModel(pluginConfig, "code-engineer", { tier: "fast" })}) for executable verification at \`tier: "fast"\``
-      : "code-engineer DISABLED by configuration",
+    pluginConfig.code_engineer_junior_enabled
+      ? `code-engineer-junior \`${pluginConfig.code_engineer_junior_agent}\` (${resolveRoleModel(pluginConfig, "code-engineer-junior")}) for executable verification`
+      : "code-engineer-junior DISABLED by configuration",
     pluginConfig.consultant_critic_enabled
       ? `consultant-critic \`${pluginConfig.consultant_critic_agent}\` (${resolveRoleModel(pluginConfig, "consultant-critic")}) with \`protocol: "counter_evidence"\``
       : "consultant-critic DISABLED by configuration",
-    pluginConfig.author_reviewer_enabled
-      ? `author-reviewer \`${pluginConfig.author_reviewer_agent}\` (${tierModelList(pluginConfig, "author-reviewer", DOC_SEAT_TIERS)}) for independent staged document review`
-      : "author-reviewer DISABLED by configuration",
+    pluginConfig.author_reviewer_junior_enabled
+      ? `author-reviewer-junior \`${pluginConfig.author_reviewer_junior_agent}\` (${resolveRoleModel(pluginConfig, "author-reviewer-junior")}) for the \`reader\` cold-read stage`
+      : "author-reviewer-junior DISABLED by configuration",
+    pluginConfig.author_reviewer_senior_enabled
+      ? `author-reviewer-senior \`${pluginConfig.author_reviewer_senior_agent}\` (${resolveRoleModel(pluginConfig, "author-reviewer-senior")}) for independent staged document review`
+      : "author-reviewer-senior DISABLED by configuration",
   ]
   const teamLine = `- Documentation team: ${roleParts.join(", ")}`
 
@@ -775,9 +847,17 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
     runtimeBlock: (context) =>
       buildTechLeadRuntimeBindings(context.pluginConfig, designBinding(context), context.hostLabel),
   },
-  "code-engineer": {
+  "code-engineer-junior": {
     assetFile: "agents/code-engineer.md",
     fragments: [ENGINEERING_PRINCIPLES_ASSET],
+    runtimeBlock: (context) =>
+      buildCodeEngineerRuntimeBindings(context.pluginConfig, "junior", context.hostLabel),
+  },
+  "code-engineer-senior": {
+    assetFile: "agents/code-engineer.md",
+    fragments: [ENGINEERING_PRINCIPLES_ASSET],
+    runtimeBlock: (context) =>
+      buildCodeEngineerRuntimeBindings(context.pluginConfig, "senior", context.hostLabel),
   },
   author: {
     assetFile: "agents/author.md",
@@ -791,23 +871,49 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
         context.hostLabel,
       ),
   },
-  "author-writer": {
+  "author-writer-junior": {
     assetFile: "agents/author-writer.md",
     fragments: [USER_FACING_STYLE_ASSET],
     runtimeBlock: (context) =>
       buildAuthorWriterRuntimeBindings(
         context.pluginConfig,
+        "junior",
         resolveAuthorStateDir(context.env),
         context.hostLabel,
       ),
   },
-  "author-reviewer": {
+  "author-writer-senior": {
+    assetFile: "agents/author-writer.md",
+    fragments: [USER_FACING_STYLE_ASSET],
+    runtimeBlock: (context) =>
+      buildAuthorWriterRuntimeBindings(
+        context.pluginConfig,
+        "senior",
+        resolveAuthorStateDir(context.env),
+        context.hostLabel,
+      ),
+  },
+  "author-reviewer-junior": {
     assetFile: "agents/author-reviewer.md",
     fragments: [RESEARCH_LEAF_ASSET, USER_FACING_STYLE_ASSET],
     includeCommonWrite: false,
     runtimeBlock: (context) =>
       buildAuthorReviewerRuntimeBindings(
         context.pluginConfig,
+        "junior",
+        resolveAuthorStateDir(context.env),
+        resolveDesignStateDir(context.env),
+        context.hostLabel,
+      ),
+  },
+  "author-reviewer-senior": {
+    assetFile: "agents/author-reviewer.md",
+    fragments: [RESEARCH_LEAF_ASSET, USER_FACING_STYLE_ASSET],
+    includeCommonWrite: false,
+    runtimeBlock: (context) =>
+      buildAuthorReviewerRuntimeBindings(
+        context.pluginConfig,
+        "senior",
         resolveAuthorStateDir(context.env),
         resolveDesignStateDir(context.env),
         context.hostLabel,
@@ -838,10 +944,29 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
     fragments: [RESEARCH_LEAF_ASSET, ARCHITECTURE_PRINCIPLES_ASSET, ENGINEERING_PRINCIPLES_ASSET],
     includeCommonWrite: false,
   },
-  "code-reviewer": {
+  "code-reviewer-junior": {
     assetFile: "agents/code-reviewer.md",
     fragments: [RESEARCH_LEAF_ASSET, ENGINEERING_PRINCIPLES_ASSET],
     includeCommonWrite: false,
+    runtimeBlock: (context) =>
+      buildCodeReviewerRuntimeBindings(
+        context.pluginConfig,
+        "junior",
+        resolveDesignStateDir(context.env),
+        context.hostLabel,
+      ),
+  },
+  "code-reviewer-senior": {
+    assetFile: "agents/code-reviewer.md",
+    fragments: [RESEARCH_LEAF_ASSET, ENGINEERING_PRINCIPLES_ASSET],
+    includeCommonWrite: false,
+    runtimeBlock: (context) =>
+      buildCodeReviewerRuntimeBindings(
+        context.pluginConfig,
+        "senior",
+        resolveDesignStateDir(context.env),
+        context.hostLabel,
+      ),
   },
 }
 

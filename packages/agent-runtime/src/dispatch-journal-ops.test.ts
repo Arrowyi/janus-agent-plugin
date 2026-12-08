@@ -15,8 +15,8 @@ function jobSpec(overrides: Partial<Extract<JournalRecord, { kind: "job-spec" }>
   return {
     v: 1,
     kind: "job-spec",
-    role: "code-engineer",
-    agent_name: "code-engineer",
+    role: "code-engineer-senior",
+    agent_name: "code-engineer-senior",
     model_chain: ["opencode-go/glm-5.3"],
     prompt: "do the work",
     parent_id: "ses_parent",
@@ -48,23 +48,31 @@ describe("loadJobModelForGuard (store-backed)", () => {
 
   it("returns the pinned model and tier of a reviewed code-engineer root", async () => {
     await seed("ses_job", jobSpec({ tier: "standard" }))
-    expect(await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedRole: "code-engineer" })).toEqual({
+    expect(await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedGroup: "code-engineer" })).toEqual({
       ok: true,
       model: "opencode-go/glm-5.3",
+      role: "code-engineer-senior",
       tier: "standard",
     })
   })
 
+  it("accepts either seat of a reviewed group", async () => {
+    await seed("ses_job", jobSpec({ role: "code-engineer-junior", tier: "fast" }))
+    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedGroup: "code-engineer" })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.role).toBe("code-engineer-junior")
+  })
+
   it("rejects a reviewed root of the wrong role", async () => {
-    await seed("ses_job", jobSpec({ role: "author-writer" }))
-    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedRole: "code-engineer" })
+    await seed("ses_job", jobSpec({ role: "author-writer-senior" }))
+    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedGroup: "code-engineer" })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.reason).toBe("not-reviewed-root")
   })
 
   it("rejects a continuation job root and points at the original root", async () => {
-    await seed("ses_job", jobSpec({ role: "author-writer", continued_from: "ses_original" }))
-    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedRole: "author-writer" })
+    await seed("ses_job", jobSpec({ role: "author-writer-senior", continued_from: "ses_original" }))
+    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedGroup: "author-writer" })
     expect(result.ok).toBe(false)
     if (!result.ok) {
       expect(result.reason).toBe("not-reviewed-root")
@@ -73,21 +81,21 @@ describe("loadJobModelForGuard (store-backed)", () => {
   })
 
   it("reports not-found when no spec is recorded", async () => {
-    const result = await loadJobModelForGuard(store, { jobID: "ses_missing", directory: DIRECTORY, expectedRole: "code-engineer" })
+    const result = await loadJobModelForGuard(store, { jobID: "ses_missing", directory: DIRECTORY, expectedGroup: "code-engineer" })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.reason).toBe("not-found")
   })
 
   it("reports invalid-job on multiple specs", async () => {
     await seed("ses_job", jobSpec(), jobSpec({ created_at: 1_000_001 }))
-    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedRole: "code-engineer" })
+    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedGroup: "code-engineer" })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.reason).toBe("invalid-job")
   })
 
   it("reports not-found when the spec records a different workspace", async () => {
     await seed("ses_job", jobSpec({ directory: "/tmp/other" }))
-    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedRole: "code-engineer" })
+    const result = await loadJobModelForGuard(store, { jobID: "ses_job", directory: DIRECTORY, expectedGroup: "code-engineer" })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.reason).toBe("not-found")
   })
@@ -98,7 +106,7 @@ describe("loadJobModelForGuard (store-backed)", () => {
       read: async () => ({ ok: false, error: "boom" }),
       deleteByJobId: async () => {},
     }
-    const result = await loadJobModelForGuard(failing, { jobID: "ses_job", directory: DIRECTORY, expectedRole: "code-engineer" })
+    const result = await loadJobModelForGuard(failing, { jobID: "ses_job", directory: DIRECTORY, expectedGroup: "code-engineer" })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.reason).toBe("read-error")
   })
@@ -137,13 +145,13 @@ describe("job-root and attempt session model binding", () => {
 
   it("binds the resolved chain head and the configured agent on the job root session", async () => {
     const host = createFakeSdk()
-    const created = await createJob(host.journal, host, launchInput({ role: "code-engineer", agentName: "code-engineer", modelChain: ["opencode-go/glm-5.3-flash"], bindModels: true }))
+    const created = await createJob(host.journal, host, launchInput({ role: "code-engineer-senior", agentName: "code-engineer-senior", modelChain: ["opencode-go/glm-5.3-flash"], bindModels: true }))
     if (!created.ok) throw created.error
     expect(created.value.jobID).toBe("ses_fake_1")
     const root = createCalls(host)[0]
     if (root === undefined) throw new Error("missing create call")
-    expect(root.input.body.agent).toBe("code-engineer")
-    expect(root.input.body.title).toBe(`${DISPATCH_MARKER}code-engineer`)
+    expect(root.input.body.agent).toBe("code-engineer-senior")
+    expect(root.input.body.title).toBe(`${DISPATCH_MARKER}code-engineer-senior`)
     expect(root.input.body.model).toEqual({ providerID: "opencode-go", modelID: "glm-5.3-flash" })
     const spec = (host.journal.records.get(created.value.jobID) ?? []).find((record) => record.kind === "job-spec")
     expect(spec?.kind === "job-spec" ? spec.bind_models : undefined).toBe(true)
@@ -151,7 +159,7 @@ describe("job-root and attempt session model binding", () => {
 
   it("omits the root model when the chain head is null", async () => {
     const host = createFakeSdk()
-    const created = await createJob(host.journal, host, launchInput({ role: "author-writer", agentName: "host-writer", modelChain: [null] }))
+    const created = await createJob(host.journal, host, launchInput({ role: "author-writer-senior", agentName: "host-writer", modelChain: [null] }))
     if (!created.ok) throw created.error
     const root = createCalls(host)[0]
     if (root === undefined) throw new Error("missing create call")
@@ -161,11 +169,11 @@ describe("job-root and attempt session model binding", () => {
 
   it("creates the root unbound when no bind decision is supplied", async () => {
     const host = createFakeSdk()
-    const created = await createJob(host.journal, host, launchInput({ role: "code-engineer", agentName: "code-engineer", modelChain: ["opencode-go/glm-5.3-flash"] }))
+    const created = await createJob(host.journal, host, launchInput({ role: "code-engineer-senior", agentName: "code-engineer-senior", modelChain: ["opencode-go/glm-5.3-flash"] }))
     if (!created.ok) throw created.error
     const root = createCalls(host)[0]
     if (root === undefined) throw new Error("missing create call")
-    expect(root.input.body.agent).toBe("code-engineer")
+    expect(root.input.body.agent).toBe("code-engineer-senior")
     expect(root.input.body.model).toBeUndefined()
     const spec = (host.journal.records.get(created.value.jobID) ?? []).find((record) => record.kind === "job-spec")
     expect(spec?.kind === "job-spec" ? spec.bind_models : undefined).toBeUndefined()
@@ -173,7 +181,7 @@ describe("job-root and attempt session model binding", () => {
 
   it("skips the split for an unbound root, so a separator-less chain head no longer fails create", async () => {
     const host = createFakeSdk()
-    const created = await createJob(host.journal, host, launchInput({ role: "code-engineer", agentName: "code-engineer", modelChain: ["no-slash-model"] }))
+    const created = await createJob(host.journal, host, launchInput({ role: "code-engineer-senior", agentName: "code-engineer-senior", modelChain: ["no-slash-model"] }))
     expect(created.ok).toBe(true)
     const root = createCalls(host)[0]
     if (root === undefined) throw new Error("missing create call")
@@ -182,7 +190,7 @@ describe("job-root and attempt session model binding", () => {
 
   it("returns an error outcome and creates no session when a bound chain head has no provider separator", async () => {
     const host = createFakeSdk()
-    const created = await createJob(host.journal, host, launchInput({ role: "code-engineer", agentName: "code-engineer", modelChain: ["no-slash-model"], bindModels: true }))
+    const created = await createJob(host.journal, host, launchInput({ role: "code-engineer-senior", agentName: "code-engineer-senior", modelChain: ["no-slash-model"], bindModels: true }))
     expect(created.ok).toBe(false)
     if (!created.ok) {
       expect(created.error.message).toContain("no-slash-model")
@@ -195,14 +203,14 @@ describe("job-root and attempt session model binding", () => {
   it("binds the configured agent and the attempt model on the retry child", async () => {
     const host = createFakeSdk()
     const attempt = await createAttemptSession(host, {
-      jobID: "ses_job", directory: FAKE_DIRECTORY, role: "author-writer", agentName: "custom-writer", model: "opencode-go/glm-5.3-retry",
+      jobID: "ses_job", directory: FAKE_DIRECTORY, role: "author-writer-senior", agentName: "custom-writer", model: "opencode-go/glm-5.3-retry",
     })
     if (!attempt.ok) throw attempt.error
     expect(attempt.value.sessionID).toBe("ses_fake_1")
     const child = createCalls(host)[0]
     if (child === undefined) throw new Error("missing create call")
     expect(child.input.body.parentID).toBe("ses_job")
-    expect(child.input.body.title).toBe(`${DISPATCH_MARKER}attempt author-writer`)
+    expect(child.input.body.title).toBe(`${DISPATCH_MARKER}attempt author-writer-senior`)
     expect(child.input.body.agent).toBe("custom-writer")
     expect(child.input.body.model).toEqual({ providerID: "opencode-go", modelID: "glm-5.3-retry" })
   })
@@ -210,20 +218,20 @@ describe("job-root and attempt session model binding", () => {
   it("omits the attempt model when it is null while agentName outranks the role", async () => {
     const host = createFakeSdk()
     const attempt = await createAttemptSession(host, {
-      jobID: "ses_job", directory: FAKE_DIRECTORY, role: "author-writer", agentName: "custom-writer", model: null,
+      jobID: "ses_job", directory: FAKE_DIRECTORY, role: "author-writer-senior", agentName: "custom-writer", model: null,
     })
     if (!attempt.ok) throw attempt.error
     const child = createCalls(host)[0]
     if (child === undefined) throw new Error("missing create call")
     expect(child.input.body.agent).toBe("custom-writer")
-    expect(child.input.body.title).toBe(`${DISPATCH_MARKER}attempt author-writer`)
+    expect(child.input.body.title).toBe(`${DISPATCH_MARKER}attempt author-writer-senior`)
     expect(child.input.body.model).toBeUndefined()
   })
 
   it("returns an error outcome and creates no session when the attempt model has no provider separator", async () => {
     const host = createFakeSdk()
     const attempt = await createAttemptSession(host, {
-      jobID: "ses_job", directory: FAKE_DIRECTORY, role: "code-engineer", agentName: "code-engineer", model: "broken-model",
+      jobID: "ses_job", directory: FAKE_DIRECTORY, role: "code-engineer-senior", agentName: "code-engineer-senior", model: "broken-model",
     })
     expect(attempt.ok).toBe(false)
     if (!attempt.ok) {

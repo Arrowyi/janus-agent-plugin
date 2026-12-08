@@ -14,7 +14,7 @@ function completedEnvelope(text: string): string {
     v: 1,
     status: "completed",
     job_id: "ses_job",
-    role: "author-reviewer",
+    role: "author-reviewer-senior",
     attempt: { index: 0, model: "opencode-go/kimi-k3.1-pro" },
     session_id: "ses_child",
     waited_ms: 10,

@@ -344,9 +344,9 @@ describe("agent prompt contracts", () => {
     expect(docSkill).toContain("Delegation threshold (authoritative here")
     expect(docSkill).toContain("route to the `author` team, dispatchable as `role: \"author\"`")
     // the consultation core keeps the doc summary in sync with the gate
-    expect(coreSkill).toContain("the `author-reviewer` stages its `D0`–`D3` document level sets")
+    expect(coreSkill).toContain("the `author-reviewer-junior`/`author-reviewer-senior` seats run the review stages their `D0`–`D3` document level sets")
     // team orchestration names the reviewer handoff
-    expect(coreSkill).toContain("**Author-reviewer** (owned by `author`)")
+    expect(coreSkill).toContain("**Author-reviewer seats** (owned by `author`)")
   })
 
   it("consultant states dispatched-mode precedence and memory ownership", async () => {
@@ -492,9 +492,9 @@ describe("agent prompt contracts", () => {
     expect(codeEngineer).toContain("git status")
     expect(codeEngineer).toContain("git diff")
 
-    // the controller: milestone weight routes the tier
-    expect(techLead).toContain('tier: "fast"')
-    expect(techLead).toContain('tier: "standard"')
+    // the controller: milestone weight routes the seat
+    expect(techLead).toContain("code-engineer-junior")
+    expect(techLead).toContain("code-engineer-senior")
     expect(techLead).toContain("L3 milestones")
   })
 
@@ -569,12 +569,10 @@ describe("agent prompt contracts", () => {
       "utf8",
     )
 
-    // two-tier execution (D1/D2): the dispatcher's tier routes the model; one prompt for both tiers
-    expect(codeEngineer).toContain("Senior Code Engineer")
-    expect(codeEngineer).toContain("Junior Code Engineer")
-    expect(codeEngineer).toContain('tier: "standard"')
-    expect(codeEngineer).toContain('tier: "fast"')
-    expect(codeEngineer).toContain("names no model")
+    // one seat = one model (D1/D2): the dispatcher routes a milestone to one of the two seats
+    expect(codeEngineer).toContain("code-engineer-senior")
+    expect(codeEngineer).toContain("code-engineer-junior")
+    expect(codeEngineer).toContain("Each seat runs exactly one model")
 
     // TDD integrity (B10) lives with the execution leaf
     expect(codeEngineer).toContain("Test integrity:")
@@ -591,7 +589,7 @@ describe("agent prompt contracts", () => {
     expect(architect).toContain("checkpoint: continue")
     expect(architect).toContain("([x] completed count, stage2_round)")
     expect(architect).toContain("(0, 0)")
-    expect(architect).toContain("350k hard ceiling")
+    expect(architect).toContain("configured hard ceiling (defaults 250k/350k, reported in the Runtime Bindings; a disabled watermark stops the automatic checkpoint markers)")
     expect(architect).toContain("resuming after ledger=(completed_milestones: <N>, stage2_round: <R>)")
     expect(architect).toContain("Otherwise surface the stop, stall, or pending decision to the user instead of re-dispatching")
     expect(architect).toContain("neither the return nor `plan.md` reports a stop, block, circuit breaker, or a decision awaiting the user")
@@ -787,7 +785,7 @@ describe("agent prompt contracts", () => {
     expect(prompt).toContain("checkpoint: continue")
     expect(prompt).toContain("([x] completed count, stage2_round)")
     expect(prompt).toContain("(0, 0)")
-    expect(prompt).toContain("350k hard ceiling")
+    expect(prompt).toContain("configured hard ceiling (Runtime Bindings; no checkpoint markers when disabled)")
     expect(prompt).toContain(
       "neither the return nor `plan.md` reports a stop, block, circuit breaker, or a decision awaiting the user",
     )
@@ -811,13 +809,13 @@ describe("agent prompt contracts", () => {
     expect(prompt).toContain("checkpoint: continue")
     expect(prompt).toContain("checkpoint: blocked (<reason>)")
     expect(prompt).toContain("计划检查点: <plan.md_absolute_path>")
-    // the 350k boundary is observable in-session: start-of-milestone continues, mid-milestone blocks
+    // the hard-ceiling boundary is observable in-session: start-of-milestone continues, mid-milestone blocks
     expect(prompt).toContain("before the milestone's FIRST code-engineer dispatch, with no code-engineer job in flight and none yet returned for that `M_k` in this session")
     expect(prompt).toContain("A refusal during a fix round or a step-cap continuation")
     // the (0, 0) carve-out is self-limiting on the tech-lead side, named by an in-prompt observable
     expect(prompt).toContain("holds only when the current session is the INITIAL dispatch")
     expect(prompt).toContain("a session whose dispatch prompt carries the `resuming after ledger=(completed_milestones: <N>, stage2_round: <R>)` line is a RESUMED session")
-    expect(prompt).toContain("checkpoint: blocked (350k hard ceiling before M_1 on a resumed session)")
+    expect(prompt).toContain("checkpoint: blocked (hard ceiling before M_1 on a resumed session)")
     // cold-session discovery: sibling plan.md first, then the newest-first scan
     expect(prompt).toContain("unfinished sibling `plan.md`")
     expect(prompt).toContain("<designStateDir>/<projectId>/*/plan.md")
@@ -853,7 +851,7 @@ describe("agent prompt contracts", () => {
     // session pinning names only consultant's own four specialists
     expect(consultant).toContain("referring only to your own specialists")
     expect(consultant).not.toContain("When a `tech-lead` task may be revisited")
-    expect(coreSkill).toContain("never `tech-lead`, `code-engineer`, or `author-writer`")
+    expect(coreSkill).toContain("never `tech-lead`, `code-engineer-junior`/`code-engineer-senior`, or `author-writer-junior`/`author-writer-senior`")
   })
 
   it("the design skill keeps its tech-lead handoff heading", async () => {
@@ -1539,7 +1537,7 @@ describe("agent prompt contracts", () => {
     // Sentence-scoped compound pins — tech-lead.md legitimately hosts gates 2-4, so each
     // gate token is tied to its own dispatch sentence rather than to the file as a whole
     const stage1Clause = clauseAround(techLead, "Stage-1 review: dispatch", "A Stage-1 re-review")
-    const milestoneClause = clauseAround(techLead, "6. **Review.** Dispatch `code-reviewer`", "never re-ask the reviewer.")
+    const milestoneClause = clauseAround(techLead, "6. **Review.** Dispatch the matching `code-reviewer-junior`/`code-reviewer-senior` seat", "never re-ask the reviewer.")
     const stage2Clause = clauseAround(techLead, "then dispatch `solution-reviewer`", "a fresh controller session reads this block")
     expect(stage1Clause).toContain("design.md: none (standalone plan; approved design-gate baseline in plan.md)")
     expect(stage1Clause).not.toContain("previous round's issue list")
@@ -1683,7 +1681,7 @@ describe("agent prompt contracts", () => {
       "auto_approved_syncs: [<path> (<reason>), ...]",
       "never widens `Confirmed paths`",
       "at most 2 pre-review sync continuations",
-      'upgrades the fresh `code-reviewer` dispatch to `tier: "standard"`',
+      'upgrades the fresh `code-reviewer` dispatch to `code-reviewer-senior`',
       ".sync-rollback/",
       "[auto-sync]",
       "git checkout -- <path>",
@@ -1820,7 +1818,7 @@ describe("agent prompt contracts", () => {
       "architect.md": [
         architect,
         [
-          "serialized against any in-flight `tech-lead` or `author-writer` job in the same workspace",
+          "serialized against any in-flight `tech-lead` or `author-writer-junior`/`author-writer-senior` job in the same workspace",
           "Declare the exact command set and obtain user confirmation beyond pure read-only inspection",
           "probe-<short-id>/",
           "capping fidelity at `inferred`",
@@ -1835,7 +1833,7 @@ describe("agent prompt contracts", () => {
         [
           "let the user approve anything past pure read-only execution",
           "probe-<short-id>/",
-          "hold the probe while any writer job (`tech-lead`, `author-writer`) is still active on the same workspace",
+          "hold the probe while any writer job (`tech-lead`, `author-writer-junior`/`author-writer-senior`) is still active on the same workspace",
           "fingerprint the workspace before and after",
           "never quietly undo",
           "counting as `inferred` at most",
@@ -1847,7 +1845,7 @@ describe("agent prompt contracts", () => {
         [
           "get user approval for anything past pure reading",
           "probe-<short-id>/",
-          "wait while a `tech-lead` or `author-writer` session is still writing to the workspace",
+          "wait while a `tech-lead` or `author-writer-junior`/`author-writer-senior` session is still writing to the workspace",
           "fingerprint the workspace on both sides of the run",
           "never silently repair",
           "(`inferred` at most for a stand-in)",

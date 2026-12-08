@@ -3,30 +3,24 @@
  * agent-definition builder consumed by `ctx.agent.transform`.
  *
  * `RoleCapabilityIntent` in `@janus-agent/agent-runtime` is the host-neutral
- * single owner of the 15-role permission matrix. This adapter compiles each
+ * single owner of the 19-role permission matrix. This adapter compiles each
  * intent into V2's ordered `agent.permissions` array (`{ action, resource,
  * effect }`, last match wins) — never a runtime permission hook — and builds
  * the role's `system` prompt / mode / model / steps once in `setup` so the
  * synchronous transform callback stays pure.
  */
-import { mkdirSync } from "node:fs"
-import { join, relative, resolve } from "node:path"
+import { relative, resolve } from "node:path"
 
 import {
   LEAF_DISPATCH_DENY,
   ROLE_CAPABILITY_INTENTS,
   ROLE_DESCRIPTIONS,
   composeRolePrompt,
-  computeProjectId,
-  resolveAuthorStateDir,
   resolveCapabilityDirPatterns,
   resolveCapabilityTargetPatterns,
-  resolveDesignStateDir,
-  resolveLedgerStateDir,
   resolveRoleModel,
-  resolveSimpleWorkspaceDir,
+  resolveRoleRegistrations,
   splitModel,
-  type AgentRoleKey,
   type CapabilityEffect,
   type CapabilityResolveContext,
   type JanusPluginConfig,
@@ -209,89 +203,6 @@ export function compileOpencodePermissions(
   return rules
 }
 
-/** A role's registration descriptor: the config-owned name + enabled gate. */
-interface RoleRegistration {
-  readonly role: AgentRoleKey
-  readonly agentName: string
-  readonly enabled: boolean
-  readonly mode: "primary" | "all" | "subagent"
-  readonly steps?: number
-}
-
-function roleRegistrations(pluginConfig: JanusPluginConfig): RoleRegistration[] {
-  return [
-    { role: "janus", agentName: pluginConfig.janus_agent, enabled: pluginConfig.janus_enabled, mode: "all" },
-    { role: "simple", agentName: pluginConfig.simple_agent, enabled: pluginConfig.simple_enabled, mode: "all" },
-    { role: "consultant", agentName: pluginConfig.consultant_agent, enabled: true, mode: "primary" },
-    { role: "architect", agentName: pluginConfig.architect_agent, enabled: pluginConfig.architect_enabled, mode: "primary" },
-    { role: "tech-lead", agentName: pluginConfig.tech_lead_agent, enabled: pluginConfig.tech_lead_enabled, mode: "all" },
-    { role: "code-engineer", agentName: pluginConfig.code_engineer_agent, enabled: pluginConfig.code_engineer_enabled, mode: "subagent", steps: pluginConfig.subagent_steps },
-    { role: "author", agentName: pluginConfig.author_agent, enabled: pluginConfig.author_enabled, mode: "primary" },
-    {
-      role: "author-writer",
-      agentName: pluginConfig.author_writer_agent,
-      enabled: pluginConfig.author_writer_enabled && pluginConfig.writer_delegate_agent === undefined,
-      mode: "subagent",
-      steps: pluginConfig.subagent_steps,
-    },
-    { role: "author-reviewer", agentName: pluginConfig.author_reviewer_agent, enabled: pluginConfig.author_reviewer_enabled, mode: "subagent" },
-    { role: "common-explorer", agentName: pluginConfig.common_explorer_agent, enabled: pluginConfig.common_explorer_enabled, mode: "subagent" },
-    { role: "consultant-analyst", agentName: pluginConfig.consultant_analyst_agent, enabled: pluginConfig.consultant_analyst_enabled, mode: "subagent" },
-    { role: "consultant-critic", agentName: pluginConfig.consultant_critic_agent, enabled: pluginConfig.consultant_critic_enabled, mode: "subagent" },
-    { role: "consultant-auditor", agentName: pluginConfig.consultant_auditor_agent, enabled: pluginConfig.consultant_auditor_enabled, mode: "subagent" },
-    { role: "solution-reviewer", agentName: pluginConfig.solution_reviewer_agent, enabled: pluginConfig.solution_reviewer_enabled, mode: "subagent" },
-    { role: "code-reviewer", agentName: pluginConfig.code_reviewer_agent, enabled: pluginConfig.code_reviewer_enabled, mode: "subagent" },
-  ]
-}
-
-/**
- * Map each configured agent name back to its canonical role. The agent name is
- * config-owned (`<role>_agent`), so the dynamic context hook resolves a serving
- * agent to its role through this map instead of hardcoding a second list.
- *
- * `resolveRoleTarget` is the authoritative role→agent-name resolver. Every role
- * except `author-writer` serves `config.<role>_agent`, all of which are in the
- * registration table. A configured `writer_delegate_agent` replaces the bundled
- * author-writer at dispatch time (`resolveRoleTarget` returns it and the session
- * adapter serves that exact name), yet it is not a registration entry — so it is
- * mapped to `author-writer` here explicitly, or the delegated writer would run
- * with no dynamic leaf pruning.
- */
-export function resolveAgentRoleMap(pluginConfig: JanusPluginConfig): Map<string, AgentRoleKey> {
-  const roleByAgent = new Map(roleRegistrations(pluginConfig).map((registration) => [registration.agentName, registration.role]))
-  if (pluginConfig.writer_delegate_agent !== undefined) {
-    roleByAgent.set(pluginConfig.writer_delegate_agent, "author-writer")
-  }
-  return roleByAgent
-}
-
-/**
- * Create the plugin-owned business-state directories once during setup. Each
- * `mkdir` is non-fatal: the permission still ships, and a genuinely unwritable
- * directory surfaces later as a tool-level error rather than a load failure.
- * The ledger directory is project-scoped (`<ledgerStateDir>/<projectId>`), the
- * same path the consultant's grant and the runtime binding name.
- */
-export function ensureStateDirs(
-  pluginConfig: JanusPluginConfig,
-  env: NodeJS.ProcessEnv,
-  directory: string,
-): void {
-  const dirs = [
-    resolveDesignStateDir(env),
-    resolveAuthorStateDir(env),
-    join(resolveLedgerStateDir(env), computeProjectId(directory)),
-    resolveSimpleWorkspaceDir(pluginConfig, env),
-  ]
-  for (const dir of dirs) {
-    try {
-      mkdirSync(dir, { recursive: true })
-    } catch {
-      // Non-fatal: the permission pattern still ships.
-    }
-  }
-}
-
 /**
  * Assemble every enabled role's agent definition. Prompt composition and
  * state-dir resolution are async/filesystem work, so this runs in `setup` and
@@ -307,7 +218,7 @@ export async function buildAgentDefinitions(input: {
   const ctx: CapabilityResolveContext = { env, pluginConfig, directory }
   const definitions: AgentDefinition[] = []
 
-  for (const registration of roleRegistrations(pluginConfig)) {
+  for (const registration of resolveRoleRegistrations(pluginConfig)) {
     if (!registration.enabled) continue
     const { role } = registration
     const prompt = await composeRolePrompt({ role, pluginConfig, namespace, directory, env })
@@ -340,20 +251,23 @@ export async function buildAgentDefinitions(input: {
  *
  * A user-defined agent (`editor.get(name) !== undefined`) is preserved
  * untouched across every transform invocation, so a host `agents.<name>` block
- * survives `reload()`. `code-engineer` is the one exception: the plugin removes and
- * recreates it so a dispatched milestone never runs stale user fields.
+ * survives `reload()`. The two coding seats are the exception: the plugin
+ * removes and recreates them so a dispatched milestone never runs stale user
+ * fields.
  */
 export function applyAgentDefinitions(
   editor: AgentEditorPort,
   definitions: readonly AgentDefinition[],
-  codeEngineerAgentName: string,
+  codingLaneAgentNames: ReadonlySet<string>,
 ): void {
   for (const definition of definitions) {
     const existing = editor.get(definition.name)
-    if (existing !== undefined && definition.name !== codeEngineerAgentName) continue
-    // `code-engineer` is always fully replaced: removing the prior entry first means
-    // `update` seeds a fresh default instead of mutating stale user fields.
-    if (definition.name === codeEngineerAgentName) editor.remove(definition.name)
+    const isCodingLane = codingLaneAgentNames.has(definition.name)
+    if (existing !== undefined && !isCodingLane) continue
+    // Both coding seats are always fully replaced: removing the prior entry
+    // first means `update` seeds a fresh default instead of mutating stale
+    // user fields.
+    if (isCodingLane) editor.remove(definition.name)
     editor.update(definition.name, (agent) => {
       const { permissions, ...rest } = definition.target
       Object.assign(agent, rest)

@@ -6,12 +6,12 @@ const host = await createRuntimeHost(provider.url)
 try {
   await host.start()
   for (const status of [402, 429]) {
-    provider.arm("author-writer", [{ kind: "error", status }])
+    provider.arm("author-writer-senior", [{ kind: "error", status }])
     const parent = (
       await host.createSession({
         title: `controlled error ${status}`,
-        agent: "author-writer",
-        model: { providerID: "fixture", id: "author-writer" },
+        agent: "author-writer-senior",
+        model: { providerID: "fixture", id: "author-writer-senior" },
       })
     ).id
     await host.prompt(parent, { text: "controlled error fixture" })
@@ -34,7 +34,7 @@ try {
         JSON.stringify({
           status,
           terminal_error: "absent",
-          provider_requests: provider.counts.get("author-writer"),
+          provider_requests: provider.counts.get("author-writer-senior"),
         }),
       )
     }

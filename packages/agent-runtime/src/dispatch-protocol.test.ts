@@ -28,7 +28,7 @@ describe("dispatch protocol cards", () => {
     expect(PROTOCOL_ROLES.hypothesis_matrix).toEqual(["consultant-critic"])
     expect(PROTOCOL_ROLES.plan_robustness).toEqual(["consultant-critic"])
     expect(PROTOCOL_ROLES.design_premortem).toEqual(["solution-reviewer"])
-    expect(PROTOCOL_ROLES.code_plan_review).toEqual(["solution-reviewer", "code-reviewer"])
+    expect(PROTOCOL_ROLES.code_plan_review).toEqual(["solution-reviewer", "code-reviewer-junior", "code-reviewer-senior"])
   })
 
   it("prepends the card as the first bytes of the turn-1 task message", async () => {

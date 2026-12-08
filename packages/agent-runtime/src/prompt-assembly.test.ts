@@ -5,6 +5,7 @@ import { resolveAsset } from "./asset-paths.ts"
 import {
   ARCHITECTURE_PRINCIPLES_ASSET,
   MENTAL_MODEL_REVIEW_ASSET,
+  RESEARCH_LEAF_ASSET,
   ROLE_PROMPT_SPECS,
   USER_FACING_STYLE_ASSET,
   buildArchitectRuntimeBindings,
@@ -40,8 +41,10 @@ function makeConfig(overrides: Partial<JanusPluginConfig> = {}): JanusPluginConf
     architect_enabled: true,
     tech_lead_agent: "tech-lead",
     tech_lead_enabled: true,
-    code_engineer_agent: "code-engineer",
-    code_engineer_enabled: true,
+    code_engineer_junior_agent: "code-engineer-junior",
+    code_engineer_junior_enabled: true,
+    code_engineer_senior_agent: "code-engineer-senior",
+    code_engineer_senior_enabled: true,
     solution_reviewer_agent: "solution-reviewer",
     solution_reviewer_enabled: true,
     author_agent: "author",
@@ -54,12 +57,18 @@ function makeConfig(overrides: Partial<JanusPluginConfig> = {}): JanusPluginConf
     consultant_critic_enabled: true,
     consultant_auditor_agent: "consultant-auditor",
     consultant_auditor_enabled: true,
-    code_reviewer_agent: "code-reviewer",
-    code_reviewer_enabled: true,
-    author_writer_agent: "author-writer",
-    author_writer_enabled: true,
-    author_reviewer_agent: "author-reviewer",
-    author_reviewer_enabled: true,
+    code_reviewer_junior_agent: "code-reviewer-junior",
+    code_reviewer_junior_enabled: true,
+    code_reviewer_senior_agent: "code-reviewer-senior",
+    code_reviewer_senior_enabled: true,
+    author_writer_junior_agent: "author-writer-junior",
+    author_writer_junior_enabled: true,
+    author_writer_senior_agent: "author-writer-senior",
+    author_writer_senior_enabled: true,
+    author_reviewer_junior_agent: "author-reviewer-junior",
+    author_reviewer_junior_enabled: true,
+    author_reviewer_senior_agent: "author-reviewer-senior",
+    author_reviewer_senior_enabled: true,
     writer_docs_roots: ["userdoc"],
     subagent_steps: 200,
     ...overrides,
@@ -279,30 +288,29 @@ describe("buildConsultantRuntimeBindings", () => {
     expect(block).not.toContain("Candidate ledger dir")
   })
 
-  it("reports the fast-tier code-engineer probe seat with the configured agent and model", () => {
+  it("reports the code-engineer-junior probe seat with the configured agent and model", () => {
     // given
     const config = makeConfig({
-      code_engineer_agent: "probe-exec",
-      tier_models: { fast: { "code-engineer": "custom/probe-fast" } },
+      code_engineer_junior_agent: "probe-exec",
+      code_engineer_junior_model: "custom/probe-fast",
     })
 
     // when
     const block = buildConsultantRuntimeBindings(config, "oc-ns")
 
     // then
-    expect(block).toContain("Executable probe: code-engineer `probe-exec` (`custom/probe-fast`)")
-    expect(block).toContain('at `tier: "fast"` for one-off runs that leave no persistent file change')
+    expect(block).toContain("Executable probe: code-engineer-junior `probe-exec` (`custom/probe-fast`) for one-off runs that leave no persistent file change")
   })
 
-  it("says the executable probe DISABLED when code-engineer is disabled", () => {
+  it("says the executable probe DISABLED when code-engineer-junior is disabled", () => {
     // given
-    const config = makeConfig({ code_engineer_enabled: false })
+    const config = makeConfig({ code_engineer_junior_enabled: false })
 
     // when
     const block = buildConsultantRuntimeBindings(config, "oc-ns")
 
     // then
-    expect(block).toContain("Executable probe: code-engineer DISABLED by configuration")
+    expect(block).toContain("Executable probe: code-engineer-junior DISABLED by configuration")
   })
 })
 
@@ -330,6 +338,8 @@ describe("buildArchitectRuntimeBindings", () => {
     expect(block).toContain("Design state dir: `/xdg/data/janus-agent/design`")
     expect(block).toContain("my-project-a1b2c3d4/<designId>/design.md")
     expect(block).toContain("you are the sole author of the record; the tech-lead reads it read-only and writes only `plan.md` beside it")
+    expect(block).toContain("Context watermark: warn at 250000 tokens")
+    expect(block).toContain("code-engineer hard ceiling at 350000 tokens")
     expect(block).not.toContain("hop_state")
     expect(block).not.toContain("hop_count")
     expect(block).toContain("Memory namespace: `oc-ns`")
@@ -380,30 +390,30 @@ describe("buildArchitectRuntimeBindings", () => {
     expect(block).toContain("Memory namespace: `oc-ns`")
   })
 
-  it("reports the fast-tier code-engineer probe seat with the configured agent and model", () => {
+  it("reports the code-engineer-junior probe seat with the configured agent and model", () => {
     // given
     const config = makeConfig({
-      code_engineer_agent: "probe-exec",
-      tier_models: { fast: { "code-engineer": "custom/probe-fast" } },
+      code_engineer_junior_agent: "probe-exec",
+      code_engineer_junior_model: "custom/probe-fast",
     })
 
     // when
     const block = buildArchitectRuntimeBindings(config, "oc-ns", DESIGN_BINDING)
 
     // then
-    expect(block).toContain("Design probe seat: code-engineer `probe-exec` (`custom/probe-fast`)")
-    expect(block).toContain('confirm a design claim by dispatching a `tier: "fast"` probe session that leaves no persistent change')
+    expect(block).toContain("Design probe seat: code-engineer-junior `probe-exec` (`custom/probe-fast`)")
+    expect(block).toContain("confirm a design claim by dispatching a probe session that leaves no persistent change")
   })
 
-  it("says the design probe seat DISABLED when code-engineer is disabled", () => {
+  it("says the design probe seat DISABLED when code-engineer-junior is disabled", () => {
     // given
-    const config = makeConfig({ code_engineer_enabled: false })
+    const config = makeConfig({ code_engineer_junior_enabled: false })
 
     // when
     const block = buildArchitectRuntimeBindings(config, "oc-ns", DESIGN_BINDING)
 
     // then
-    expect(block).toContain("Design probe seat: code-engineer DISABLED by configuration")
+    expect(block).toContain("Design probe seat: code-engineer-junior DISABLED by configuration")
   })
 })
 
@@ -422,15 +432,15 @@ describe("buildAuthorRuntimeBindings", () => {
 
     // then
     expect(block).toContain("Author model")
-    expect(block).toContain("Prose executor: author-writer")
+    expect(block).toContain("Prose executors: author-writer-junior")
+    expect(block).toContain("author-writer-senior")
     expect(block).toContain("common-explorer")
-    expect(block).toContain("code-engineer")
-    expect(block).toContain("code-engineer")
+    expect(block).toContain("code-engineer-junior")
     expect(block).toContain("consultant-critic")
-    expect(block).toContain("author-reviewer")
-    expect(block).toContain("fast `opencode-go/claude-haiku-5-5`, standard `opencode/claude-sonnet-5-5`")
-    expect(block).toContain("fast `opencode-go/deepseek-v4.1-flash`, standard `opencode-go/kimi-k3.1-pro`")
-    expect(block).toContain("independent staged document review")
+    expect(block).toContain("author-reviewer-junior")
+    expect(block).toContain("author-reviewer-senior")
+    expect(block).toContain("for the `reader` cold-read stage")
+    expect(block).toContain("for independent staged document review")
     expect(block).not.toContain("code-reviewer")
     expect(block).toContain("Writer write mode: `scoped`")
     expect(block).toContain("Author state dir: `/xdg/data/janus-agent/author`")
@@ -474,6 +484,40 @@ describe("buildAuthorRuntimeBindings", () => {
     // then
     expect(block).toContain("delegated to `host-writer`")
   })
+
+  it("reports a disabled junior writer seat while the senior seat stays available", () => {
+    // given
+    const config = makeConfig({ author_writer_junior_enabled: false })
+
+    // when
+    const block = buildAuthorRuntimeBindings(
+      config,
+      "oc-ns",
+      { authorStateDir: "/xdg/data/janus-agent/author", projectId: "my-project-a1b2c3d4" },
+      DESIGN_BINDING,
+    )
+
+    // then
+    expect(block).toContain("author-writer-junior DISABLED by configuration")
+    expect(block).toContain("author-writer-senior `")
+  })
+
+  it("reports a disabled senior writer seat while the junior seat stays available", () => {
+    // given
+    const config = makeConfig({ author_writer_senior_enabled: false })
+
+    // when
+    const block = buildAuthorRuntimeBindings(
+      config,
+      "oc-ns",
+      { authorStateDir: "/xdg/data/janus-agent/author", projectId: "my-project-a1b2c3d4" },
+      DESIGN_BINDING,
+    )
+
+    // then
+    expect(block).toContain("author-writer-senior DISABLED by configuration")
+    expect(block).toContain("author-writer-junior `")
+  })
 })
 
 describe("buildTechLeadRuntimeBindings", () => {
@@ -487,17 +531,11 @@ describe("buildTechLeadRuntimeBindings", () => {
     // then
     expect(block).toContain("## Runtime Bindings (injected by opencode-adapter)")
     expect(block).toContain("Tech-lead model: `opencode-go/glm-5.3`")
-    expect(
-      block,
-    ).toContain(
-      'Milestone reviewer: `code-reviewer` (fast `opencode-go/claude-haiku-5-5`, standard `opencode-go/kimi-k3.1-pro`, deep `opencode-go/kimi-k3.1-pro`) — the dispatch `tier` picks the model; `protocol: "code_plan_review"`',
-    )
+    expect(block).toContain("Junior milestone reviewer: `code-reviewer-junior` (`opencode-go/claude-haiku-5-5`)")
+    expect(block).toContain("Senior milestone reviewer: `code-reviewer-senior` (`opencode-go/kimi-k3.1-pro`)")
     expect(block).toContain("reviews_job_ids")
-    expect(
-      block,
-    ).toContain(
-      "Code engineer: `code-engineer` (fast `opencode-go/glm-5.3-flash`, standard `opencode-go/deepseek-v4.1-flash`, deep `opencode-go/glm-5.3`) — the dispatch `tier` picks the model",
-    )
+    expect(block).toContain("Junior code engineer: `code-engineer-junior` (`opencode-go/glm-5.3-flash`)")
+    expect(block).toContain("Senior code engineer: `code-engineer-senior` (`opencode-go/deepseek-v4.1-flash`)")
     expect(block).toContain("Solution reviewer: `solution-reviewer` (`opencode/claude-sonnet-5-5`)")
     expect(block).toContain('protocol: "design_premortem"')
     expect(block).toContain('stage: "plan"')
@@ -506,6 +544,8 @@ describe("buildTechLeadRuntimeBindings", () => {
     expect(block).toContain("Design record: `/xdg/data/janus-agent/design/my-project-a1b2c3d4`")
     expect(block).toContain("`architect` is its sole writer")
     expect(block).toContain("deletes without confirmation")
+    expect(block).toContain("Context watermark: warn at 250000 tokens")
+    expect(block).toContain("code-engineer hard ceiling at 350000 tokens")
     expect(block).toContain("janus_dispatch_wait")
     expect(block).toContain("`return_handle: true`")
     // No memory namespace and no ledger: coding sessions keep state in
@@ -525,37 +565,59 @@ describe("buildTechLeadRuntimeBindings", () => {
     expect(block).toContain("Tech-lead model: `custom/lead`")
   })
 
-  it("reflects user tier_models overrides in the tier-routed reviewer and coder lines", () => {
+  it("reflects user seat scalar and tier_models overrides in the seat lines", () => {
     // given
     const config = makeConfig({
-      tier_models: {
-        fast: { "code-reviewer": "custom/fast-reviewer", "code-engineer": "custom/fast-coder" },
-        standard: { "code-engineer": "custom/standard-coder" },
-      },
+      code_reviewer_junior_model: "custom/junior-reviewer",
+      code_engineer_senior_model: "custom/senior-coder",
+      tier_models: { fast: { "code-engineer-junior": "custom/fast-coder" } },
     })
 
     // when
     const block = buildTechLeadRuntimeBindings(config, DESIGN_BINDING)
 
     // then
-    expect(block).toContain("fast `custom/fast-reviewer`")
-    expect(block).toContain("fast `custom/fast-coder`")
-    expect(block).toContain("standard `custom/standard-coder`")
-    // The deep tier has no shipped default, so it falls back to the scalar.
-    expect(block).toContain("deep `opencode-go/kimi-k3.1-pro`")
-    expect(block).toContain("deep `opencode-go/glm-5.3`")
+    expect(block).toContain("`custom/junior-reviewer`")
+    expect(block).toContain("`custom/senior-coder`")
+    // A tier override only applies when a dispatch passes that tier; the seat
+    // line renders the scalar.
+    expect(block).toContain("Junior code engineer: `code-engineer-junior` (`opencode-go/glm-5.3-flash`)")
   })
 
-  it("says both reviewer seats DISABLED when they are disabled", () => {
+  it("says each reviewer/coder seat DISABLED when it is disabled", () => {
     // given
-    const config = makeConfig({ code_reviewer_enabled: false, solution_reviewer_enabled: false })
+    const config = makeConfig({
+      code_reviewer_junior_enabled: false,
+      code_reviewer_senior_enabled: false,
+      code_engineer_junior_enabled: false,
+      code_engineer_senior_enabled: false,
+      solution_reviewer_enabled: false,
+    })
 
     // when
     const block = buildTechLeadRuntimeBindings(config, DESIGN_BINDING)
 
     // then
-    expect(block).toContain("Milestone reviewer: code-reviewer DISABLED by configuration")
+    expect(block).toContain("Junior milestone reviewer: code-reviewer-junior DISABLED by configuration")
+    expect(block).toContain("Senior milestone reviewer: code-reviewer-senior DISABLED by configuration")
+    expect(block).toContain("Junior code engineer: code-engineer-junior DISABLED by configuration")
+    expect(block).toContain("Senior code engineer: code-engineer-senior DISABLED by configuration")
     expect(block).toContain("Solution reviewer: solution-reviewer DISABLED by configuration")
+  })
+
+  it("reports the configured watermark and the DISABLED state", () => {
+    // given
+    const custom = makeConfig({ context_watermark: { enabled: true, warn_tokens: 120_000, hard_ceiling_tokens: 180_000 } })
+    const disabled = makeConfig({ context_watermark: { enabled: false, warn_tokens: 250_000, hard_ceiling_tokens: 350_000 } })
+
+    // when
+    const activeBlock = buildTechLeadRuntimeBindings(custom, DESIGN_BINDING)
+    const disabledBlock = buildTechLeadRuntimeBindings(disabled, DESIGN_BINDING)
+
+    // then
+    expect(activeBlock).toContain("Context watermark: warn at 120000 tokens")
+    expect(activeBlock).toContain("code-engineer hard ceiling at 180000 tokens")
+    expect(disabledBlock).toContain("Context watermark: DISABLED by configuration — automatic watermark checkpoints are inactive")
   })
 })
 
@@ -745,11 +807,11 @@ describe("buildAuthorWriterRuntimeBindings", () => {
     const authorDir = "/xdg/data/janus-agent/author"
 
     // when
-    const block = buildAuthorWriterRuntimeBindings(config, authorDir)
+    const block = buildAuthorWriterRuntimeBindings(config, "senior", authorDir)
 
     // then
     expect(block).toContain("## Runtime Bindings (injected by opencode-adapter)")
-    expect(block).toContain("Author-writer models: fast `opencode-go/claude-haiku-5-5`, standard `opencode/claude-sonnet-5-5`")
+    expect(block).toContain("Seat: `author-writer-senior` (senior Author-Writer) — model `opencode/claude-sonnet-5-5`")
     expect(block).toContain("Write mode: `scoped`")
     expect(block).toContain('`writeMode: "read-only"`')
     expect(block).toContain("return the prose or patch for the author to publish")
@@ -770,7 +832,7 @@ describe("buildAuthorWriterRuntimeBindings", () => {
     const config = makeConfig({ writer_docs_roots: [] })
 
     // when
-    const block = buildAuthorWriterRuntimeBindings(config, "/xdg/data/janus-agent/author")
+    const block = buildAuthorWriterRuntimeBindings(config, "junior", "/xdg/data/janus-agent/author")
 
     // then
     expect(block).toContain("Write mode: `read-only`")
@@ -781,16 +843,16 @@ describe("buildAuthorWriterRuntimeBindings", () => {
 })
 
 describe("buildAuthorReviewerRuntimeBindings", () => {
-  it("lists the per-tier reviewer models, the read-only state-dir references, and the leaf rule", () => {
+  it("lists the seat identity, single model, read-only state-dir references, and the leaf rule", () => {
     // given
-    const config = makeConfig({ tier_models: { standard: { "author-reviewer": "provider/reviewer-standard" } } })
+    const config = makeConfig({ author_reviewer_senior_model: "provider/reviewer-senior" })
 
     // when
-    const block = buildAuthorReviewerRuntimeBindings(config, "/xdg/data/janus-agent/author", "/xdg/data/janus-agent/design")
+    const block = buildAuthorReviewerRuntimeBindings(config, "senior", "/xdg/data/janus-agent/author", "/xdg/data/janus-agent/design")
 
     // then
     expect(block).toContain("## Runtime Bindings (injected by opencode-adapter)")
-    expect(block).toContain("Author-reviewer models: fast `opencode-go/deepseek-v4.1-flash`, standard `provider/reviewer-standard`")
+    expect(block).toContain("Seat: `author-reviewer-senior` (senior Author-Reviewer) — model `provider/reviewer-senior`")
     expect(block).toContain("Author state dir (read-only reference): `/xdg/data/janus-agent/author`")
     expect(block).toContain("Design state dir (read-only reference): `/xdg/data/janus-agent/design`")
     expect(block).toContain("read only the exact brief path the dispatch supplies")
@@ -798,8 +860,8 @@ describe("buildAuthorReviewerRuntimeBindings", () => {
     expect(block).toContain("You are a leaf: no edits, no bash, no dispatch, no memory tools")
   })
 
-  it("defaults the state dirs to the resolved XDG paths when called with one argument", () => {
-    // given — the one-argument call resolves the default parameters against
+  it("defaults the state dirs to the resolved XDG paths when called with seat and host only", () => {
+    // given — the call resolves the default dir parameters against
     // process.env; stub HOME/XDG_DATA_HOME around the call and restore after.
     const config = makeConfig()
     const savedHome = process.env.HOME
@@ -809,7 +871,7 @@ describe("buildAuthorReviewerRuntimeBindings", () => {
       process.env.XDG_DATA_HOME = "/xdg/data"
 
       // when
-      const block = buildAuthorReviewerRuntimeBindings(config)
+      const block = buildAuthorReviewerRuntimeBindings(config, "junior")
 
       // then — the pre-positioned reference lines name the env-resolved dirs
       expect(block).toContain("Author state dir (read-only reference): `/xdg/data/janus-agent/author`")
@@ -878,6 +940,8 @@ describe("buildJanusRuntimeBindings", () => {
     expect(block).toContain("`author` (agent `author`, `opencode-go/gemini-4-argon`)")
     expect(block).toContain('dispatch via `janus_dispatch` (role="author")')
     expect(block).toContain("not dispatchable")
+    expect(block).toContain("Context watermark: warn at 250000 tokens")
+    expect(block).toContain("code-engineer hard ceiling at 350000 tokens")
     expect(block).toContain("janus_dispatch_wait")
     expect(block).not.toContain("`explorer` (agent")
     expect(block).not.toContain("`build` (agent")
@@ -915,32 +979,30 @@ describe("buildJanusRuntimeBindings", () => {
     )
   })
 
-  it("reports the fast-tier code-engineer probe seat with the configured agent and model", () => {
+  it("reports the code-engineer-junior probe seat with the configured agent and model", () => {
     // given
     const config = makeConfig({
-      code_engineer_agent: "probe-exec",
-      tier_models: { fast: { "code-engineer": "custom/probe-fast" } },
+      code_engineer_junior_agent: "probe-exec",
+      code_engineer_junior_model: "custom/probe-fast",
     })
 
     // when
     const block = buildJanusRuntimeBindings(config)
 
     // then
-    expect(block).toContain("`code-engineer` (agent `probe-exec`, `custom/probe-fast`)")
-    expect(block).toContain(
-      '— zero-persistent-change probes and executable spot-checks at `tier: "fast"`; dispatch via `janus_dispatch` (role="code-engineer")',
-    )
+    expect(block).toContain("`code-engineer-junior` (agent `probe-exec`, `custom/probe-fast`)")
+    expect(block).toContain('— zero-persistent-change probes and executable spot-checks; dispatch via `janus_dispatch` (role="code-engineer-junior")')
   })
 
-  it("says the probe seat DISABLED when code-engineer is disabled", () => {
+  it("says the probe seat DISABLED when code-engineer-junior is disabled", () => {
     // given
-    const config = makeConfig({ code_engineer_enabled: false })
+    const config = makeConfig({ code_engineer_junior_enabled: false })
 
     // when
     const block = buildJanusRuntimeBindings(config)
 
     // then
-    expect(block).toContain("Probe seat: code-engineer DISABLED by configuration")
+    expect(block).toContain("Probe seat: code-engineer-junior DISABLED by configuration")
   })
 })
 
@@ -1115,10 +1177,10 @@ describe("R&D principle fragment subscriptions", () => {
     }
   })
 
-  it("subscribes the user-facing-style fragment to exactly the 8 human-facing roles", () => {
+  it("subscribes the user-facing-style fragment to exactly the 10 human-facing roles", () => {
     // given — every seat whose output reaches a human user or reader takes the
-    // shared style fragment; the 7 structural leaves (read-only explorer/analyst/
-    // critic/auditor, the two reviewers, and the code engineer) never do
+    // shared style fragment; the 9 structural leaves (read-only explorer/analyst/
+    // critic/auditor, the two reviewer groups, and both code-engineer seats) never do
     const humanFacingRoles = new Set<AgentRoleKey>([
       "janus",
       "simple",
@@ -1126,8 +1188,10 @@ describe("R&D principle fragment subscriptions", () => {
       "architect",
       "tech-lead",
       "author",
-      "author-writer",
-      "author-reviewer",
+      "author-writer-junior",
+      "author-writer-senior",
+      "author-reviewer-junior",
+      "author-reviewer-senior",
     ])
     const structuralLeaves = new Set<AgentRoleKey>([
       "common-explorer",
@@ -1135,8 +1199,10 @@ describe("R&D principle fragment subscriptions", () => {
       "consultant-critic",
       "consultant-auditor",
       "solution-reviewer",
-      "code-engineer",
-      "code-reviewer",
+      "code-engineer-junior",
+      "code-engineer-senior",
+      "code-reviewer-junior",
+      "code-reviewer-senior",
     ])
 
     // when // then — positive and negative across every registered role
@@ -1147,9 +1213,31 @@ describe("R&D principle fragment subscriptions", () => {
       expect(humanFacingRoles.has(role)).toBe(!structuralLeaves.has(role))
     }
     // the two sets must partition all registered roles exactly
-    expect(humanFacingRoles.size).toBe(8)
-    expect(structuralLeaves.size).toBe(7)
+    expect(humanFacingRoles.size).toBe(10)
+    expect(structuralLeaves.size).toBe(9)
     expect(humanFacingRoles.size + structuralLeaves.size).toBe(AGENT_ROLES.length)
+  })
+
+  it("subscribes the research-leaf fragment to exactly the 9 read-only seats", () => {
+    // given — the research-leaf read-only contract binds the explorer/analyst/
+    // critic/auditor floor plus both reviewer groups
+    const researchLeaves = new Set<AgentRoleKey>([
+      "common-explorer",
+      "consultant-analyst",
+      "consultant-critic",
+      "consultant-auditor",
+      "solution-reviewer",
+      "code-reviewer-junior",
+      "code-reviewer-senior",
+      "author-reviewer-junior",
+      "author-reviewer-senior",
+    ])
+
+    // when // then
+    for (const role of AGENT_ROLES) {
+      expect(ROLE_PROMPT_SPECS[role].fragments.includes(RESEARCH_LEAF_ASSET)).toBe(researchLeaves.has(role))
+    }
+    expect(researchLeaves.size).toBe(9)
   })
 })
 

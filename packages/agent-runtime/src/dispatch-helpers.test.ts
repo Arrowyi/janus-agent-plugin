@@ -36,7 +36,7 @@ function pendingAsk(overrides: { readonly requestID?: string; readonly permissio
     permission: overrides.permission ?? "bash",
     patterns: (overrides.patterns ?? ["rm -rf build"]) as [string, ...string[]],
     age_ms: 0,
-    job_chain: [{ job_id: "ses_job", role: "code-engineer", session_id: "ses_child" }],
+    job_chain: [{ job_id: "ses_job", role: "code-engineer-junior", session_id: "ses_child" }],
   }
 }
 
@@ -68,7 +68,7 @@ describe("modelFailureHint", () => {
   })
 
   it("maps hyphenated roles to their underscored config fields", () => {
-    expect(modelFailureHint("code-engineer", "opencode-go/glm-5.3")).toContain('set "code_engineer_model"')
+    expect(modelFailureHint("code-engineer-junior", "opencode-go/glm-5.3")).toContain('set "code_engineer_junior_model"')
     expect(modelFailureHint("tech-lead", "opencode-go/glm-5.3")).toContain('set "tech_lead_model"')
     expect(modelFailureHint("solution-reviewer", "opencode/claude-sonnet-5-5")).toContain('set "solution_reviewer_model"')
     expect(modelFailureHint("simple", null)).toContain('set "simple_model"')
@@ -121,20 +121,20 @@ describe("observationToOutcome failure hint", () => {
 
 describe("buildChainFailureMessage hint", () => {
   it("carries the hint for provider errors", () => {
-    const message = buildChainFailureMessage("author-writer", ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"], "APIError: 402")
+    const message = buildChainFailureMessage("author-writer-senior", ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"], "APIError: 402")
     expect(message).toContain("failed on every model in the chain")
-    expect(message).toContain('set "author_writer_model"')
+    expect(message).toContain('set "author_writer_senior_model"')
     expect(message).toContain("degrade by answering inline")
   })
 
   it("stays unchanged for non-provider errors", () => {
-    const message = buildChainFailureMessage("author-writer", ["opencode/claude-sonnet-5-5"], "unrecognized provider error")
+    const message = buildChainFailureMessage("author-writer-senior", ["opencode/claude-sonnet-5-5"], "unrecognized provider error")
     expect(message).not.toContain("Hint:")
   })
 
   it("names the author_reviewer_model field for the author-reviewer role", () => {
-    const message = buildChainFailureMessage("author-reviewer", ["opencode-go/kimi-k3.1-pro"], "APIError: 429")
-    expect(message).toContain('set "author_reviewer_model"')
+    const message = buildChainFailureMessage("author-reviewer-senior", ["opencode-go/kimi-k3.1-pro"], "APIError: 429")
+    expect(message).toContain('set "author_reviewer_senior_model"')
     expect(message).toContain("degrade by answering inline")
   })
 })
@@ -253,7 +253,7 @@ describe("pending_asks envelope attachment", () => {
     const envelope = envelopeOf(makeEnvelope(
       "pending",
       "ses_job",
-      "code-engineer",
+      "code-engineer-junior",
       { index: 0, model: null },
       "ses_child",
       10,
@@ -267,7 +267,7 @@ describe("pending_asks envelope attachment", () => {
     const envelope = envelopeOf(makeEnvelope(
       "pending",
       "ses_job",
-      "code-engineer",
+      "code-engineer-junior",
       { index: 0, model: null },
       "ses_child",
       10,
@@ -296,7 +296,7 @@ describe("pendingAskReason precedence and preview", () => {
     const outcome = observationToOutcome(
       { kind: "pending", diagnostics: { pending_asks: [pendingAsk()], stalled_suspect: true, running_tool: "grep", running_tool_ms: 310_000 } },
       "ses_job",
-      "code-engineer",
+      "code-engineer-junior",
       { index: 0, model: null, sessionID: "ses_child" },
       1_000,
     )
@@ -312,7 +312,7 @@ describe("pendingAskReason precedence and preview", () => {
     const outcome = observationToOutcome(
       { kind: "pending", diagnostics: { aborted: true, pending_asks: [pendingAsk()] } },
       "ses_job",
-      "code-engineer",
+      "code-engineer-junior",
       { index: 0, model: null, sessionID: "ses_child" },
       1_000,
     )
@@ -401,7 +401,7 @@ describe("appendCoordinatorTurnEndedMarker choke point", () => {
     const aborted = observationToOutcome(
       { kind: "pending", diagnostics: { aborted: true } },
       "ses_job",
-      "code-engineer",
+      "code-engineer-junior",
       { index: 0, model: null, sessionID: "ses_child" },
       0,
       registry,
@@ -410,7 +410,7 @@ describe("appendCoordinatorTurnEndedMarker choke point", () => {
     const completed = observationToOutcome(
       { kind: "completed", text: "report" },
       "ses_job",
-      "code-engineer",
+      "code-engineer-junior",
       { index: 0, model: null, sessionID: "ses_child" },
       0,
       registry,

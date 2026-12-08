@@ -260,24 +260,33 @@ describe("session-creation model binding (M1: tier/mode chains reach the created
     return fake
   }
 
-  it("binds the shipped tier default on the job root for tier dispatches", async () => {
+  it("binds a seat's single default model for a tier dispatch (no shipped tier layer)", async () => {
     for (const { role, tier, expected } of [
-      { role: "code-engineer" as const, tier: "fast" as const, expected: { providerID: "opencode-go", modelID: "glm-5.3-flash" } },
-      { role: "code-engineer" as const, tier: "standard" as const, expected: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" } },
-      { role: "code-reviewer" as const, tier: "fast" as const, expected: { providerID: "opencode-go", modelID: "claude-haiku-5-5" } },
+      { role: "code-engineer-junior" as const, tier: "fast" as const, expected: { providerID: "opencode-go", modelID: "glm-5.3-flash" } },
+      { role: "code-engineer-senior" as const, tier: "standard" as const, expected: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" } },
+      { role: "code-reviewer-senior" as const, tier: "fast" as const, expected: { providerID: "opencode-go", modelID: "kimi-k3.1-pro" } },
     ]) {
-      // The exact resolution the dispatch handler performs (dispatch-handlers
-      // resolveRoleTarget + resolveRoleModelChain) feeds the launch, and the
-      // resolved value differs from the plain scalar, so the handler's
-      // compare-and-skip decision binds it.
+      // A dispatch `tier` is only a model-routing override: with no
+      // `tier_models` entry the seat's single default model is bound, and it
+      // equals the plain scalar — there is no shipped tier-default layer.
       const { agentName, model } = resolveRoleTarget(config, role, { tier })
       expect(model).toBe(`${expected.providerID}/${expected.modelID}`)
-      expect(model).not.toBe(resolveRoleModel(config, role))
+      expect(model).toBe(resolveRoleModel(config, role))
       const fake = await launchAndBind(role, agentName, resolveRoleModelChain(config, role, { tier }).map((m) => m ?? null), true)
       const create = rootCreate(fake)
       expect(create.input.body.agent).toBe(agentName)
       expect(create.input.body.model).toEqual(expected)
     }
+  })
+
+  it("routes a configured tier_models override ahead of the seat default", async () => {
+    const tiered = JanusPluginConfigSchema.parse({ tier_models: { fast: { "code-engineer-junior": "custom/fast-override" } } })
+    const { agentName, model } = resolveRoleTarget(tiered, "code-engineer-junior", { tier: "fast" })
+    expect(model).toBe("custom/fast-override")
+    expect(model).not.toBe(resolveRoleModel(tiered, "code-engineer-junior"))
+    const fake = await launchAndBind("code-engineer-junior", agentName, resolveRoleModelChain(tiered, "code-engineer-junior", { tier: "fast" }).map((m) => m ?? null), true)
+    const create = rootCreate(fake)
+    expect(create.input.body.model).toEqual({ providerID: "custom", modelID: "fast-override" })
   })
 
   it("leaves the create model unset for a tierless, modeless dispatch (host agent model stands)", async () => {
@@ -301,12 +310,12 @@ describe("session-creation model binding (M1: tier/mode chains reach the created
 
   it("binds the delegate agent and omits the model for the author-writer delegate empty chain", async () => {
     const delegated = JanusPluginConfigSchema.parse({ writer_delegate_agent: "host-writer" })
-    const { agentName, model } = resolveRoleTarget(delegated, "author-writer")
+    const { agentName, model } = resolveRoleTarget(delegated, "author-writer-senior")
     expect(agentName).toBe("host-writer")
     expect(model).toBeUndefined()
     // The delegate's chain is [null] (dispatch-handlers writer_delegate path),
     // so the create model stays unset and the host agent's own model stands.
-    const fake = await launchAndBind("author-writer", agentName, [model ?? null])
+    const fake = await launchAndBind("author-writer-senior", agentName, [model ?? null])
     const create = rootCreate(fake)
     expect(create.input.body.agent).toBe("host-writer")
     expect(create.input.body.model).toBeUndefined()
@@ -356,14 +365,14 @@ describe("session-creation model binding (M1: tier/mode chains reach the created
     }
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     const result = await lifecycle.launch({
-      role: "author-writer", prompt: "write", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "write", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"],
       parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
     })
     expect(result).toBe("fallback done")
     const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; agent?: string; model?: { providerID: string; modelID: string } } } }>
     expect(creates).toHaveLength(2)
-    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] attempt author-writer")
+    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] attempt author-writer-senior")
     expect(creates[1]!.input.body.agent).toBe("consultation-writer")
     expect(creates[1]!.input.body.model).toBeUndefined()
   })
@@ -658,7 +667,7 @@ describe("launch interrupted after reservation", () => {
     const fake = createFakeSdk()
     const clock = createFakeClock()
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
-    const launched = parseEnvelope(await lifecycle.launch({ role: "author-writer", prompt: "fixture", agentName: "author-writer", modelChain: ["p/primary", "p/backup"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 0 }))
+    const launched = parseEnvelope(await lifecycle.launch({ role: "author-writer-senior", prompt: "fixture", agentName: "author-writer-senior", modelChain: ["p/primary", "p/backup"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 0 }))
     const requestID = lastPromptAsyncCall(fake).input.body.messageID
     if (requestID === undefined) throw new Error("missing request ID")
     fake.seedMessages(launched.session_id, [completedAssistantMessage(requestID, "", { sessionID: launched.session_id, error: { name: "APIError", data: { isRetryable: true, message: "429 rate limited" } } })])
@@ -751,9 +760,9 @@ describe("synchronous provider-shaped launch failure", () => {
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock: createFakeClock() })
 
     const result = await lifecycle.launch({
-      role: "code-engineer",
+      role: "code-engineer-junior",
       prompt: "code",
-      agentName: "code-engineer",
+      agentName: "code-engineer-junior",
       modelChain: ["opencode-go/glm-5.3"],
       parentID: FAKE_PARENT_ID,
       directory: FAKE_DIRECTORY,
@@ -763,9 +772,9 @@ describe("synchronous provider-shaped launch failure", () => {
     // Then the failure carries the §3.1 remediation hint with the role's
     // config field and path, alongside the job identity.
     expect(result.startsWith("Error:")).toBe(true)
-    expect(result).toContain("code-engineer dispatch failed")
+    expect(result).toContain("code-engineer-junior dispatch failed")
     expect(result).toContain("promptAsync failed: UnknownError: 404")
-    expect(result).toContain('set "code_engineer_model"')
+    expect(result).toContain('set "code_engineer_junior_model"')
     expect(result).toContain("~/.config/janus-agent/config.jsonc")
     expect(result).toMatch(/job_id=ses_fake_\d+/)
     expect(promptAsyncCount(fake)).toBe(1)
@@ -909,7 +918,7 @@ describe("writer fallback", () => {
 
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     const result = await lifecycle.launch({
-      role: "author-writer",
+      role: "author-writer-senior",
       prompt: "write",
       agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"],
@@ -959,7 +968,7 @@ describe("writer fallback", () => {
 
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     const result = await lifecycle.launch({
-      role: "author-writer",
+      role: "author-writer-senior",
       prompt: "write",
       agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"],
@@ -976,7 +985,7 @@ describe("writer fallback", () => {
     expect(asyncs[1]!.input.path.id).toBe("ses_fake_2")
     const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; agent?: string; model?: { providerID: string; modelID: string } } } }>
     expect(creates).toHaveLength(2)
-    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] attempt author-writer")
+    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] attempt author-writer-senior")
     // The bind decision covers the retry child too: the configured agent and
     // the chain's next model are bound on the attempt session.
     expect(creates[1]!.input.body.agent).toBe("consultation-writer")
@@ -990,7 +999,7 @@ describe("writer fallback", () => {
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
 
     const launchPromise = lifecycle.launch({
-      role: "author-writer",
+      role: "author-writer-senior",
       prompt: "write",
       agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"],
@@ -1035,7 +1044,7 @@ describe("writer fallback", () => {
 
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     const result = await lifecycle.launch({
-      role: "author-writer",
+      role: "author-writer-senior",
       prompt: "write",
       agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"],
@@ -1221,7 +1230,7 @@ describe("cancel intent blocks fallback", () => {
       const fake = createFakeSdk()
       const clock = createFakeClock()
       const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
-      const launched = parseEnvelope(await lifecycle.launch({ role: "author-writer", prompt: "fixture", agentName: "author-writer", modelChain: ["p/primary", "p/backup", "p/third"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 0 }))
+      const launched = parseEnvelope(await lifecycle.launch({ role: "author-writer-senior", prompt: "fixture", agentName: "author-writer-senior", modelChain: ["p/primary", "p/backup", "p/third"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 0 }))
       const requestID = lastPromptAsyncCall(fake).input.body.messageID
       if (requestID === undefined) throw new Error("missing request ID")
       fake.seedMessages(launched.session_id, [completedAssistantMessage(requestID, "", { sessionID: launched.session_id, error: { name: "APIError", data: { isRetryable: true, statusCode: 429 } } })])
@@ -1262,7 +1271,7 @@ describe("cancel intent blocks fallback", () => {
     const create = await createJob(fake, {
       parentID: FAKE_PARENT_ID,
       directory: FAKE_DIRECTORY,
-      role: "author-writer",
+      role: "author-writer-senior",
       agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"],
       prompt: "write",
@@ -1438,13 +1447,13 @@ describe("continuation lifecycle", () => {
     const fake = createAutoCompletingFake("chapter one prose", clock)
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     const first = await lifecycle.launch({
-      role: "author-writer", prompt: "draft chapter one", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "draft chapter one", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
     })
     expect(first).toBe("chapter one prose")
 
     const result = await lifecycle.continue({
-      role: "author-writer", prompt: "apply the review fix to chapter one", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "apply the review fix to chapter one", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       sessionID: "ses_fake_1", continuedFrom: "ses_fake_1", waitMs: 1_000,
     })
@@ -1454,7 +1463,7 @@ describe("continuation lifecycle", () => {
     // to the reused target session, not to a fresh attempt session.
     const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; parentID: string; agent?: string; model?: { providerID: string; modelID: string } } } }>
     expect(creates).toHaveLength(2)
-    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] author-writer")
+    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] author-writer-senior")
     expect(creates[1]!.input.body.parentID).toBe(FAKE_PARENT_ID)
     // The original launch made no bind decision (tierless, modeless), so the
     // continuation root keeps the model unset exactly like the original root:
@@ -1481,13 +1490,13 @@ describe("continuation lifecycle", () => {
     const fake = createAutoCompletingFake("chapter two prose", clock)
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     await lifecycle.launch({
-      role: "author-writer", prompt: "draft chapter two", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "draft chapter two", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], bindModels: true,
       parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
     })
 
     const result = await lifecycle.continue({
-      role: "author-writer", prompt: "apply the review fix to chapter two", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "apply the review fix to chapter two", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], bindModels: true,
       parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       sessionID: "ses_fake_1", continuedFrom: "ses_fake_1", waitMs: 1_000,
@@ -1510,13 +1519,13 @@ describe("continuation lifecycle", () => {
     const fake = createAutoCompletingFake("chapter one prose", clock)
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     await lifecycle.launch({
-      role: "author-writer", prompt: "draft chapter one", agentName: "author-writer",
+      role: "author-writer-senior", prompt: "draft chapter one", agentName: "author-writer-senior",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       waitMs: 1_000,
     })
 
     const result = await lifecycle.continue({
-      role: "author-writer", prompt: "apply the review fix", agentName: "author-writer",
+      role: "author-writer-senior", prompt: "apply the review fix", agentName: "author-writer-senior",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       sessionID: "ses_fake_1", continuedFrom: "ses_fake_1", waitMs: 1_000,
     })
@@ -1540,7 +1549,7 @@ describe("continuation lifecycle", () => {
     const fake = createPendingFake()
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     const launchPromise = lifecycle.launch({
-      role: "author-writer", prompt: "draft chapter one", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "draft chapter one", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       waitMs: 50, startupGraceMs: 10,
     })
@@ -1548,7 +1557,7 @@ describe("continuation lifecycle", () => {
     const launched = parseEnvelope(await launchPromise)
 
     const continuePromise = lifecycle.continue({
-      role: "author-writer", prompt: "apply the review fix", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "apply the review fix", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       sessionID: launched.session_id, continuedFrom: launched.job_id, waitMs: 50, startupGraceMs: 10,
     })
@@ -1597,13 +1606,13 @@ describe("continuation lifecycle", () => {
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock, mutex })
     const cancelHandler = createDispatchCancel({ sessionPort: fake, journal: fake.journal, clock, mutex })
     await lifecycle.launch({
-      role: "author-writer", prompt: "draft chapter one", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "draft chapter one", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
     })
 
     // Continue with a pending follow-up prompt on the same target session.
     const continuePromise = lifecycle.continue({
-      role: "author-writer", prompt: "apply the review fix", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "apply the review fix", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       sessionID: "ses_fake_1", continuedFrom: "ses_fake_1", waitMs: 0,
     })
@@ -1646,13 +1655,13 @@ describe("continuation lifecycle", () => {
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     // Original writer launch: root ses_fake_1, prompt in ses_fake_1.
     const first = await lifecycle.launch({
-      role: "author-writer", prompt: "draft chapter one", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "draft chapter one", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 1_000,
     })
     expect(first).toBe("usable prose")
 
     const result = await lifecycle.continue({
-      role: "author-writer", prompt: "apply the review fix", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "apply the review fix", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       sessionID: "ses_fake_1", continuedFrom: "ses_fake_1", waitMs: 1_000,
     })
@@ -1668,8 +1677,8 @@ describe("continuation lifecycle", () => {
     expect(asyncs[2]!.input.body.model?.modelID).toBe("glm-5.3")
     const creates = fake.calls.filter((c) => (c as { method: string }).method === "create") as Array<{ input: { body: { title: string; parentID: string } } }>
     expect(creates).toHaveLength(3)
-    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] author-writer")
-    expect(creates[2]!.input.body.title).toBe("[consultation-dispatch:v1] attempt author-writer")
+    expect(creates[1]!.input.body.title).toBe("[consultation-dispatch:v1] author-writer-senior")
+    expect(creates[2]!.input.body.title).toBe("[consultation-dispatch:v1] attempt author-writer-senior")
     expect(creates[2]!.input.body.parentID).toBe("ses_fake_2")
     expect(abortCount(fake)).toBe(0)
   })
@@ -1682,7 +1691,7 @@ describe("return_handle launch results", () => {
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
 
     const result = await lifecycle.launch({
-      role: "author-writer", prompt: "draft chapter one", agentName: "consultation-writer",
+      role: "author-writer-senior", prompt: "draft chapter one", agentName: "consultation-writer",
       modelChain: ["opencode/claude-sonnet-5-5"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       waitMs: 1_000, returnHandle: true,
     })
@@ -1693,7 +1702,7 @@ describe("return_handle launch results", () => {
     expect(parsed.value.status).toBe("completed")
     if (parsed.value.status !== "completed") throw new Error("expected completed envelope")
     expect(parsed.value.job_id).toBe("ses_fake_1")
-    expect(parsed.value.role).toBe("author-writer")
+    expect(parsed.value.role).toBe("author-writer-senior")
     expect(parsed.value.attempt).toEqual({ index: 0, model: "opencode/claude-sonnet-5-5" })
     expect(parsed.value.session_id).toBe("ses_fake_1")
     expect(parsed.value.text).toBe("the writer result")
@@ -1828,7 +1837,7 @@ describe("job spec tier persistence", () => {
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
 
     const result = await lifecycle.launch({
-      role: "code-engineer", prompt: "implement the milestone", agentName: "code-engineer",
+      role: "code-engineer-junior", prompt: "implement the milestone", agentName: "code-engineer-junior",
       modelChain: ["opencode-go/deepseek-v4.1-flash"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       waitMs: 1_000, tier: "standard",
     })
@@ -1839,7 +1848,7 @@ describe("job spec tier persistence", () => {
     expect(loaded.value.spec.tier).toBe("standard")
     // The persisted spec and the in-memory mirror share one field construction
     // in runJob, so the durable record is the single source the guards read.
-    expect(loaded.value.spec.role).toBe("code-engineer")
+    expect(loaded.value.spec.role).toBe("code-engineer-junior")
   })
 
   it("omits tier when the launch does not declare one", async () => {
@@ -1848,7 +1857,7 @@ describe("job spec tier persistence", () => {
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
 
     const result = await lifecycle.launch({
-      role: "code-engineer", prompt: "implement the milestone", agentName: "code-engineer",
+      role: "code-engineer-junior", prompt: "implement the milestone", agentName: "code-engineer-junior",
       modelChain: ["opencode-go/glm-5.3"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       waitMs: 1_000,
     })
@@ -1864,14 +1873,14 @@ describe("job spec tier persistence", () => {
     const fake = createAutoCompletingFake("review done", clock)
     const lifecycle = createDispatchLifecycle({ sessionPort: fake, journal: fake.journal, clock })
     const first = await lifecycle.launch({
-      role: "code-reviewer", prompt: "review the milestone", agentName: "code-reviewer",
+      role: "code-reviewer-senior", prompt: "review the milestone", agentName: "code-reviewer-senior",
       modelChain: ["opencode-go/kimi-k3.1-pro"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       waitMs: 1_000, tier: "standard",
     })
     expect(first).toBe("review done")
 
     await lifecycle.continue({
-      role: "code-reviewer", prompt: "re-check the diff", agentName: "code-reviewer",
+      role: "code-reviewer-senior", prompt: "re-check the diff", agentName: "code-reviewer-senior",
       modelChain: ["opencode-go/kimi-k3.1-pro"], parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY,
       sessionID: "ses_fake_1", continuedFrom: "ses_fake_1", waitMs: 1_000,
     })
@@ -2093,7 +2102,7 @@ async function coordinatorAskFixture(
   let askSessionID = jobID
   if (options.withDescendant !== false) {
     l2JobID = "ses_l2_job"
-    fake.seedSession({ id: l2JobID, parentID: jobID, directory: FAKE_DIRECTORY, title: `${DISPATCH_MARKER}code-engineer`, time: { created: 0, updated: 0 } })
+    fake.seedSession({ id: l2JobID, parentID: jobID, directory: FAKE_DIRECTORY, title: `${DISPATCH_MARKER}code-engineer-junior`, time: { created: 0, updated: 0 } })
     askSessionID = l2JobID
   }
   seedLivePermissionAsk(fake, registry, { id: "req-l2", sessionID: askSessionID, permission: "bash", patterns: ["rm -rf build"] }, clock.now())
@@ -2168,7 +2177,7 @@ describe("P5 M2 Subtree-Ask Terminal Guard (T1)", () => {
     if (!receipt.ok) throw receipt.error
     fake.seedMessages(attemptSessionID, [completedAssistantMessage(requestMessageID, "retry coordinator report", { sessionID: attemptSessionID, id: "msg-retry-done" })])
     const l2JobID = "ses_l2_job"
-    fake.seedSession({ id: l2JobID, parentID: attemptSessionID, directory: FAKE_DIRECTORY, title: `${DISPATCH_MARKER}code-engineer`, time: { created: 0, updated: 0 } })
+    fake.seedSession({ id: l2JobID, parentID: attemptSessionID, directory: FAKE_DIRECTORY, title: `${DISPATCH_MARKER}code-engineer-junior`, time: { created: 0, updated: 0 } })
     seedLivePermissionAsk(fake, registry, { id: "req-l2", sessionID: l2JobID, permission: "bash", patterns: ["rm -rf build"] }, clock.now())
 
     const intercepted = parseEnvelope(await lifecycle.wait({ jobID, parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, waitMs: 0 }))
@@ -2216,7 +2225,7 @@ describe("P5 M2 Subtree-Ask Terminal Guard (T1)", () => {
     const leafProbe = createFakePendingAsksProbe(leafFake, leafRegistry, leafClock)
     const leafLifecycle = createDispatchLifecycle({ sessionPort: leafFake, journal: leafFake.journal, clock: leafClock, askRegistry: leafRegistry, pendingAsksProbe: leafProbe })
     leafFake.seedSession({ id: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, title: "human", time: { created: 0, updated: 0 } })
-    const created = await createJob(leafFake, { parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, role: "code-engineer", agentName: "code-engineer", modelChain: ["opencode-go/glm-5.3"], prompt: "code", clock: leafClock })
+    const created = await createJob(leafFake, { parentID: FAKE_PARENT_ID, directory: FAKE_DIRECTORY, role: "code-engineer-junior", agentName: "code-engineer-junior", modelChain: ["opencode-go/glm-5.3"], prompt: "code", clock: leafClock })
     if (!created.ok) throw created.error
     const jobID = created.value.jobID
     const requestMessageID = "msg-leaf-request"

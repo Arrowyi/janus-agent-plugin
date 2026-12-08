@@ -21,10 +21,14 @@ export const DISPATCH_ROLES = [
   "consultant-critic",
   "consultant-auditor",
   "solution-reviewer",
-  "code-engineer",
-  "code-reviewer",
-  "author-writer",
-  "author-reviewer",
+  "code-engineer-junior",
+  "code-engineer-senior",
+  "code-reviewer-junior",
+  "code-reviewer-senior",
+  "author-writer-junior",
+  "author-writer-senior",
+  "author-reviewer-junior",
+  "author-reviewer-senior",
 ] as const
 export type DispatchRole = (typeof DISPATCH_ROLES)[number]
 
@@ -52,13 +56,11 @@ export const DISPATCH_STAGES = ["plan", "outline", "unit", "reader", "final"] as
 export type DispatchStage = (typeof DISPATCH_STAGES)[number]
 export type AuthorReviewerStage = (typeof AUTHOR_REVIEWER_STAGES)[number]
 
-/** Roles that run only the fast and standard tiers; a deep-tier dispatch is rejected. */
-export const TWO_TIER_DISPATCH_ROLES = ["author-writer", "author-reviewer"] as const
-
 /**
- * Execution tiers a dispatch can request. Persisted on code-engineer and review job
- * specs so the review-seat floor can compare a reviewer's tier with the code-engineer
- * jobs it reviews. The values mirror the runtime config tiers.
+ * Execution tiers a dispatch can request. Kept as an optional model-routing
+ * record on a job spec (a `tier_models` / `mode_models` override); the model
+ * itself is chosen by the dispatched role, so a tier never selects a seat.
+ * The values mirror the runtime config tiers.
  */
 export const DISPATCH_TIERS = ["fast", "standard", "deep"] as const
 export type DispatchTier = (typeof DISPATCH_TIERS)[number]
@@ -141,8 +143,8 @@ export const JobSpecSchema = journalRecord("job-spec", {
   // Caller-declared review stage, persisted for the record (see the review
   // guard for the trust boundary and runtime enforcement).
   stage: z.enum(DISPATCH_STAGES).optional(),
-  // Execution tier the dispatch requested, persisted for the review-seat
-  // floor. Absent on default-seat dispatches.
+  // Execution tier the dispatch requested, persisted as the optional
+  // model-routing record. The dispatched role (not the tier) selects the seat.
   tier: z.enum(DISPATCH_TIERS).optional(),
   // Create-time model binding decision (compare-and-skip): true when the
   // dispatch's mode/tier routing resolved a model different from the role's
@@ -202,8 +204,37 @@ export const JournalRecordSchema = z.discriminatedUnion("kind", [
 
 export type JournalRecord = z.infer<typeof JournalRecordSchema>
 
+/**
+ * Legacy unsplit role name → the two single-model seat roles.
+ */
+const LEGACY_JOURNAL_ROLE_SEATS: Readonly<Record<string, readonly [DispatchRole, DispatchRole]>> = {
+  "code-engineer": ["code-engineer-junior", "code-engineer-senior"],
+  "code-reviewer": ["code-reviewer-junior", "code-reviewer-senior"],
+  "author-writer": ["author-writer-junior", "author-writer-senior"],
+  "author-reviewer": ["author-reviewer-junior", "author-reviewer-senior"],
+}
+
+/**
+ * Record-level read normalization for a pre-upgrade `job-spec`. A legacy role
+ * name plus its sibling `tier` maps to the matching seat: `fast` → `-junior`,
+ * and `standard` / `deep` / absent → `-senior`. Non-job-spec records and
+ * canonical roles pass through untouched, so new dispatches still parse
+ * strictly against the 17 canonical roles.
+ */
+export function normalizeLegacyJournalRecord(input: unknown): unknown {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return input
+  const record = input as Record<string, unknown>
+  if (record.kind !== "job-spec") return input
+  const role = record.role
+  if (typeof role !== "string") return input
+  const seats = LEGACY_JOURNAL_ROLE_SEATS[role]
+  if (seats === undefined) return input
+  const seat = record.tier === "fast" ? seats[0] : seats[1]
+  return { ...record, role: seat }
+}
+
 export function parseJournalRecord(input: unknown): DispatchResult<JournalRecord> {
-  const result = JournalRecordSchema.safeParse(input)
+  const result = JournalRecordSchema.safeParse(normalizeLegacyJournalRecord(input))
   return result.success
     ? { ok: true, value: result.data }
     : { ok: false, error: fromZodError("invalid journal record", result.error) }

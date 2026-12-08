@@ -1,7 +1,6 @@
 import {
   DISPATCH_MARKER,
   DISPATCH_PROTOCOLS,
-  TWO_TIER_DISPATCH_ROLES,
   parseContinueArgs,
   parseDispatchRole,
   parseOutcomeEnvelope,
@@ -18,8 +17,7 @@ import {
 } from "./dispatch-contract.ts"
 import { errorText } from "./dispatch-errors.ts"
 import {
-  CODE_ENGINEER_HARD_CEILING_TOKENS,
-  CONTEXT_WATERMARK_TOKENS,
+  evaluateContextWatermark,
   enforceContinueReviewGuard,
   enforceDispatchReviewGuard,
   enforcePermissionReplyGuard,
@@ -28,12 +26,15 @@ import {
 import type { DispatchJournal } from "./dispatch-journal-ops.ts"
 import { normalizeWorkspacePath } from "./dispatch-journal-binding.ts"
 import {
+  CONTEXT_WATERMARK_DEFAULTS,
   loadPluginConfig,
   normalizeConfigMode,
+  resolveContextWatermarkConfig,
   resolveRoleModel,
   resolveRoleModelChain,
   type ConfigMode,
   type ConfigTier,
+  type ContextWatermarkConfig,
   type JanusPluginConfig,
 } from "./plugin-config.ts"
 import { annotateAuthorReviewerReturn } from "./dispatch-review-report.ts"
@@ -41,6 +42,7 @@ import { PROTOCOL_ROLES, loadProtocolCard, prependProtocolCard } from "./dispatc
 import type { DispatchLifecycle } from "./dispatch-lifecycle.ts"
 import type { PermissionAskLedger } from "./pending-ask-registry.ts"
 import { splitModel } from "./dispatch-helpers.ts"
+import { isAuthorReviewerRole, isAuthorWriterRole, isCodeEngineerRole } from "./role-specs.ts"
 
 /**
  * Host-neutral handlers behind the five dispatch tools. The V1 tool shell
@@ -101,21 +103,30 @@ export function resolveRoleTarget(
       return { agentName: config.consultant_analyst_agent, model: resolveRoleModel(config, "consultant-analyst", options) }
     case "consultant-critic":
       return { agentName: config.consultant_critic_agent, model: resolveRoleModel(config, "consultant-critic", options) }
-    case "code-reviewer":
-      return { agentName: config.code_reviewer_agent, model: resolveRoleModel(config, "code-reviewer", options) }
+    case "code-reviewer-junior":
+      return { agentName: config.code_reviewer_junior_agent, model: resolveRoleModel(config, "code-reviewer-junior", options) }
+    case "code-reviewer-senior":
+      return { agentName: config.code_reviewer_senior_agent, model: resolveRoleModel(config, "code-reviewer-senior", options) }
     case "consultant-auditor":
       return { agentName: config.consultant_auditor_agent, model: resolveRoleModel(config, "consultant-auditor", options) }
-    case "author-writer":
+    case "author-writer-junior":
+    case "author-writer-senior":
       // A configured delegate keeps host-defined model selection; mode/tier
-      // overrides apply only to the bundled author-writer.
+      // overrides apply only to the bundled writer seats.
       if (config.writer_delegate_agent !== undefined) {
         return { agentName: config.writer_delegate_agent, model: config.writer_delegate_model }
       }
-      return { agentName: config.author_writer_agent, model: resolveRoleModel(config, "author-writer", options) }
-    case "author-reviewer":
-      return { agentName: config.author_reviewer_agent, model: resolveRoleModel(config, "author-reviewer", options) }
-    case "code-engineer":
-      return { agentName: config.code_engineer_agent, model: resolveRoleModel(config, "code-engineer", options) }
+      return role === "author-writer-junior"
+        ? { agentName: config.author_writer_junior_agent, model: resolveRoleModel(config, "author-writer-junior", options) }
+        : { agentName: config.author_writer_senior_agent, model: resolveRoleModel(config, "author-writer-senior", options) }
+    case "author-reviewer-junior":
+      return { agentName: config.author_reviewer_junior_agent, model: resolveRoleModel(config, "author-reviewer-junior", options) }
+    case "author-reviewer-senior":
+      return { agentName: config.author_reviewer_senior_agent, model: resolveRoleModel(config, "author-reviewer-senior", options) }
+    case "code-engineer-junior":
+      return { agentName: config.code_engineer_junior_agent, model: resolveRoleModel(config, "code-engineer-junior", options) }
+    case "code-engineer-senior":
+      return { agentName: config.code_engineer_senior_agent, model: resolveRoleModel(config, "code-engineer-senior", options) }
     case "tech-lead":
       return { agentName: config.tech_lead_agent, model: resolveRoleModel(config, "tech-lead", options) }
     case "solution-reviewer":
@@ -130,17 +141,11 @@ export function resolveRoleTarget(
 }
 
 /**
- * Roles whose job spec records the dispatch tier. Only the jobs the review-seat
- * floor reads back write it; every other role omits it even when a tier is
- * passed.
+ * The only coding seat a non-tech-lead caller may dispatch directly: a
+ * zero-persistent-change probe. Senior coding work and every future coding
+ * seat fail closed.
  */
-const TIER_PERSISTING_ROLES: ReadonlySet<DispatchRole> = new Set([
-  "code-engineer",
-  "code-reviewer",
-  "solution-reviewer",
-  "author-writer",
-  "author-reviewer",
-])
+const DIRECT_PROBE_ALLOWED_ROLES: ReadonlySet<DispatchRole> = new Set(["code-engineer-junior"])
 
 /**
  * Rejection text for a dispatched sub-session trying to dispatch a primary
@@ -162,10 +167,14 @@ function dagGuardRejection(role: DispatchRole): string | undefined {
 /**
  * Decorate a dispatch/wait/continue completion return with the caller context
  * watermark: plain text gets one marker line; envelope forms get a
- * `context_watermark` field.
+ * `context_watermark` field. A disabled watermark never decorates.
  */
-export function applyContextWatermark(text: string, callerTokens: number | undefined): string {
-  if (callerTokens === undefined || callerTokens < CONTEXT_WATERMARK_TOKENS) return text
+export function applyContextWatermark(
+  text: string,
+  callerTokens: number | undefined,
+  cfg: ContextWatermarkConfig = CONTEXT_WATERMARK_DEFAULTS,
+): string {
+  if (!cfg.enabled || callerTokens === undefined || callerTokens < cfg.warn_tokens) return text
   // Only a schema-valid dispatch envelope is decorated or suppression-checked;
   // arbitrary JSON carrying a `status` key (e.g. a specialist report) is plain
   // text and gets the marker line instead.
@@ -182,7 +191,7 @@ export function applyContextWatermark(text: string, callerTokens: number | undef
     JSON.parse(text)
     return text
   } catch {
-    return `${text}\n[context-watermark: ${callerTokens} tokens >= ${CONTEXT_WATERMARK_TOKENS}; checkpoint at milestone boundary]`
+    return `${text}\n[context-watermark: ${callerTokens} tokens >= ${cfg.warn_tokens}; checkpoint at milestone boundary]`
   }
 }
 
@@ -243,17 +252,35 @@ async function loadConfig(deps: DispatchHandlerDeps): Promise<JanusPluginConfig>
   return deps.config ?? loadPluginConfig(deps.env ?? process.env)
 }
 
+/**
+ * Resolve the watermark config without ever failing the handler: a config that
+ * cannot be read or parsed falls back to the shipped defaults so an in-flight
+ * wait is never broken by a bad config file.
+ */
+async function loadWatermarkConfigFailOpen(deps: DispatchHandlerDeps): Promise<ContextWatermarkConfig> {
+  try {
+    return resolveContextWatermarkConfig(await loadConfig(deps))
+  } catch {
+    return CONTEXT_WATERMARK_DEFAULTS
+  }
+}
+
 function enabledRoles(config: JanusPluginConfig): Record<DispatchRole, boolean> {
+  const writerDelegateEnabled = config.writer_delegate_agent !== undefined
   return {
     "common-explorer": config.common_explorer_enabled,
     "consultant-analyst": config.consultant_analyst_enabled,
     "consultant-critic": config.consultant_critic_enabled,
-    "code-reviewer": config.code_reviewer_enabled,
+    "code-reviewer-junior": config.code_reviewer_junior_enabled,
+    "code-reviewer-senior": config.code_reviewer_senior_enabled,
     "consultant-auditor": config.consultant_auditor_enabled,
-    "author-writer": config.author_writer_enabled || config.writer_delegate_agent !== undefined,
-    "author-reviewer": config.author_reviewer_enabled,
+    "author-writer-junior": config.author_writer_junior_enabled || writerDelegateEnabled,
+    "author-writer-senior": config.author_writer_senior_enabled || writerDelegateEnabled,
+    "author-reviewer-junior": config.author_reviewer_junior_enabled,
+    "author-reviewer-senior": config.author_reviewer_senior_enabled,
     simple: config.simple_enabled,
-    "code-engineer": config.code_engineer_enabled,
+    "code-engineer-junior": config.code_engineer_junior_enabled,
+    "code-engineer-senior": config.code_engineer_senior_enabled,
     "tech-lead": config.tech_lead_enabled,
     "solution-reviewer": config.solution_reviewer_enabled,
     consultant: true,
@@ -286,47 +313,46 @@ export async function runDispatchHandler(
     if (mode === undefined) return `Error: invalid mode "${args.mode}"; expected select, verify, roadmap, research, guide, doc, or design`
   }
   const tier: ConfigTier | undefined = args.tier
-  if (tier === "deep" && (TWO_TIER_DISPATCH_ROLES as readonly string[]).includes(role)) {
-    return `Error: ${role} runs only the fast and standard tiers; dispatch tier: "standard" (configured via tier_models.standard.${role} or ${role.replace("-", "_")}_model)`
-  }
   if (args.protocol !== undefined && !PROTOCOL_ROLES[args.protocol].includes(role)) {
     return `Error: protocol ${args.protocol} is not supported by role ${role}; use ${PROTOCOL_ROLES[args.protocol].join(" or ")}`
   }
   const protocolCard = args.protocol === undefined ? "" : await loadProtocolCard(args.protocol)
   const prompt = prependProtocolCard(args.prompt, protocolCard)
   const config = await loadConfig(deps)
+  const watermark = resolveContextWatermarkConfig(config)
   const enabled = enabledRoles(config)
   if (!enabled[role]) return `Error: ${role} is disabled by configuration`
 
   // Caller context watermark: an unreadable context only skips decoration.
   const callerTokens = await readCallerContextTokens(deps.sessionPort, caller.sessionID, caller.directory)
 
-  // Direct-probe tier guard: a caller other than the configured tech-lead
-  // agent may dispatch code-engineer only as a tier "fast"
-  // zero-persistent-change probe; persistent coding work flows through the
-  // tech-lead's milestones. An omitted caller agent keeps the direct
-  // unit-test compatibility path.
+  // Direct-probe allow-list guard: a caller other than the configured
+  // tech-lead agent may dispatch only `code-engineer-junior` — a
+  // zero-persistent-change probe. Persistent coding work and every other
+  // coding seat flow through the tech-lead's milestones. An omitted caller
+  // agent keeps the direct unit-test compatibility path.
   if (
-    role === "code-engineer" &&
+    isCodeEngineerRole(role) &&
     caller.agent !== undefined &&
     caller.agent !== config.tech_lead_agent &&
-    tier !== "fast"
+    !DIRECT_PROBE_ALLOWED_ROLES.has(role)
   ) {
     return applyContextWatermark(
-      `Error: direct code-engineer dispatch from ${caller.agent} is restricted to tier: "fast" zero-persistent-change probes; pass tier: "fast" for a probe, or hand persistent coding tasks to tech-lead`,
+      `Error: direct ${role} dispatch from ${caller.agent} is restricted to the code-engineer-junior probe seat; dispatch code-engineer-junior for a zero-persistent-change probe, or hand persistent coding tasks to tech-lead`,
       callerTokens,
+      watermark,
     )
   }
 
-  if (role === "code-engineer" && callerTokens !== undefined && callerTokens >= CODE_ENGINEER_HARD_CEILING_TOKENS) {
+  if (evaluateContextWatermark(callerTokens, role, watermark) === "block") {
     // The plan.md recovery text fits the tech-lead milestone loop (and the
     // agent-omitted unit path); every other caller has no plan.md ledger to
     // checkpoint into, so it gets the fresh-session recovery instead.
     const ceilingText =
       caller.agent === undefined || caller.agent === config.tech_lead_agent
-        ? `Error: controller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling; checkpoint to plan.md before continuing. Recovery: update the plan.md ledger and checkpoint state, resume from a fresh tech-lead session with the plan.md path, or reduce context and retry.`
-        : `Error: caller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling for code-engineer dispatch; start a fresh session or reduce context and retry.`
-    return applyContextWatermark(ceilingText, callerTokens)
+        ? `Error: controller context exceeded ${watermark.hard_ceiling_tokens} tokens hard ceiling; checkpoint to plan.md before continuing. Recovery: update the plan.md ledger and checkpoint state, resume from a fresh tech-lead session with the plan.md path, or reduce context and retry.`
+        : `Error: caller context exceeded ${watermark.hard_ceiling_tokens} tokens hard ceiling for code-engineer dispatch; start a fresh session or reduce context and retry.`
+    return applyContextWatermark(ceilingText, callerTokens, watermark)
   }
 
   // Caller DAG guard: a dispatched sub-session cannot dispatch a primary
@@ -339,16 +365,17 @@ export async function runDispatchHandler(
       return applyContextWatermark(
         `Error: failed to read caller session: ${caller.sessionID} in ${caller.directory} (${callerResult.error}); retry janus_dispatch`,
         callerTokens,
+        watermark,
       )
     }
     if (callerResult.status === "found" && callerResult.session.title.startsWith(DISPATCH_MARKER)) {
-      return applyContextWatermark(rejection, callerTokens)
+      return applyContextWatermark(rejection, callerTokens, watermark)
     }
   }
 
   const { agentName, model } = resolveRoleTarget(config, role, { mode, tier })
   const modelChain: Array<string | null> =
-    role === "author-writer" && config.writer_delegate_agent !== undefined
+    isAuthorWriterRole(role) && config.writer_delegate_agent !== undefined
       ? [model ?? null]
       : resolveRoleModelChain(config, role, { mode, tier }).map((m) => m ?? null)
   // Compare-and-skip: pin the resolved model at session creation only when
@@ -369,7 +396,7 @@ export async function runDispatchHandler(
     config,
     directory: caller.directory,
   })
-  if (!guard.ok) return applyContextWatermark(`Error: ${guard.message}`, callerTokens)
+  if (!guard.ok) return applyContextWatermark(`Error: ${guard.message}`, callerTokens, watermark)
 
   const launched = await deps.lifecycle.launch({
     role,
@@ -383,16 +410,16 @@ export async function runDispatchHandler(
     returnHandle: args.return_handle,
     protocol: args.protocol,
     stage: args.stage,
-    ...(tier !== undefined && TIER_PERSISTING_ROLES.has(role) ? { tier } : {}),
+    ...(tier !== undefined ? { tier } : {}),
   })
-  const dispatched = role === "author-reviewer" ? annotateAuthorReviewerReturn(launched) : launched
+  const dispatched = isAuthorReviewerRole(role) ? annotateAuthorReviewerReturn(launched) : launched
   await recordSurfacedTurnWatermark(deps.sessionPort, deps.askRegistry, {
     text: dispatched,
     callerSessionID: caller.sessionID,
     directory: caller.directory,
     now: deps.clock.now(),
   })
-  return applyContextWatermark(dispatched, callerTokens)
+  return applyContextWatermark(dispatched, callerTokens, watermark)
 }
 
 export interface WaitHandlerArgs {
@@ -407,6 +434,7 @@ export async function runWaitHandler(
 ): Promise<string> {
   const parsed = parseWaitArgs(args)
   if (!parsed.ok) return `Error: ${parsed.error.message}`
+  const watermark = await loadWatermarkConfigFailOpen(deps)
   const callerTokens = await readCallerContextTokens(deps.sessionPort, caller.sessionID, caller.directory)
   const waited = await deps.lifecycle.wait({
     jobID: parsed.value.job_id,
@@ -421,7 +449,7 @@ export async function runWaitHandler(
     directory: caller.directory,
     now: deps.clock.now(),
   })
-  return applyContextWatermark(waited, callerTokens)
+  return applyContextWatermark(waited, callerTokens, watermark)
 }
 
 export interface ContinueHandlerArgs {
@@ -440,6 +468,7 @@ export async function runContinueHandler(
   if (!parsed.ok) return `Error: ${parsed.error.message}`
   const { session_id: targetSessionID, prompt } = parsed.value
   const config = await loadConfig(deps)
+  const watermark = resolveContextWatermarkConfig(config)
 
   const targetResult = await deps.sessionPort.getSession({ sessionID: targetSessionID, directory: caller.directory })
   if (!targetResult.ok) {
@@ -551,14 +580,14 @@ export async function runContinueHandler(
     }
     throw error
   }
-  const continued = role === "author-reviewer" ? annotateAuthorReviewerReturn(outcome) : outcome
+  const continued = isAuthorReviewerRole(role) ? annotateAuthorReviewerReturn(outcome) : outcome
   await recordSurfacedTurnWatermark(deps.sessionPort, deps.askRegistry, {
     text: continued,
     callerSessionID: caller.sessionID,
     directory: caller.directory,
     now: deps.clock.now(),
   })
-  return applyContextWatermark(continued, callerTokens)
+  return applyContextWatermark(continued, callerTokens, watermark)
 }
 
 export interface CancelHandlerArgs {

@@ -6,10 +6,10 @@ import { join } from "node:path"
 import {
   JanusPluginConfigSchema,
   LEAF_DISPATCH_DENY,
+  resolveAgentRoleMap,
   type JanusPluginConfig,
 } from "@janus-agent/agent-runtime"
 
-import { resolveAgentRoleMap } from "./agent-transform.ts"
 import {
   createContextHook,
   injectModelPrompt,
@@ -72,7 +72,7 @@ describe("injectModelPrompt", () => {
 describe("pruneRoleTools", () => {
   it("removes every dispatch tool and both memory-tool forms for a memory-denied leaf", () => {
     const tools = fullToolMap()
-    pruneRoleTools("code-engineer", tools)
+    pruneRoleTools("code-engineer-junior", tools)
 
     for (const name of ALL_DISPATCH_TOOLS) expect(tools).not.toHaveProperty(name)
     for (const name of memoryToolNames()) expect(tools).not.toHaveProperty(name)
@@ -110,7 +110,7 @@ describe("createContextHook", () => {
     const hook = createContextHook({ pluginConfig })
     const target = event({
       model: { providerID: "provider-x", id: "some-model" },
-      agent: "code-engineer",
+      agent: "code-engineer-junior",
       tools: fullToolMap(),
     })
 
@@ -132,7 +132,7 @@ describe("createContextHook", () => {
   })
 
   it("resolves a configured agent name to its role", async () => {
-    const pluginConfig = config({ code_engineer_agent: "custom-code-engineer" })
+    const pluginConfig = config({ code_engineer_junior_agent: "custom-code-engineer" })
     const hook = createContextHook({ pluginConfig })
     const target = event({ agent: "custom-code-engineer", tools: fullToolMap() })
 
@@ -142,13 +142,13 @@ describe("createContextHook", () => {
   })
 
   it("maps a configured writer delegate to author-writer and prunes it", async () => {
-    const pluginConfig = config({ author_writer_enabled: false, writer_delegate_agent: "host-writer" })
+    const pluginConfig = config({ author_writer_junior_enabled: false, author_writer_senior_enabled: false, writer_delegate_agent: "host-writer" })
 
     // The delegate is served at dispatch time but is not a registration entry,
     // so the role map must add it explicitly.
     const roleMap = resolveAgentRoleMap(pluginConfig)
-    expect(roleMap.get("host-writer")).toBe("author-writer")
-    expect(roleMap.get("author-writer")).toBe("author-writer")
+    expect(roleMap.get("host-writer")).toBe("author-writer-senior")
+    expect(roleMap.get("author-writer-senior")).toBe("author-writer-senior")
     expect(resolveAgentRoleMap(config()).has("host-writer")).toBe(false)
 
     const hook = createContextHook({ pluginConfig })

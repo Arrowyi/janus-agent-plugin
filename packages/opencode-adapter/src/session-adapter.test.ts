@@ -146,14 +146,14 @@ describe("createSession", () => {
       parentID: "ses_parent",
       title: "dispatch",
       directory: "/work",
-      agentName: "code-engineer",
+      agentName: "code-engineer-junior",
       model: null,
     })
     expect(result.ok).toBe(true)
     expect(captured).toEqual({
       parentID: "ses_parent",
       title: "dispatch",
-      agent: "code-engineer",
+      agent: "code-engineer-junior",
       location: { directory: "/work" },
     })
     expect((captured as Record<string, unknown>).model).toBeUndefined()
@@ -184,7 +184,7 @@ describe("createSession", () => {
     const result = await adapter.createSession({
       title: "dispatch",
       directory: "/work",
-      agentName: "code-engineer",
+      agentName: "code-engineer-junior",
       model: { providerID: "openai", modelID: "gpt-x" },
     })
     expect(captured?.model).toEqual({ id: "gpt-x", providerID: "openai" })
@@ -206,7 +206,7 @@ describe("createSession", () => {
       throw new Error("create boom")
     }
     const adapter = createSessionAdapter(fake.domain)
-    const result = await adapter.createSession({ title: "t", directory: "/w", agentName: "code-engineer", model: null })
+    const result = await adapter.createSession({ title: "t", directory: "/w", agentName: "code-engineer-junior", model: null })
     expect(result).toEqual({ ok: false, error: "create boom" })
   })
 })
@@ -295,7 +295,7 @@ describe("submitTurn", () => {
       directory: "/ws",
       requestMessageID: "msg_abc123",
       prompt: "do the thing",
-      agentName: "code-engineer",
+      agentName: "code-engineer-junior",
       model: null,
     })
     expect(result).toEqual({ ok: true, value: undefined })
@@ -314,7 +314,7 @@ describe("submitTurn", () => {
     }
     const adapter = createSessionAdapter(fake.domain)
     await expect(
-      adapter.submitTurn({ sessionID: "ses", directory: "/ws", requestMessageID: "msg_1", prompt: "p", agentName: "code-engineer", model: null }),
+      adapter.submitTurn({ sessionID: "ses", directory: "/ws", requestMessageID: "msg_1", prompt: "p", agentName: "code-engineer-junior", model: null }),
     ).rejects.toEqual({ status: 400, message: "bad model" })
   })
 
@@ -325,7 +325,7 @@ describe("submitTurn", () => {
     }
     const adapter = createSessionAdapter(fake.domain)
     expect(
-      await adapter.submitTurn({ sessionID: "ses", directory: "/ws", requestMessageID: "msg_1", prompt: "p", agentName: "code-engineer", model: null }),
+      await adapter.submitTurn({ sessionID: "ses", directory: "/ws", requestMessageID: "msg_1", prompt: "p", agentName: "code-engineer-junior", model: null }),
     ).toEqual({ ok: false, error: "lost ack" })
   })
 })
@@ -737,7 +737,7 @@ describe("transcript write surface", () => {
       directory: "/ws",
       requestMessageID: "msg_dispatch",
       prompt: "dispatch turn",
-      agentName: "code-engineer",
+      agentName: "code-engineer-junior",
       model: null,
     })
     expect(fake.calls.filter((call) => call.method === "prompt").map((call) => call.input)).toEqual([

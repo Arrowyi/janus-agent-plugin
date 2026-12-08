@@ -33,9 +33,9 @@ User arguments: $ARGUMENTS
 - `10` / `key` / `密钥`: "Provider keys" overview. `key <provider>`: that provider's detail page. `切换 <provider> <name>` / `use <provider> <name>`: "Switch a key". `搜索 <关键字>` (in the key context): `janus_provider_keys` `search`.
 - `帮助` / `help` / `?`: "Help".
 - `退出` / `exit` / `0`: exit.
-- Any other free text: map it to the above by meaning. Examples: `关掉 author-writer` → set `author_writer_enabled` false; `code-engineer 用 acme/x` → set `code_engineer_model` `acme/x`; `深度档的反证者开 3 个` → set `tier_role_caps.deep.consultant_critic` 3. Ask one question only when it is genuinely ambiguous.
+- Any other free text: map it to the above by meaning. Examples: `关掉 author-writer` → asks junior vs senior, then sets `author_writer_junior_enabled` or `author_writer_senior_enabled` false; `code-engineer 用 acme/x` → asks junior vs senior, then sets the matching `code_engineer_{junior,senior}_model`; `深度档的反证者开 3 个` → set `tier_role_caps.deep.consultant_critic` 3. Ask one question only when it is genuinely ambiguous.
 
-Role names accept Chinese short forms: `入口`=janus, `快答`=simple, `顾问`=consultant, `架构`=architect, `主控`=tech-lead, `编码`=code-engineer, `文档`=author, `检索`=common-explorer, `分析`=consultant-analyst, `反证`=consultant-critic, `审查`=code-reviewer, `方案审查`=solution-reviewer, `审计`=consultant-auditor, `写作`=author-writer, `审稿`=author-reviewer. `轻量`/`初级`/`机械` name the code-engineer's `fast` tier (configurable at `tier_models.fast.code-engineer`), not a separate role. A role's fields use its name with `-` turned into `_`: `<role>_enabled`, `<role>_agent`, `<role>_model`. `consultant` has no `_enabled` field.
+Role names accept Chinese short forms: `入口`=janus, `快答`=simple, `顾问`=consultant, `架构`=architect, `主控`=tech-lead, `文档`=author, `检索`=common-explorer, `分析`=consultant-analyst, `反证`=consultant-critic, `方案审查`=solution-reviewer, `审计`=consultant-auditor. The four seat pairs split into junior/senior roles: bare `编码`/`审查`/`写作`/`审稿` name the coding/writing/reviewing lane and ask junior vs senior when the target is a specific field; `初级`/`轻量` prefixes the junior seat (`初级编码`/`轻量编码`=`code-engineer-junior`, `初级审查`=`code-reviewer-junior`, `初级写作`=`author-writer-junior`, `初级审稿`=`author-reviewer-junior`) and `高级` the senior seat (`高级编码`=`code-engineer-senior`, `高级审查`=`code-reviewer-senior`, `高级写作`=`author-writer-senior`, `高级审稿`=`author-reviewer-senior`). A role's fields use its name with `-` turned into `_`: `<role>_enabled`, `<role>_agent`, `<role>_model`. `consultant` has no `_enabled` field.
 
 ## Main menu
 
@@ -62,8 +62,9 @@ c 查看已改项   v 校验   r 全部重置   ? 帮助   0 退出
    - Model (`model`): run `opencode models` and list up to 10 candidates from configured providers, marking the current value and the shipped default; the user may also type any `provider/model`. Add one line: to compare or evaluate models, use `/janus-models`.
    - Number (`integer`/`number`): state the allowed range from the description (positive integer, ≥ 0, positive number) and ask for a number; offer `恢复默认`.
    - List (`string[]`): show the current items numbered and offer `1 添加 / 2 删除某项 / 3 整体替换 / 4 清空 [] / 5 恢复默认`; compose the full new list and pass it as one value (comma-separated or a JSON array).
-   - Template keys: first ask for each placeholder with numbered choices taken from the `describe` output (mode → role, tier → role, tier → cap role), then the value. For `tier_models`, offer only `fast` and `standard` when the role is `author-writer` or `author-reviewer` (they have no deep tier), and mention that an explicit `<role>_model` overrides every shipped tier default, so changing one tier needs a `tier_models` entry.
+   - Template keys: first ask for each placeholder with numbered choices taken from the `describe` output (mode → consultation mode, tier → `fast`/`standard`/`deep`, role → one of the 19 roles, tier → cap role), then the value. `mode_models` and `tier_models` name exact seat roles (`code-engineer-junior`, `author-writer-senior`, ...); an explicit `<role>_model` scalar sets that one seat's default, while `tier_models`/`mode_models` override it per dispatch.
    - `embedding`: collect all four sub-fields one at a time (`base_url`, `api_key_env`, `model`, `dimensions`), then set `embedding` once as a JSON object. The block is all-or-nothing; never set one sub-field alone on a file without it. `api_key_env` is the name of an environment variable, never the key itself; if the user pastes a secret, do not echo or store it.
+   - `context_watermark`: collect the sub-fields one at a time (`enabled`, `warn_tokens`, `hard_ceiling_tokens`; defaults on: warn at 250000 and block coding dispatches at 350000 tokens, and `warn_tokens` must stay below `hard_ceiling_tokens`), then set `context_watermark` once as a JSON object. It controls the automatic context-watermark checkpoint markers: once tokens reach `warn_tokens`, the markers decorate every dispatch/wait/continue result regardless of role, while the hard ceiling blocks coding dispatches; `enabled: false` emits no marker and never blocks.
    - `model_prompts.<model_key>`: compute the key from the model id (drop the provider prefix up to the last `/`, lowercase, keep letters and digits only), and show the key before asking for the block text. `""` disables that model's shipped block.
    - Free text (`string`): ask for the value and show the example.
 3. Call `set` (or `unset` for "restore default") **without** `apply`. Show the tool's preview: `字段: 旧值 -> 新值`, plus the diff for anything beyond a single-line change. If the tool reports a validation error, explain it in plain words, offer to correct the value, and do not apply. If it reports no change, say so and return to the group view.
@@ -143,9 +144,9 @@ Output:
 - Examples:
   - `/janus-config`
   - `/janus-config 2`
-  - `/janus-config 查看 code_engineer_model`
-  - `/janus-config 设 author_writer_enabled false`
-  - `/janus-config 设 mode_models.design.code-reviewer provider/model`
+  - `/janus-config 查看 code_engineer_senior_model`
+  - `/janus-config 设 author_writer_senior_enabled false`
+  - `/janus-config 设 mode_models.design.code-reviewer-senior provider/model`
   - `/janus-config 清除 team_caps.round_cap`
   - `/janus-config 已改`
   - `/janus-config 校验`

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
-import { JanusPluginConfigSchema } from "./plugin-config.ts"
+import { CONTEXT_WATERMARK_DEFAULTS, JanusPluginConfigSchema } from "./plugin-config.ts"
 import { createKeyedMutex } from "./dispatch-mutex.ts"
 import {
   runCancelHandler,
@@ -29,7 +32,6 @@ import {
   type FixtureMessage,
 } from "./dispatch-test-fixtures.ts"
 import { DISPATCH_MARKER, type KeyedMutex } from "./dispatch-contract.ts"
-import { CODE_ENGINEER_HARD_CEILING_TOKENS } from "./dispatch-guard.ts"
 
 const CALLER = "ses_caller"
 const config = JanusPluginConfigSchema.parse({})
@@ -90,17 +92,22 @@ describe("resolveRoleTarget", () => {
       "common-explorer": { agentName: "common-explorer", model: "opencode-go/deepseek-v4.1-flash" },
       "consultant-analyst": { agentName: "consultant-analyst", model: "opencode-go/kimi-k3.1-pro" },
       "consultant-critic": { agentName: "consultant-critic", model: "opencode/claude-sonnet-5-5" },
-      "code-reviewer": { agentName: "code-reviewer", model: "opencode-go/kimi-k3.1-pro" },
+      "code-reviewer-junior": { agentName: "code-reviewer-junior", model: "opencode-go/claude-haiku-5-5" },
+      "code-reviewer-senior": { agentName: "code-reviewer-senior", model: "opencode-go/kimi-k3.1-pro" },
       "consultant-auditor": { agentName: "consultant-auditor", model: "opencode-go/grok-4.7" },
-      "author-writer": { agentName: "author-writer", model: "opencode/claude-sonnet-5-5" },
-      "author-reviewer": { agentName: "author-reviewer", model: "opencode-go/kimi-k3.1-pro" },
-      "code-engineer": { agentName: "code-engineer", model: "opencode-go/glm-5.3" },
+      "author-writer-junior": { agentName: "author-writer-junior", model: "opencode-go/claude-haiku-5-5" },
+      "author-writer-senior": { agentName: "author-writer-senior", model: "opencode/claude-sonnet-5-5" },
+      "author-reviewer-junior": { agentName: "author-reviewer-junior", model: "opencode-go/deepseek-v4.1-flash" },
+      "author-reviewer-senior": { agentName: "author-reviewer-senior", model: "opencode-go/kimi-k3.1-pro" },
+      "code-engineer-junior": { agentName: "code-engineer-junior", model: "opencode-go/glm-5.3-flash" },
+      "code-engineer-senior": { agentName: "code-engineer-senior", model: "opencode-go/deepseek-v4.1-flash" },
       simple: { agentName: "simple", model: "opencode-go/deepseek-v4.1-flash" },
       "tech-lead": { agentName: "tech-lead", model: "opencode-go/glm-5.3" },
       "solution-reviewer": { agentName: "solution-reviewer", model: "opencode/claude-sonnet-5-5" },
       consultant: { agentName: "consultant", model: "opencode-go/gemini-4-argon" },
       author: { agentName: "author", model: "opencode-go/gemini-4-argon" },
     } as const
+    expect(Object.keys(expected)).toHaveLength(17)
     for (const [role, target] of Object.entries(expected)) {
       expect(resolveRoleTarget(config, role as keyof typeof expected)).toEqual(target)
     }
@@ -115,15 +122,18 @@ describe("resolveRoleTarget", () => {
       agentName: "my-simple",
       model: "test/simple",
     })
-    expect(resolveRoleTarget(configWith({ writer_delegate_agent: "host-writer" }), "author-writer")).toEqual({
+    expect(resolveRoleTarget(configWith({ writer_delegate_agent: "host-writer" }), "author-writer-senior")).toEqual({
       agentName: "host-writer",
       model: undefined,
     })
     expect(
-      resolveRoleTarget(configWith({ writer_delegate_agent: "host-writer", writer_delegate_model: "p/m" }), "author-writer"),
+      resolveRoleTarget(configWith({ writer_delegate_agent: "host-writer" }), "author-writer-junior"),
+    ).toEqual({ agentName: "host-writer", model: undefined })
+    expect(
+      resolveRoleTarget(configWith({ writer_delegate_agent: "host-writer", writer_delegate_model: "p/m" }), "author-writer-senior"),
     ).toEqual({ agentName: "host-writer", model: "p/m" })
     expect(
-      resolveRoleTarget(configWith({ author_writer_agent: "custom-writer", author_writer_model: "provider/writer-model" }), "author-writer"),
+      resolveRoleTarget(configWith({ author_writer_senior_agent: "custom-writer", author_writer_senior_model: "provider/writer-model" }), "author-writer-senior"),
     ).toEqual({ agentName: "custom-writer", model: "provider/writer-model" })
 
     const routed = configWith({
@@ -158,14 +168,15 @@ describe("runDispatchHandler", () => {
     expect(launched).toBe(false)
   })
 
-  it("rejects a deep tier for a two-tier role", async () => {
+  it("accepts a deep tier for a documentation seat and records it as a routing override", async () => {
     const host = createFakeSdk()
-    const result = await runDispatchHandler(deps(host), caller, { role: "author-reviewer", prompt: "review", tier: "deep" })
-    expect(result).toContain("runs only the fast and standard tiers")
+    const result = await runDispatchHandler(deps(host), caller, { role: "author-reviewer-senior", prompt: "review", tier: "deep", stage: "final", reviews_job_ids: [] })
+    // It reaches the review guard (not the removed two-tier rejection).
+    expect(result).toContain("author-reviewer requires reviews_job_ids")
   })
 
   it("rejects the DAG guard from a dispatched sub-session", async () => {
-    const host = createFakeSdk({ sessions: [{ id: CALLER, directory: FAKE_DIRECTORY, title: `${DISPATCH_MARKER}code-engineer`, time: { created: 0, updated: 0 } }] })
+    const host = createFakeSdk({ sessions: [{ id: CALLER, directory: FAKE_DIRECTORY, title: `${DISPATCH_MARKER}code-engineer-junior`, time: { created: 0, updated: 0 } }] })
     const result = await runDispatchHandler(deps(host), caller, { role: "consultant", prompt: "coordinate" })
     expect(result).toContain("dispatched session cannot dispatch consultant")
   })
@@ -173,7 +184,7 @@ describe("runDispatchHandler", () => {
   it("fails the code-engineer hard ceiling before launch", async () => {
     const host = createFakeSdk()
     host.seedMessages(CALLER, [completedWithTokens(400_000)])
-    const result = await runDispatchHandler(deps(host), caller, { role: "code-engineer", prompt: "code" })
+    const result = await runDispatchHandler(deps(host), caller, { role: "code-engineer-junior", prompt: "code" })
     expect(result).toContain("hard ceiling")
   })
 
@@ -185,41 +196,73 @@ describe("runDispatchHandler", () => {
     expect(result).toContain("context-watermark: 260000")
   })
 
+  it("decorates a plain-text return with the configured warn threshold, not the default", async () => {
+    // given // when // then
+    const host = createFakeSdk()
+    host.seedMessages(CALLER, [completedWithTokens(205_000)])
+    const result = await runDispatchHandler(
+      deps(host, {
+        config: configWith({
+          context_watermark: { enabled: true, warn_tokens: 200_000, hard_ceiling_tokens: 350_000 },
+        }),
+      }),
+      caller,
+      { role: "simple", prompt: "hi" },
+    )
+    expect(result).toBe("launched\n[context-watermark: 205000 tokens >= 200000; checkpoint at milestone boundary]")
+  })
+
   it("surfaces a review-guard failure before any launch", async () => {
     const host = createFakeSdk()
-    const result = await runDispatchHandler(deps(host), caller, { role: "code-reviewer", prompt: "review" })
-    expect(result).toContain("code-reviewer requires reviews_job_ids")
+    const result = await runDispatchHandler(deps(host), caller, { role: "code-reviewer-senior", prompt: "review" })
+    expect(result).toContain("code-reviewer-senior requires reviews_job_ids")
   })
 })
 
-const directProbeRejection = (agent: string): string =>
-  `Error: direct code-engineer dispatch from ${agent} is restricted to tier: "fast" zero-persistent-change probes; pass tier: "fast" for a probe, or hand persistent coding tasks to tech-lead`
+const directProbeRejection = (agent: string, role: string): string =>
+  `Error: direct ${role} dispatch from ${agent} is restricted to the code-engineer-junior probe seat; dispatch code-engineer-junior for a zero-persistent-change probe, or hand persistent coding tasks to tech-lead`
 
-describe("runDispatchHandler: direct-probe tier guard", () => {
-  it("rejects a non-tech-lead caller at tier omitted and tier standard for every primary hub", async () => {
+describe("runDispatchHandler: direct-probe allow-list guard", () => {
+  it("rejects a non-tech-lead caller dispatching code-engineer-senior at any tier", async () => {
     for (const agent of ["janus", "architect", "consultant", "author"] as const) {
-      for (const tier of [undefined, "standard"] as const) {
+      for (const tier of [undefined, "fast", "standard", "deep"] as const) {
         const host = createFakeSdk()
         let launched = 0
         const result = await runDispatchHandler(
           deps(host, { lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }) }),
           { sessionID: CALLER, directory: FAKE_DIRECTORY, agent },
-          tier === undefined ? { role: "code-engineer", prompt: "code" } : { role: "code-engineer", prompt: "code", tier },
+          tier === undefined
+            ? { role: "code-engineer-senior", prompt: "code" }
+            : { role: "code-engineer-senior", prompt: "code", tier },
         )
-        expect(result).toBe(directProbeRejection(agent))
+        expect(result).toBe(directProbeRejection(agent, "code-engineer-senior"))
         expect(launched).toBe(0)
       }
     }
   })
 
-  it("passes a tech-lead caller through at tier fast and tier standard", async () => {
-    for (const tier of ["fast", "standard"] as const) {
+  it("passes a non-tech-lead caller's code-engineer-junior probe without a tier", async () => {
+    for (const agent of ["janus", "architect", "consultant", "author"] as const) {
+      const host = createFakeSdk()
+      let launched = 0
+      const result = await runDispatchHandler(
+        deps(host, { lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }) }),
+        { sessionID: CALLER, directory: FAKE_DIRECTORY, agent },
+        { role: "code-engineer-junior", prompt: "code" },
+      )
+      expect(result).toBe("launched")
+      expect(launched).toBe(1)
+    }
+  })
+
+  it("passes a tech-lead caller through for both coding seats", async () => {
+    for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
       const host = createFakeSdk()
       let launched = 0
       const result = await runDispatchHandler(
         deps(host, { lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }) }),
         { sessionID: CALLER, directory: FAKE_DIRECTORY, agent: config.tech_lead_agent },
-        { role: "code-engineer", prompt: "code", tier },
+        { role, prompt: "code", tier: "standard" },
       )
       expect(result).toBe("launched")
       expect(launched).toBe(1)
@@ -233,7 +276,7 @@ describe("runDispatchHandler: direct-probe tier guard", () => {
       const result = await runDispatchHandler(
         deps(host, { lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }) }),
         caller,
-        tier === undefined ? { role: "code-engineer", prompt: "code" } : { role: "code-engineer", prompt: "code", tier },
+        tier === undefined ? { role: "code-engineer-junior", prompt: "code" } : { role: "code-engineer-junior", prompt: "code", tier },
       )
       expect(result).toBe("launched")
       expect(launched).toBe(1)
@@ -292,25 +335,26 @@ describe("runDispatchHandler: create-model binding decision (compare-and-skip)",
     expect(create.input.body.model).toBeUndefined()
   })
 
-  it("create-binds the shipped fast tier model for a tier code-engineer dispatch", async () => {
+  it("create-binds a tier_models override for a code-engineer dispatch", async () => {
     const host = createFakeSdk()
+    const routed = configWith({ tier_models: { standard: { "code-engineer-junior": "opencode-go/deepseek-v4.1-flash" } } })
     const result = await runDispatchHandler(
-      deps(host, { lifecycle: autoCompletingLifecycle(host) }),
+      deps(host, { config: routed, lifecycle: autoCompletingLifecycle(host) }),
       caller,
-      { role: "code-engineer", prompt: "code", tier: "fast" },
+      { role: "code-engineer-junior", prompt: "code", tier: "standard" },
     )
     expect(result).toBe("binding probe done")
     const create = firstCreate(host)
-    expect(create.input.body.model).toEqual({ providerID: "opencode-go", modelID: "glm-5.3-flash" })
+    expect(create.input.body.model).toEqual({ providerID: "opencode-go", modelID: "deepseek-v4.1-flash" })
   })
 
   it("skips the binding when an explicit tier resolves to the plain scalar", async () => {
     const host = createFakeSdk()
-    const scalarMatch = configWith({ code_engineer_model: "scalar/code-engineer" })
+    const scalarMatch = configWith({ code_engineer_junior_model: "scalar/code-engineer" })
     const result = await runDispatchHandler(
       deps(host, { config: scalarMatch, lifecycle: autoCompletingLifecycle(host) }),
       caller,
-      { role: "code-engineer", prompt: "code", tier: "fast" },
+      { role: "code-engineer-junior", prompt: "code", tier: "fast" },
     )
     expect(result).toBe("binding probe done")
     const create = firstCreate(host)
@@ -355,30 +399,55 @@ describe("runDispatchHandler: caller-aware code-engineer hard ceiling", () => {
   it("keeps the plan.md recovery text for a tech-lead caller and an omitted agent", async () => {
     for (const agent of [undefined, config.tech_lead_agent]) {
       const host = createFakeSdk()
-      host.seedMessages(CALLER, [completedWithTokens(CODE_ENGINEER_HARD_CEILING_TOKENS)])
+      host.seedMessages(CALLER, [completedWithTokens(CONTEXT_WATERMARK_DEFAULTS.hard_ceiling_tokens)])
       const result = await runDispatchHandler(
         deps(host),
         { sessionID: CALLER, directory: FAKE_DIRECTORY, ...(agent !== undefined ? { agent } : {}) },
-        { role: "code-engineer", prompt: "code", tier: "standard" },
+        { role: "code-engineer-junior", prompt: "code", tier: "standard" },
       )
       expect(result).toContain(
-        `Error: controller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling; checkpoint to plan.md before continuing. Recovery: update the plan.md ledger and checkpoint state, resume from a fresh tech-lead session with the plan.md path, or reduce context and retry.`,
+        `Error: controller context exceeded ${CONTEXT_WATERMARK_DEFAULTS.hard_ceiling_tokens} tokens hard ceiling; checkpoint to plan.md before continuing. Recovery: update the plan.md ledger and checkpoint state, resume from a fresh tech-lead session with the plan.md path, or reduce context and retry.`,
       )
     }
   })
 
   it("returns the caller-aware ceiling text for a non-tech-lead caller", async () => {
     const host = createFakeSdk()
-    host.seedMessages(CALLER, [completedWithTokens(CODE_ENGINEER_HARD_CEILING_TOKENS)])
+    host.seedMessages(CALLER, [completedWithTokens(CONTEXT_WATERMARK_DEFAULTS.hard_ceiling_tokens)])
     const result = await runDispatchHandler(
       deps(host),
       { sessionID: CALLER, directory: FAKE_DIRECTORY, agent: "janus" },
-      { role: "code-engineer", prompt: "code", tier: "fast" },
+      { role: "code-engineer-junior", prompt: "code", tier: "fast" },
     )
     expect(result).toContain(
-      `Error: caller context exceeded ${CODE_ENGINEER_HARD_CEILING_TOKENS} tokens hard ceiling for code-engineer dispatch; start a fresh session or reduce context and retry.`,
+      `Error: caller context exceeded ${CONTEXT_WATERMARK_DEFAULTS.hard_ceiling_tokens} tokens hard ceiling for code-engineer dispatch; start a fresh session or reduce context and retry.`,
     )
     expect(result).not.toContain("checkpoint to plan.md")
+  })
+
+  it("blocks at the configured hard ceiling and prints the configured value", async () => {
+    const host = createFakeSdk()
+    host.seedMessages(CALLER, [completedWithTokens(310_000)])
+    const result = await runDispatchHandler(
+      deps(host, { config: configWith({ context_watermark: { warn_tokens: 260_000, hard_ceiling_tokens: 300_000 } }) }),
+      caller,
+      { role: "code-engineer-junior", prompt: "code", tier: "standard" },
+    )
+    expect(result).toContain("exceeded 300000 tokens hard ceiling")
+  })
+
+  it("never blocks and emits no marker when the watermark is disabled", async () => {
+    const host = createFakeSdk()
+    host.seedMessages(CALLER, [completedWithTokens(400_000)])
+    const config = configWith({ context_watermark: { enabled: false } })
+    const blocked = await runDispatchHandler(
+      deps(host, { config }),
+      caller,
+      { role: "code-engineer-junior", prompt: "code", tier: "standard" },
+    )
+    expect(blocked).toBe("launched")
+    const plain = await runDispatchHandler(deps(host, { config }), caller, { role: "simple", prompt: "hi" })
+    expect(plain).toBe("launched")
   })
 })
 
@@ -395,12 +464,17 @@ describe("applyContextWatermark (Flaw 6)", () => {
 
   it("still decorates a schema-valid dispatch envelope", () => {
     const envelope = JSON.stringify({
-      v: 1, status: "pending", job_id: "ses_job", role: "code-engineer",
+      v: 1, status: "pending", job_id: "ses_job", role: "code-engineer-junior",
       attempt: { index: 0, model: null }, session_id: "ses_job",
       waited_ms: 0, reason: "waiting", next: "janus_dispatch_wait",
     })
     const decorated = applyContextWatermark(envelope, 260_000)
     expect(JSON.parse(decorated)).toMatchObject({ context_watermark: 260_000 })
+  })
+
+  it("emits no marker when the watermark is disabled", () => {
+    // given // when // then
+    expect(applyContextWatermark("done", 400_000, { ...CONTEXT_WATERMARK_DEFAULTS, enabled: false })).toBe("done")
   })
 })
 
@@ -414,6 +488,58 @@ describe("runWaitHandler", () => {
   it("rejects invalid wait args", async () => {
     const host = createFakeSdk()
     expect(await runWaitHandler(deps(host), caller, { job_id: "", wait_ms: -1 })).toMatch(/^Error:/)
+  })
+
+  it("falls open to the default watermark when the config is unreadable", async () => {
+    // given — a config file that cannot be parsed and no preloaded override
+    const tmpConfigDir = mkdtempSync(join(tmpdir(), "wait-fail-open-"))
+    const configPath = join(tmpConfigDir, "config.jsonc")
+    writeFileSync(configPath, "{ not valid json")
+    const host = createFakeSdk()
+    host.seedMessages(CALLER, [completedWithTokens(260_000)])
+
+    try {
+      // when — the wait still runs, decorated by the shipped 250k threshold
+      const result = await runWaitHandler(
+        deps(host, { config: undefined, env: { JANUS_CONFIG: configPath } }),
+        caller,
+        { job_id: "ses_job", wait_ms: 0 },
+      )
+
+      // then
+      expect(result).toContain("waited")
+      expect(result).toContain("context-watermark: 260000 tokens >= 250000")
+    } finally {
+      rmSync(tmpConfigDir, { recursive: true, force: true })
+    }
+  })
+
+  it("decorates the wait return with the configured warn threshold from deps.config", async () => {
+    // given // when // then
+    const host = createFakeSdk()
+    host.seedMessages(CALLER, [completedWithTokens(205_000)])
+    const result = await runWaitHandler(
+      deps(host, {
+        config: configWith({
+          context_watermark: { enabled: true, warn_tokens: 200_000, hard_ceiling_tokens: 350_000 },
+        }),
+      }),
+      caller,
+      { job_id: "ses_job", wait_ms: 0 },
+    )
+    expect(result).toBe("waited\n[context-watermark: 205000 tokens >= 200000; checkpoint at milestone boundary]")
+  })
+
+  it("waits with no marker when the configured watermark is disabled (fail-open seam)", async () => {
+    // given // when // then
+    const host = createFakeSdk()
+    host.seedMessages(CALLER, [completedWithTokens(205_000)])
+    const result = await runWaitHandler(
+      deps(host, { config: configWith({ context_watermark: { enabled: false } }) }),
+      caller,
+      { job_id: "ses_job", wait_ms: 0 },
+    )
+    expect(result).toBe("waited")
   })
 })
 
@@ -432,6 +558,44 @@ describe("runContinueHandler", () => {
     })
     if (!created.ok) throw created.error
     const result = await runContinueHandler(deps(host), caller, { session_id: created.value.jobID, prompt: "more" })
+    expect(result).toBe("continued")
+  })
+
+  it("decorates the continue return with the configured warn threshold, not the default", async () => {
+    // given // when // then
+    const host = createFakeSdk()
+    const created = await createJob(host, {
+      parentID: CALLER, directory: FAKE_DIRECTORY, role: "simple",
+      agentName: "simple", modelChain: ["p/m"], prompt: "work", clock: createFakeClock(0),
+    })
+    if (!created.ok) throw created.error
+    host.seedMessages(CALLER, [completedWithTokens(205_000)])
+    const result = await runContinueHandler(
+      deps(host, {
+        config: configWith({
+          context_watermark: { enabled: true, warn_tokens: 200_000, hard_ceiling_tokens: 350_000 },
+        }),
+      }),
+      caller,
+      { session_id: created.value.jobID, prompt: "more" },
+    )
+    expect(result).toBe("continued\n[context-watermark: 205000 tokens >= 200000; checkpoint at milestone boundary]")
+  })
+
+  it("continues with no marker when the configured watermark is disabled", async () => {
+    // given // when // then
+    const host = createFakeSdk()
+    const created = await createJob(host, {
+      parentID: CALLER, directory: FAKE_DIRECTORY, role: "simple",
+      agentName: "simple", modelChain: ["p/m"], prompt: "work", clock: createFakeClock(0),
+    })
+    if (!created.ok) throw created.error
+    host.seedMessages(CALLER, [completedWithTokens(205_000)])
+    const result = await runContinueHandler(
+      deps(host, { config: configWith({ context_watermark: { enabled: false } }) }),
+      caller,
+      { session_id: created.value.jobID, prompt: "more" },
+    )
     expect(result).toBe("continued")
   })
 
@@ -494,7 +658,7 @@ describe("runContinueHandler", () => {
     })
     if (!created.ok) throw created.error
     const result = await runContinueHandler(deps(host), caller, {
-      session_id: created.value.jobID, prompt: "more", role: "code-engineer",
+      session_id: created.value.jobID, prompt: "more", role: "code-engineer-junior",
     })
     expect(result).toContain("does not match the target session's dispatch role")
   })

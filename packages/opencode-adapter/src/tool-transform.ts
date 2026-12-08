@@ -220,7 +220,7 @@ export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[
   const dispatch: ToolDefinition = {
     name: DISPATCH_TOOL_NAMES.dispatch,
     description:
-      "Dispatch ONLY to a dispatchable role (consultant, tech-lead, author, simple, common-explorer, consultant-analyst, consultant-critic, consultant-auditor, solution-reviewer, code-engineer, code-reviewer, author-writer, author-reviewer). Returns its result or a recoverable job id if still working after a soft wait; call janus_dispatch_wait with that job id to continue waiting. Optional mode, tier, and protocol select the model and prepend a methodology card to the first turn. Pass return_handle: true to receive a completed JSON envelope (job_id, session_id, attempt, text) instead of plain text on success, whose session_id can be reused with janus_dispatch_continue; pending and failed results are unchanged. A non-tech-lead caller dispatching code-engineer must pass tier: \"fast\" (zero-persistent-change probes only); hand persistent coding tasks to tech-lead.",
+      "Dispatch ONLY to a dispatchable role (consultant, tech-lead, author, simple, common-explorer, consultant-analyst, consultant-critic, consultant-auditor, solution-reviewer, code-engineer-junior, code-engineer-senior, code-reviewer-junior, code-reviewer-senior, author-writer-junior, author-writer-senior, author-reviewer-junior, author-reviewer-senior). Returns its result or a recoverable job id if still working after a soft wait; call janus_dispatch_wait with that job id to continue waiting. Optional mode, tier, and protocol select the model and prepend a methodology card to the first turn. Pass return_handle: true to receive a completed JSON envelope (job_id, session_id, attempt, text) instead of plain text on success, whose session_id can be reused with janus_dispatch_continue; pending and failed results are unchanged. A non-tech-lead caller may dispatch only code-engineer-junior, for zero-persistent-change probes; hand persistent coding tasks to tech-lead.",
     input: {
       type: "object",
       properties: {
@@ -360,7 +360,7 @@ export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[
   const config: ToolDefinition = {
     name: CONFIG_TOOL_NAME,
     description:
-      "Read and edit the janus-agent plugin config (config.jsonc) for /janus-config. Actions: catalog (no key = overview + groups; key = group number/id → field table), describe (key → type, default, current value, choices), get (no key = all customized entries; key = effective value), validate, and set/unset/reset. set/unset/reset return a preview diff and write nothing unless apply is true; only pass apply: true after the user explicitly confirms that exact preview. Keys are dotted paths, e.g. code_engineer_model, team_caps.round_cap, mode_models.design.code-reviewer.",
+      "Read and edit the janus-agent plugin config (config.jsonc) for /janus-config. Actions: catalog (no key = overview + groups; key = group number/id → field table), describe (key → type, default, current value, choices), get (no key = all customized entries; key = effective value), validate, and set/unset/reset. set/unset/reset return a preview diff and write nothing unless apply is true; only pass apply: true after the user explicitly confirms that exact preview. Keys are dotted paths, e.g. code_engineer_junior_model, team_caps.round_cap, mode_models.design.code-reviewer-senior.",
     input: {
       type: "object",
       properties: {

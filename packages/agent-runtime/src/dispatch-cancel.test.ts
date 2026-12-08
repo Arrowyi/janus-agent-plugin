@@ -89,7 +89,7 @@ function status(text: string) {
 
 const aborted = { name: "MessageAbortedError", data: { message: "aborted" } } as const
 const retryable = { name: "APIError", data: { message: "unavailable", isRetryable: true } } as const
-const writerChainSeam = makeJobSpec({ role: "author-writer", agent_name: "consultation-writer", model_chain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"] })
+const writerChainSeam = makeJobSpec({ role: "author-writer-senior", agent_name: "consultation-writer", model_chain: ["opencode/claude-sonnet-5-5", "opencode-go/glm-5.3"] })
 
 test("fix-3 removes sleep abort listeners when the timer settles normally", async () => {
   // Given a reusable caller signal.
@@ -455,7 +455,7 @@ test("abortAndReconcile forwards after-snapshot health diagnostics on the cancel
 
 // --- P5 M2 cancel-epoch T2 and the cancel path's T1-off snapshot ---
 
-async function askCancelFixture(role: "code-engineer" | "consultant" = "consultant") {
+async function askCancelFixture(role: "code-engineer-junior" | "consultant" = "consultant") {
   const host = createFakeSdk({ seedPermission: true })
   const clock = createFakeClock(0)
   const mutex = createKeyedMutex()

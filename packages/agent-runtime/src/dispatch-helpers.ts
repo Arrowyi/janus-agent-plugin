@@ -60,10 +60,14 @@ export const ROLE_MODEL_FIELDS: Record<DispatchRole, string> = {
   "consultant-critic": "consultant_critic_model",
   "consultant-auditor": "consultant_auditor_model",
   "solution-reviewer": "solution_reviewer_model",
-  "code-engineer": "code_engineer_model",
-  "code-reviewer": "code_reviewer_model",
-  "author-writer": "author_writer_model",
-  "author-reviewer": "author_reviewer_model",
+  "code-engineer-junior": "code_engineer_junior_model",
+  "code-engineer-senior": "code_engineer_senior_model",
+  "code-reviewer-junior": "code_reviewer_junior_model",
+  "code-reviewer-senior": "code_reviewer_senior_model",
+  "author-writer-junior": "author_writer_junior_model",
+  "author-writer-senior": "author_writer_senior_model",
+  "author-reviewer-junior": "author_reviewer_junior_model",
+  "author-reviewer-senior": "author_reviewer_senior_model",
 }
 
 /**

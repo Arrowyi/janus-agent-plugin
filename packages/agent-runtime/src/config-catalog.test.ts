@@ -71,25 +71,46 @@ describe("config catalog", () => {
   })
 
   test("defaults come from the shipped constants", () => {
-    const codeEngineer = resolveField("code_engineer_model")
-    expect(codeEngineer && fieldDefault(codeEngineer)).toBe("opencode-go/glm-5.3")
+    const codeEngineer = resolveField("code_engineer_junior_model")
+    expect(codeEngineer && fieldDefault(codeEngineer)).toBe("opencode-go/glm-5.3-flash")
     const cap = resolveField("tier_role_caps.deep.consultant_analyst")
     expect(cap && fieldDefault(cap)).toBe(3)
-    const fastCodeEngineer = resolveField("tier_models.fast.code-engineer")
-    expect(fastCodeEngineer && fieldDefault(fastCodeEngineer)).toBe("opencode-go/glm-5.3-flash")
-    const fastReviewer = resolveField("tier_models.fast.code-reviewer")
-    expect(fastReviewer && fieldDefault(fastReviewer)).toBe("opencode-go/claude-haiku-5-5")
-    const deepCodeEngineer = resolveField("tier_models.deep.code-engineer")
+    // A tier-routed path has no shipped default; only the role scalar does.
+    const fastCodeEngineer = resolveField("tier_models.fast.code-engineer-junior")
+    expect(fastCodeEngineer && fieldDefault(fastCodeEngineer)).toBeUndefined()
+    const deepCodeEngineer = resolveField("tier_models.deep.code-engineer-senior")
     expect(deepCodeEngineer && fieldDefault(deepCodeEngineer)).toBeUndefined()
+  })
+
+  test("context watermark fields expose the shipped block defaults", () => {
+    // given // when // then
+    expect(resolveField("context_watermark")?.field.group).toBe("team")
+    expect(resolveField("context_watermark.enabled")?.field.group).toBe("team")
+    expect(resolveField("context_watermark.warn_tokens")?.field.group).toBe("team")
+    expect(resolveField("context_watermark.hard_ceiling_tokens")?.field.group).toBe("team")
+
+    const block = resolveField("context_watermark")
+    expect(block && fieldDefault(block)).toEqual({ enabled: true, warn_tokens: 250_000, hard_ceiling_tokens: 350_000 })
+    const enabled = resolveField("context_watermark.enabled")
+    expect(enabled && fieldDefault(enabled)).toBe(true)
+    const warn = resolveField("context_watermark.warn_tokens")
+    expect(warn && fieldDefault(warn)).toBe(250_000)
+    const hard = resolveField("context_watermark.hard_ceiling_tokens")
+    expect(hard && fieldDefault(hard)).toBe(350_000)
+
+    for (const key of ["enabled", "warn_tokens", "hard_ceiling_tokens"]) {
+      const field = resolveField(`context_watermark.${key}`)?.field
+      expect(field?.seedParent).toEqual({
+        key: "context_watermark",
+        value: { enabled: true, warn_tokens: 250_000, hard_ceiling_tokens: 350_000 },
+      })
+    }
   })
 
   test("agent-name catalog defaults are the schema-resolved defaults", () => {
     const resolved = JanusPluginConfigSchema.parse({}) as Record<string, unknown>
-    const roles = [
-      "janus", "simple", "consultant", "architect", "tech-lead", "code-engineer", "solution-reviewer",
-      "author", "common-explorer", "consultant-analyst", "consultant-critic", "consultant-auditor",
-      "code-reviewer", "author-writer", "author-reviewer",
-    ]
+    const roles = [...CONFIG_ROLES]
+    expect(roles).toHaveLength(19)
     for (const role of roles) {
       const key = `${role.replaceAll("-", "_")}_agent`
       const field = resolveField(key)
@@ -97,7 +118,7 @@ describe("config catalog", () => {
     }
     // The coding-lane rename is the concrete regression: the catalog must show
     // whatever the schema resolves, so a future rename cannot silently diverge.
-    const codeEngineer = resolveField("code_engineer_agent")
-    expect(codeEngineer && fieldDefault(codeEngineer)).toBe(resolved["code_engineer_agent"])
+    const codeEngineer = resolveField("code_engineer_junior_agent")
+    expect(codeEngineer && fieldDefault(codeEngineer)).toBe(resolved["code_engineer_junior_agent"])
   })
 })

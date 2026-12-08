@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test"
 
-import { JanusPluginConfigSchema, MODEL_DEFAULTS, resolveRoleModelChain, type ModelRole } from "./plugin-config.ts"
+import { CONTEXT_WATERMARK_DEFAULTS, JanusPluginConfigSchema, MODEL_DEFAULTS, resolveRoleModelChain, type ModelRole } from "./plugin-config.ts"
 import { LEAF_DISPATCH_DENY } from "./role-specs.ts"
-import { resolveModelFamily, readCallerContextTokens, enforceDispatchReviewGuard, enforceContinueReviewGuard, enforcePermissionReplyGuard, CONTEXT_WATERMARK_TOKENS, CODE_ENGINEER_HARD_CEILING_TOKENS, type PermissionReplyGuardInput } from "./dispatch-guard.ts"
+import { resolveModelFamily, readCallerContextTokens, enforceDispatchReviewGuard, enforceContinueReviewGuard, enforcePermissionReplyGuard, evaluateContextWatermark, type PermissionReplyGuardInput } from "./dispatch-guard.ts"
 import { FAKE_DIRECTORY, FAKE_PARENT_ID, createFakeClock, createFakeSdk, createJob, PermissionAskRegistry, type FakeHost, type FixtureAssistantMessage, type FixtureMessage, type FixturePart, type FixtureSession } from "./dispatch-test-fixtures.ts"
 import { DISPATCH_MARKER, type DispatchTier } from "./dispatch-contract.ts"
 
@@ -61,8 +61,8 @@ describe("single-model chain invariant", () => {
       expect(resolveRoleModelChain(config, role, { tier: "deep" })).toHaveLength(1)
     }
     // An explicit per-tier override still resolves a single-model chain.
-    const routed = JanusPluginConfigSchema.parse({ tier_models: { fast: { "code-engineer": "opencode-go/glm-5.3-flash" } } })
-    expect(resolveRoleModelChain(routed, "code-engineer", { tier: "fast" })).toHaveLength(1)
+    const routed = JanusPluginConfigSchema.parse({ tier_models: { fast: { "code-engineer-junior": "opencode-go/glm-5.3-flash" } } })
+    expect(resolveRoleModelChain(routed, "code-engineer-junior", { tier: "fast" })).toHaveLength(1)
   })
 })
 
@@ -100,10 +100,34 @@ function messagesCall(fake: FakeHost): { input: { path: { id: string }; query: {
   return call as { input: { path: { id: string }; query: { directory?: string; limit?: number } } }
 }
 
-describe("caller context watermark thresholds", () => {
-  it("exports the named constants instead of magic numbers", () => {
-    expect(CONTEXT_WATERMARK_TOKENS).toBe(250_000)
-    expect(CODE_ENGINEER_HARD_CEILING_TOKENS).toBe(350_000)
+describe("evaluateContextWatermark", () => {
+  const defaults = CONTEXT_WATERMARK_DEFAULTS
+
+  it("is ok below the warn threshold, at an undefined token count, or when disabled", () => {
+    expect(evaluateContextWatermark(undefined, "code-engineer-junior", defaults)).toBe("ok")
+    expect(evaluateContextWatermark(249_999, "code-engineer-junior", defaults)).toBe("ok")
+    expect(evaluateContextWatermark(0, "tech-lead", defaults)).toBe("ok")
+    expect(evaluateContextWatermark(400_000, "code-engineer-junior", { ...defaults, enabled: false })).toBe("ok")
+    expect(evaluateContextWatermark(undefined, "code-engineer-junior", { ...defaults, enabled: false })).toBe("ok")
+  })
+
+  it("warns at the boundary for a non-blocked role and blocks only the code-engineer at the hard ceiling", () => {
+    expect(evaluateContextWatermark(250_000, "code-engineer-junior", defaults)).toBe("warn")
+    expect(evaluateContextWatermark(349_999, "code-engineer-junior", defaults)).toBe("warn")
+    expect(evaluateContextWatermark(250_000, "tech-lead", defaults)).toBe("warn")
+    expect(evaluateContextWatermark(350_000, "tech-lead", defaults)).toBe("warn")
+    expect(evaluateContextWatermark(400_000, "tech-lead", defaults)).toBe("warn")
+    expect(evaluateContextWatermark(350_000, "code-engineer-junior", defaults)).toBe("block")
+    expect(evaluateContextWatermark(400_000, "code-engineer-junior", defaults)).toBe("block")
+  })
+
+  it("honors custom thresholds", () => {
+    const custom = { enabled: true, warn_tokens: 100, hard_ceiling_tokens: 200 }
+    expect(evaluateContextWatermark(99, "code-engineer-junior", custom)).toBe("ok")
+    expect(evaluateContextWatermark(100, "code-engineer-junior", custom)).toBe("warn")
+    expect(evaluateContextWatermark(199, "code-engineer-junior", custom)).toBe("warn")
+    expect(evaluateContextWatermark(200, "code-engineer-junior", custom)).toBe("block")
+    expect(evaluateContextWatermark(250, "tech-lead", custom)).toBe("warn")
   })
 })
 
@@ -235,17 +259,18 @@ describe("readCallerContextTokens", () => {
   })
 })
 
-describe("review-seat tier floor", () => {
+describe("review-seat seniority floor", () => {
   const guardConfig = JanusPluginConfigSchema.parse({})
   const reviewerModel = "opencode-go/kimi-k3.1-pro"
 
-  async function seedCodeEngineerJob(fake: FakeHost, tier?: DispatchTier): Promise<string> {
+  async function seedCodeEngineerJob(fake: FakeHost, seat: "junior" | "senior", tier?: DispatchTier): Promise<string> {
+    const role = seat === "junior" ? "code-engineer-junior" : "code-engineer-senior"
     const created = await createJob(fake, {
       parentID: FAKE_PARENT_ID,
       directory: FAKE_DIRECTORY,
-      role: "code-engineer",
-      agentName: "code-engineer",
-      modelChain: ["opencode-go/glm-5.3"],
+      role,
+      agentName: role,
+      modelChain: [seat === "junior" ? "opencode-go/glm-5.3-flash" : "opencode-go/deepseek-v4.1-flash"],
       prompt: "work",
       clock: createFakeClock(),
       ...(tier !== undefined ? { tier } : {}),
@@ -259,7 +284,7 @@ describe("review-seat tier floor", () => {
     overrides: Partial<Parameters<typeof enforceDispatchReviewGuard>[1]>,
   ) {
     return enforceDispatchReviewGuard(fake.journal, {
-      role: "code-reviewer",
+      role: "code-reviewer-senior",
       protocol: undefined,
       stage: undefined,
       reviewsJobIDs: undefined,
@@ -275,7 +300,7 @@ describe("review-seat tier floor", () => {
     overrides: Partial<Parameters<typeof enforceContinueReviewGuard>[1]>,
   ) {
     return enforceContinueReviewGuard(fake.journal, {
-      targetRole: "code-reviewer",
+      targetRole: "code-reviewer-senior",
       targetProtocol: undefined,
       targetModel: reviewerModel,
       reviewsJobIDs: undefined,
@@ -285,100 +310,77 @@ describe("review-seat tier floor", () => {
     })
   }
 
-  it("rejects a fast reviewer against a standard code-engineer job with re-dispatch guidance", async () => {
-    const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "standard")
-
-    const outcome = await dispatchGuard(fake, { reviewsJobIDs: [jobID], reviewerTier: "fast" })
-
-    expect(outcome.ok).toBe(false)
-    if (!outcome.ok) {
-      expect(outcome.message).toContain("tier floor")
-      expect(outcome.message).toContain(jobID)
-      expect(outcome.message).toContain('tier: "standard"')
+  it("rejects a junior reviewer against a senior code-engineer job regardless of tier", async () => {
+    for (const tier of ["standard", "deep", undefined] as const) {
+      const fake = createFakeSdk()
+      const jobID = await seedCodeEngineerJob(fake, "senior", tier)
+      const outcome = await dispatchGuard(fake, {
+        role: "code-reviewer-junior",
+        reviewerModel: "opencode-go/claude-haiku-5-5",
+        reviewsJobIDs: [jobID],
+      })
+      expect(outcome.ok).toBe(false)
+      if (!outcome.ok) {
+        expect(outcome.message).toContain("seniority floor")
+        expect(outcome.message).toContain(jobID)
+        expect(outcome.message).toContain("code-reviewer-senior")
+      }
     }
   })
 
-  it("rejects a fast reviewer against a deep code-engineer job", async () => {
+  it("passes a junior reviewer against a junior code-engineer job", async () => {
     const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "deep")
-
-    const outcome = await dispatchGuard(fake, { reviewsJobIDs: [jobID], reviewerTier: "fast" })
-
-    expect(outcome.ok).toBe(false)
-    if (!outcome.ok) expect(outcome.message).toContain('"deep"')
+    const jobID = await seedCodeEngineerJob(fake, "junior", "fast")
+    expect(
+      await dispatchGuard(fake, { role: "code-reviewer-junior", reviewerModel: "opencode-go/claude-haiku-5-5", reviewsJobIDs: [jobID] }),
+    ).toEqual({ ok: true })
   })
 
-  it("passes a fast reviewer against a fast code-engineer job", async () => {
+  it("passes a senior reviewer against a senior code-engineer job", async () => {
     const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "fast")
-
-    const outcome = await dispatchGuard(fake, { reviewsJobIDs: [jobID], reviewerTier: "fast" })
-
-    expect(outcome).toEqual({ ok: true })
+    const jobID = await seedCodeEngineerJob(fake, "senior", "standard")
+    expect(await dispatchGuard(fake, { reviewsJobIDs: [jobID] })).toEqual({ ok: true })
   })
 
-  it("passes a standard reviewer against a standard code-engineer job", async () => {
-    const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "standard")
-
-    const outcome = await dispatchGuard(fake, { reviewsJobIDs: [jobID], reviewerTier: "standard" })
-
-    expect(outcome).toEqual({ ok: true })
-  })
-
-  it("passes an unspecified reviewer tier against a standard code-engineer job (default senior seat)", async () => {
-    const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "standard")
-
-    const outcome = await dispatchGuard(fake, { reviewsJobIDs: [jobID] })
-
-    expect(outcome).toEqual({ ok: true })
-  })
-
-  it("passes a fast reviewer against a default-seat job with no recorded tier", async () => {
-    const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake)
-
-    const outcome = await dispatchGuard(fake, { reviewsJobIDs: [jobID], reviewerTier: "fast" })
-
-    expect(outcome).toEqual({ ok: true })
-  })
-
-  it("rejects mixed-tier ids when any listed job is stronger than the fast reviewer, regardless of order", async () => {
-    for (const order of ["fast-first", "standard-first"] as const) {
+  it("rejects mixed ids when any listed job is a senior seat, regardless of order", async () => {
+    for (const order of ["junior-first", "senior-first"] as const) {
       const fake = createFakeSdk()
-      const fastJob = await seedCodeEngineerJob(fake, "fast")
-      const standardJob = await seedCodeEngineerJob(fake, "standard")
-      const ids = order === "fast-first" ? [fastJob, standardJob] : [standardJob, fastJob]
+      const juniorJob = await seedCodeEngineerJob(fake, "junior")
+      const seniorJob = await seedCodeEngineerJob(fake, "senior")
+      const ids = order === "junior-first" ? [juniorJob, seniorJob] : [seniorJob, juniorJob]
 
-      const outcome = await dispatchGuard(fake, { reviewsJobIDs: ids, reviewerTier: "fast" })
+      const outcome = await dispatchGuard(fake, {
+        role: "code-reviewer-junior",
+        reviewerModel: "opencode-go/claude-haiku-5-5",
+        reviewsJobIDs: ids,
+      })
 
       expect(outcome.ok).toBe(false)
-      if (!outcome.ok) expect(outcome.message).toContain("tier floor")
+      if (!outcome.ok) expect(outcome.message).toContain("seniority floor")
     }
-
-    const allFast = createFakeSdk()
-    const first = await seedCodeEngineerJob(allFast, "fast")
-    const second = await seedCodeEngineerJob(allFast, "fast")
-    expect(await dispatchGuard(allFast, { reviewsJobIDs: [first, second], reviewerTier: "fast" })).toEqual({ ok: true })
   })
 
-  it("applies the same floor to a solution-reviewer stage final dispatch", async () => {
+  it("keeps solution-reviewer single-seat senior: no floor, cross-family only", async () => {
     const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "standard")
-
-    const outcome = await dispatchGuard(fake, {
+    const jobID = await seedCodeEngineerJob(fake, "senior", "standard")
+    const differentFamily = await dispatchGuard(fake, {
       role: "solution-reviewer",
       protocol: "code_plan_review",
       stage: "final",
       reviewsJobIDs: [jobID],
       reviewerModel: "opencode/claude-sonnet-5-5",
-      reviewerTier: "fast",
     })
+    expect(differentFamily).toEqual({ ok: true })
 
-    expect(outcome.ok).toBe(false)
-    if (!outcome.ok) expect(outcome.message).toContain("tier floor")
+    const sameFamily = await dispatchGuard(fake, {
+      role: "solution-reviewer",
+      protocol: "code_plan_review",
+      stage: "final",
+      reviewsJobIDs: [jobID],
+      reviewerModel: "opencode-go/deepseek-v4.1-flash",
+    })
+    expect(sameFamily.ok).toBe(false)
+    if (!sameFamily.ok) expect(sameFamily.message).toContain("model conflict")
   })
 
   it("leaves stage plan and design_premortem solution-reviewer dispatches ungated by the floor", async () => {
@@ -388,7 +390,6 @@ describe("review-seat tier floor", () => {
       protocol: "code_plan_review",
       stage: "plan",
       reviewerModel: "opencode/claude-sonnet-5-5",
-      reviewerTier: "fast",
     })
     expect(plan).toEqual({ ok: true })
 
@@ -397,40 +398,31 @@ describe("review-seat tier floor", () => {
       role: "solution-reviewer",
       protocol: "design_premortem",
       reviewerModel: "opencode/claude-sonnet-5-5",
-      reviewerTier: "fast",
     })
     expect(premortem).toEqual({ ok: true })
   })
 
-  it("rejects a fast continuation against a standard code-engineer job and points at a fresh dispatch", async () => {
+  it("rejects a junior continuation against a senior code-engineer job and points at a fresh dispatch", async () => {
     const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "standard")
+    const jobID = await seedCodeEngineerJob(fake, "senior", "standard")
 
-    const outcome = await continueGuard(fake, { reviewsJobIDs: [jobID], targetTier: "fast" })
+    const outcome = await continueGuard(fake, {
+      targetRole: "code-reviewer-junior",
+      targetModel: "opencode-go/claude-haiku-5-5",
+      reviewsJobIDs: [jobID],
+    })
 
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) {
-      expect(outcome.message).toContain("tier floor")
+      expect(outcome.message).toContain("seniority floor")
       expect(outcome.message).toContain("start a fresh review dispatch")
     }
   })
 
-  it("passes a standard continuation against a standard code-engineer job", async () => {
+  it("passes a senior continuation against a senior code-engineer job", async () => {
     const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "standard")
-
-    const outcome = await continueGuard(fake, { reviewsJobIDs: [jobID], targetTier: "standard" })
-
-    expect(outcome).toEqual({ ok: true })
-  })
-
-  it("passes a continuation with no pinned tier against a standard code-engineer job", async () => {
-    const fake = createFakeSdk()
-    const jobID = await seedCodeEngineerJob(fake, "standard")
-
-    const outcome = await continueGuard(fake, { reviewsJobIDs: [jobID] })
-
-    expect(outcome).toEqual({ ok: true })
+    const jobID = await seedCodeEngineerJob(fake, "senior", "standard")
+    expect(await continueGuard(fake, { reviewsJobIDs: [jobID] })).toEqual({ ok: true })
   })
 })
 
@@ -438,7 +430,12 @@ describe("author-reviewer guard", () => {
   const guardConfig = JanusPluginConfigSchema.parse({})
   const reviewerModel = "opencode-go/kimi-k3.1-pro"
 
-  async function seedJob(fake: FakeHost, role: "author-writer" | "code-engineer", model: string, tier?: DispatchTier): Promise<string> {
+  async function seedJob(
+    fake: FakeHost,
+    role: "author-writer-junior" | "author-writer-senior" | "code-engineer-junior" | "code-engineer-senior",
+    model: string,
+    tier?: DispatchTier,
+  ): Promise<string> {
     const created = await createJob(fake, {
       parentID: FAKE_PARENT_ID,
       directory: FAKE_DIRECTORY,
@@ -453,13 +450,15 @@ describe("author-reviewer guard", () => {
     return created.value.jobID
   }
 
-  function writerJob(fake: FakeHost, tier?: DispatchTier): Promise<string> {
-    return seedJob(fake, "author-writer", "opencode/claude-sonnet-5-5", tier)
+  function writerJob(fake: FakeHost, seat: "junior" | "senior" = "senior", tier?: DispatchTier): Promise<string> {
+    return seat === "junior"
+      ? seedJob(fake, "author-writer-junior", "opencode-go/claude-haiku-5-5", tier)
+      : seedJob(fake, "author-writer-senior", "opencode/claude-sonnet-5-5", tier)
   }
 
   function dispatchGuard(fake: FakeHost, overrides: Partial<Parameters<typeof enforceDispatchReviewGuard>[1]>) {
     return enforceDispatchReviewGuard(fake.journal, {
-      role: "author-reviewer",
+      role: "author-reviewer-senior",
       protocol: undefined,
       stage: "final",
       reviewsJobIDs: undefined,
@@ -472,7 +471,7 @@ describe("author-reviewer guard", () => {
 
   function continueGuard(fake: FakeHost, overrides: Partial<Parameters<typeof enforceContinueReviewGuard>[1]>) {
     return enforceContinueReviewGuard(fake.journal, {
-      targetRole: "author-reviewer",
+      targetRole: "author-reviewer-senior",
       targetProtocol: undefined,
       targetModel: reviewerModel,
       targetStage: "final",
@@ -502,35 +501,55 @@ describe("author-reviewer guard", () => {
     expect(missing.ok).toBe(false)
     if (!missing.ok) expect(missing.message).toContain("author-reviewer requires reviews_job_ids")
 
-    const codeEngineerJob = await seedJob(fake, "code-engineer", "opencode-go/glm-5.3")
+    const codeEngineerJob = await seedJob(fake, "code-engineer-senior", "opencode-go/deepseek-v4.1-flash")
     const wrongRole = await dispatchGuard(fake, { reviewsJobIDs: [codeEngineerJob] })
     expect(wrongRole.ok).toBe(false)
     if (!wrongRole.ok) expect(wrongRole.message).toContain("author-writer unit jobs")
   })
 
-  it("rejects a reviewer in the same model family as the writer and cites config keys", async () => {
+  it("rejects a reviewer in the same model family as the writer and cites the seat config keys", async () => {
     const fake = createFakeSdk()
     const jobID = await writerJob(fake)
     const outcome = await dispatchGuard(fake, { reviewsJobIDs: [jobID], reviewerModel: "opencode-go/claude-haiku-5-5" })
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) {
       expect(outcome.message).toContain("model conflict")
-      expect(outcome.message).toContain("author_reviewer_model or tier_models")
-      expect(outcome.message).toContain("author_writer_model or tier_models")
+      expect(outcome.message).toContain("author_reviewer_junior_model / author_reviewer_senior_model or tier_models")
+      expect(outcome.message).toContain("author_writer_junior_model / author_writer_senior_model or tier_models")
     }
   })
 
-  it("rejects a fast reviewer against a standard writer job except at the reader stage", async () => {
+  it("rejects a junior reviewer against a senior writer job except at the reader stage", async () => {
     const fake = createFakeSdk()
-    const jobID = await writerJob(fake, "standard")
+    const jobID = await writerJob(fake, "senior", "standard")
     for (const stage of ["outline", "unit", "final"] as const) {
-      const outcome = await dispatchGuard(fake, { stage, reviewsJobIDs: [jobID], reviewerTier: "fast" })
+      const outcome = await dispatchGuard(fake, {
+        stage,
+        role: "author-reviewer-junior",
+        reviewerModel: "opencode-go/deepseek-v4.1-flash",
+        reviewsJobIDs: [jobID],
+      })
       expect(outcome.ok).toBe(false)
-      if (!outcome.ok) expect(outcome.message).toContain("tier floor")
+      if (!outcome.ok) expect(outcome.message).toContain("seniority floor")
     }
-    expect(await dispatchGuard(fake, { stage: "reader", reviewsJobIDs: [jobID], reviewerTier: "fast" })).toEqual({ ok: true })
-    const fastWriter = await writerJob(fake, "fast")
-    expect(await dispatchGuard(fake, { reviewsJobIDs: [fastWriter], reviewerTier: "fast" })).toEqual({ ok: true })
+    expect(
+      await dispatchGuard(fake, {
+        stage: "reader",
+        role: "author-reviewer-junior",
+        reviewerModel: "opencode-go/deepseek-v4.1-flash",
+        reviewsJobIDs: [jobID],
+      }),
+    ).toEqual({ ok: true })
+
+    const juniorWriter = await writerJob(fake, "junior", "fast")
+    expect(
+      await dispatchGuard(fake, {
+        stage: "unit",
+        role: "author-reviewer-junior",
+        reviewerModel: "opencode-go/deepseek-v4.1-flash",
+        reviewsJobIDs: [juniorWriter],
+      }),
+    ).toEqual({ ok: true })
   })
 
   it("rejects a protocol on an author-reviewer dispatch", async () => {
@@ -548,16 +567,27 @@ describe("author-reviewer guard", () => {
     if (!outcome.ok) expect(outcome.message).toContain("solution-reviewer stage must be one of: plan, final")
   })
 
-  it("re-checks a continuation against the listed writer jobs with the pinned stage and tier", async () => {
+  it("re-checks a continuation against the listed writer jobs with the pinned stage and seat", async () => {
     const fake = createFakeSdk()
-    const jobID = await writerJob(fake, "standard")
+    const jobID = await writerJob(fake, "senior", "standard")
     const missing = await continueGuard(fake, {})
     expect(missing.ok).toBe(false)
     expect(await continueGuard(fake, { reviewsJobIDs: [jobID] })).toEqual({ ok: true })
-    const undercut = await continueGuard(fake, { reviewsJobIDs: [jobID], targetTier: "fast" })
+    const undercut = await continueGuard(fake, {
+      targetRole: "author-reviewer-junior",
+      targetModel: "opencode-go/deepseek-v4.1-flash",
+      reviewsJobIDs: [jobID],
+    })
     expect(undercut.ok).toBe(false)
-    if (!undercut.ok) expect(undercut.message).toContain("cannot raise the session's pinned tier")
-    expect(await continueGuard(fake, { reviewsJobIDs: [jobID], targetTier: "fast", targetStage: "reader" })).toEqual({ ok: true })
+    if (!undercut.ok) expect(undercut.message).toContain("cannot change the session's seat")
+    expect(
+      await continueGuard(fake, {
+        targetRole: "author-reviewer-junior",
+        targetModel: "opencode-go/deepseek-v4.1-flash",
+        reviewsJobIDs: [jobID],
+        targetStage: "reader",
+      }),
+    ).toEqual({ ok: true })
     const noStage = await continueGuard(fake, { reviewsJobIDs: [jobID], targetStage: undefined })
     expect(noStage.ok).toBe(false)
   })

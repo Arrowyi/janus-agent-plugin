@@ -1,5 +1,14 @@
 import { normalizeModelKey } from "./prompt-assembly.ts"
-import { resolveRoleModel, type JanusPluginConfig } from "./plugin-config.ts"
+import {
+  resolveRoleModel,
+  type ContextWatermarkConfig,
+  type JanusPluginConfig,
+} from "./plugin-config.ts"
+import {
+  isAuthorReviewerRole,
+  isCodeEngineerRole,
+  isCodeReviewerRole,
+} from "./role-specs.ts"
 import {
   AUTHOR_REVIEWER_STAGES,
   DISPATCH_MARKER,
@@ -15,6 +24,7 @@ import {
   type PermissionReplyArgs,
 } from "./dispatch-contract.ts"
 import { loadJobModelForGuard, type DispatchJournal } from "./dispatch-journal-ops.ts"
+import { ROLE_MODEL_FIELDS } from "./dispatch-helpers.ts"
 import {
   MAX_LINEAGE_DEPTH,
   REGISTRY_OUTAGE_GRACE_MS,
@@ -42,8 +52,8 @@ import {
  * The documentation reviewer follows the same shape: every `author-reviewer`
  * dispatch declares one of its four stages and lists the `author-writer`
  * jobs it reviews; each listed job must be an author-writer root on a
- * different model family, and a fast-tier review must not undercut a
- * standard-tier writer job except at the `reader` cold-read stage.
+ * different model family, and a junior review seat must not review a senior
+ * writer job except at the `reader` cold-read stage.
  */
 
 const MODEL_FAMILY_PREFIXES: ReadonlyArray<readonly [prefix: string, family: string]> = [
@@ -88,17 +98,23 @@ function sameModelOrFamily(a: string, b: string): boolean {
 export type ReviewGuardOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string }
 
 /**
- * Soft watermark threshold: a caller context at or beyond this many tokens
- * gets a checkpoint marker on the dispatch return.
+ * Classify a caller's context level against the configured watermark. A
+ * disabled watermark is "ok" for every role and token count. Otherwise a
+ * code-engineer dispatch at or beyond the hard ceiling is "block" (the
+ * fail-fast rejection), any other dispatch at or beyond the warn threshold is
+ * "warn" (the return marker), and everything below is "ok".
  */
-export const CONTEXT_WATERMARK_TOKENS = 250_000
-
-/**
- * Hard ceiling for the code-engineer target: a caller context at or beyond this
- * many tokens must checkpoint before dispatching more coding work, so
- * `janus_dispatch` rejects the dispatch fail-fast instead.
- */
-export const CODE_ENGINEER_HARD_CEILING_TOKENS = 350_000
+export function evaluateContextWatermark(
+  tokens: number | undefined,
+  role: DispatchRole,
+  cfg: ContextWatermarkConfig,
+): "ok" | "warn" | "block" {
+  if (!cfg.enabled) return "ok"
+  if (tokens === undefined) return "ok"
+  if (isCodeEngineerRole(role) && tokens >= cfg.hard_ceiling_tokens) return "block"
+  if (tokens >= cfg.warn_tokens) return "warn"
+  return "ok"
+}
 
 /**
  * Read the caller session's current context size in tokens through the host
@@ -138,22 +154,21 @@ function modelConflictMessage(
 }
 
 /**
- * Review-seat tier floor: a fast-tier reviewer must not review a job that ran
- * on a stronger tier. Only an explicit `fast` reviewer is constrained — an
- * absent tier (the default seat) or an equal/upgraded tier passes — and a
- * reviewed job with no recorded tier (a default-seat dispatch) never
- * triggers the floor. When true, narrows `authorTier` to the violated tier.
+ * Role-seniority floor: a junior review seat must not review a senior
+ * author job. The floor is role-identity based — there is no tier to fake —
+ * so a tier-less or `deep` job can never bypass it.
  */
-function reviewerUndercutsAuthorTier(
-  reviewerTier: DispatchTier | undefined,
-  authorTier: DispatchTier | undefined,
-): authorTier is DispatchTier {
-  if (reviewerTier !== "fast") return false
-  return authorTier === "standard" || authorTier === "deep"
+function reviewerUndercutsAuthorSeat(reviewerRole: DispatchRole, authorRole: DispatchRole): boolean {
+  return reviewerRole.endsWith("-junior") && authorRole.endsWith("-senior")
 }
 
-function tierFloorMessage(seat: string, authorLabel: string, authorTier: DispatchTier, jobID: string, guidance: string): string {
-  return `${seat} tier floor: the review seat runs tier "fast" but ${authorLabel} job ${jobID} ran on tier "${authorTier}" — a fast-tier review seat must not undercut a stronger-tier ${authorLabel} job; ${guidance}`
+function seniorityFloorMessage(
+  reviewerRole: DispatchRole,
+  authorRole: DispatchRole,
+  jobID: string,
+  guidance: string,
+): string {
+  return `${reviewerRole} seniority floor: a junior review seat cannot review ${authorRole} job ${jobID} — a junior reviewer must not undercut a senior work seat; ${guidance}`
 }
 
 export interface DispatchReviewGuardInput {
@@ -180,12 +195,12 @@ export async function enforceDispatchReviewGuard(
   input: DispatchReviewGuardInput,
 ): Promise<ReviewGuardOutcome> {
   const guarded =
-    input.role === "code-reviewer" ||
+    isCodeReviewerRole(input.role) ||
     input.role === "solution-reviewer" ||
-    input.role === "author-reviewer" ||
+    isAuthorReviewerRole(input.role) ||
     input.stage !== undefined
   if (!guarded) return pass()
-  if (input.role === "author-reviewer") return enforceAuthorReviewer(journal, input)
+  if (isAuthorReviewerRole(input.role)) return enforceAuthorReviewer(journal, input)
   if (input.stage !== undefined && !(input.role === "solution-reviewer" && input.protocol === "code_plan_review")) {
     return fail(
       "stage is only valid for solution-reviewer with protocol code_plan_review or for author-reviewer; remove stage or change the role/protocol",
@@ -194,12 +209,11 @@ export async function enforceDispatchReviewGuard(
   if (input.stage !== undefined && !(SOLUTION_REVIEWER_STAGES as readonly string[]).includes(input.stage)) {
     return fail(`solution-reviewer stage must be one of: ${SOLUTION_REVIEWER_STAGES.join(", ")}`)
   }
-  if (input.role === "code-reviewer") {
+  if (isCodeReviewerRole(input.role)) {
     return enforceAgainstCodeEngineerJobs(journal, input, {
-      seat: "code-reviewer",
-      reviewerModelKey: "code_reviewer_model",
-      idsRequiredMessage:
-        "code-reviewer requires reviews_job_ids: pass the root job_id of each code-engineer task it reviews (the janus_dispatch job_id of the code-engineer work)",
+      seat: input.role,
+      reviewerModelKey: ROLE_MODEL_FIELDS[input.role],
+      idsRequiredMessage: `${input.role} requires reviews_job_ids: pass the root job_id of each code-engineer task it reviews (the janus_dispatch job_id of the code-engineer work)`,
     })
   }
   if (input.protocol === "code_plan_review") {
@@ -282,7 +296,7 @@ function enforceAgainstReferenceModel(
 }
 
 interface CodeEngineerJobsCheck {
-  readonly seat: "code-reviewer" | "solution-reviewer"
+  readonly seat: DispatchRole
   readonly reviewerModelKey: string
   readonly idsRequiredMessage: string
 }
@@ -304,22 +318,21 @@ async function enforceAgainstCodeEngineerJobs(
   // multi-model chain must extend this guard (compare every chain entry)
   // before it ships.
   for (const jobID of ids) {
-    const loaded = await loadJobModelForGuard(journal, { jobID, directory: input.directory, expectedRole: "code-engineer" })
+    const loaded = await loadJobModelForGuard(journal, { jobID, directory: input.directory, expectedGroup: "code-engineer" })
     if (!loaded.ok) return fail(`reviews_job_ids entry ${jobID} rejected: ${loaded.message}`)
-    if (reviewerUndercutsAuthorTier(input.reviewerTier, loaded.tier)) {
+    if (reviewerUndercutsAuthorSeat(check.seat, loaded.role)) {
       return fail(
-        tierFloorMessage(
+        seniorityFloorMessage(
           check.seat,
-          "code-engineer",
-          loaded.tier,
+          loaded.role,
           jobID,
-          're-dispatch the review at tier: "standard" (or omit tier to run the default senior seat) and retry',
+          "re-dispatch the review with code-reviewer-senior and retry",
         ),
       )
     }
     if (loaded.model === null || loaded.model.length === 0) {
       return fail(
-        `code-engineer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; pin the code-engineer model via code_engineer_model or tier_models and retry`,
+        `code-engineer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; pin the code-engineer model via ${ROLE_MODEL_FIELDS[loaded.role]} or tier_models and retry`,
       )
     }
     if (sameModelOrFamily(input.reviewerModel, loaded.model)) {
@@ -327,10 +340,10 @@ async function enforceAgainstCodeEngineerJobs(
         modelConflictMessage(
           check.seat,
           input.reviewerModel,
-          "code-engineer",
+          loaded.role,
           loaded.model,
           ` (job ${jobID})`,
-          `change the reviewer model (${check.reviewerModelKey} or tier_models) or the code-engineer model (code_engineer_model or tier_models) and retry`,
+          `change the reviewer model (${check.reviewerModelKey} or tier_models) or the code-engineer model (${ROLE_MODEL_FIELDS[loaded.role]} or tier_models) and retry`,
         ),
       )
     }
@@ -343,12 +356,12 @@ function isAuthorReviewerStage(stage: DispatchStage | undefined): stage is Autho
 }
 
 interface AuthorWriterJobsCheck {
+  readonly reviewerRole: DispatchRole
   readonly reviewerModel: string | undefined
-  readonly reviewerTier: DispatchTier | undefined
   readonly stage: AuthorReviewerStage
   readonly reviewsJobIDs: ReadonlyArray<string> | undefined
   readonly directory: string
-  /** Remediation for a tier-floor or model conflict, phrased for dispatch vs continuation. */
+  /** Remediation for a seniority-floor or model conflict, phrased for dispatch vs continuation. */
   readonly tierGuidance: string
   readonly conflictGuidance: string
 }
@@ -356,8 +369,8 @@ interface AuthorWriterJobsCheck {
 /**
  * Verify an author-reviewer against every listed author-writer job: each id
  * is an author-writer root, the reviewer runs a different model family, and
- * outside the `reader` cold-read stage a fast reviewer does not undercut a
- * standard-tier writer job.
+ * outside the `reader` cold-read stage a junior reviewer does not undercut a
+ * senior writer job.
  */
 async function enforceAgainstAuthorWriterJobs(
   journal: DispatchJournal,
@@ -371,26 +384,26 @@ async function enforceAgainstAuthorWriterJobs(
   }
   if (check.reviewerModel === undefined || check.reviewerModel.length === 0) {
     return fail(
-      "author-reviewer model is not pinned, so the reviewer cannot be verified against the reviewed author-writer jobs; pin it via author_reviewer_model or tier_models and retry",
+      "author-reviewer model is not pinned, so the reviewer cannot be verified against the reviewed author-writer jobs; pin it via author_reviewer_junior_model / author_reviewer_senior_model or tier_models and retry",
     )
   }
   for (const jobID of ids) {
-    const loaded = await loadJobModelForGuard(journal, { jobID, directory: check.directory, expectedRole: "author-writer" })
+    const loaded = await loadJobModelForGuard(journal, { jobID, directory: check.directory, expectedGroup: "author-writer" })
     if (!loaded.ok) return fail(`reviews_job_ids entry ${jobID} rejected: ${loaded.message}`)
-    if (check.stage !== "reader" && reviewerUndercutsAuthorTier(check.reviewerTier, loaded.tier)) {
-      return fail(tierFloorMessage("author-reviewer", "author-writer", loaded.tier, jobID, check.tierGuidance))
+    if (check.stage !== "reader" && reviewerUndercutsAuthorSeat(check.reviewerRole, loaded.role)) {
+      return fail(seniorityFloorMessage(check.reviewerRole, loaded.role, jobID, check.tierGuidance))
     }
     if (loaded.model === null || loaded.model.length === 0) {
       return fail(
-        `author-writer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; pin the writer model via author_writer_model, writer_delegate_model, or tier_models and retry`,
+        `author-writer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; pin the writer model via ${ROLE_MODEL_FIELDS[loaded.role]}, writer_delegate_model, or tier_models and retry`,
       )
     }
     if (sameModelOrFamily(check.reviewerModel, loaded.model)) {
       return fail(
         modelConflictMessage(
-          "author-reviewer",
+          check.reviewerRole,
           check.reviewerModel,
-          "author-writer",
+          loaded.role,
           loaded.model,
           ` (job ${jobID})`,
           check.conflictGuidance,
@@ -411,14 +424,14 @@ async function enforceAuthorReviewer(journal: DispatchJournal, input: DispatchRe
     return fail("author-reviewer takes no protocol; remove protocol and declare the review stage instead")
   }
   return enforceAgainstAuthorWriterJobs(journal, {
+    reviewerRole: input.role,
     reviewerModel: input.reviewerModel,
-    reviewerTier: input.reviewerTier,
     stage: input.stage,
     reviewsJobIDs: input.reviewsJobIDs,
     directory: input.directory,
-    tierGuidance: 're-dispatch the review at tier: "standard" (or omit tier to run the default seat) and retry',
+    tierGuidance: "re-dispatch the review with author-reviewer-senior and retry",
     conflictGuidance:
-      "change the reviewer model (author_reviewer_model or tier_models) or the writer model (author_writer_model or tier_models) and retry",
+      "change the reviewer model (author_reviewer_junior_model / author_reviewer_senior_model or tier_models) or the writer model (author_writer_junior_model / author_writer_senior_model or tier_models) and retry",
   })
 }
 
@@ -448,7 +461,7 @@ export async function enforceContinueReviewGuard(
   journal: DispatchJournal,
   input: ContinueReviewGuardInput,
 ): Promise<ReviewGuardOutcome> {
-  if (input.targetRole === "author-reviewer") {
+  if (isAuthorReviewerRole(input.targetRole)) {
     if (!isAuthorReviewerStage(input.targetStage)) {
       return fail("author-reviewer target session records no review stage; start a fresh author-reviewer dispatch with a stage")
     }
@@ -458,22 +471,21 @@ export async function enforceContinueReviewGuard(
       )
     }
     return enforceAgainstAuthorWriterJobs(journal, {
+      reviewerRole: input.targetRole,
       reviewerModel: input.targetModel,
-      reviewerTier: input.targetTier,
       stage: input.targetStage,
       reviewsJobIDs: input.reviewsJobIDs,
       directory: input.directory,
-      tierGuidance:
-        'a continuation cannot raise the session\'s pinned tier; start a fresh review dispatch at tier: "standard" (or omit tier to run the default seat)',
+      tierGuidance: "a continuation cannot change the session's seat; start a fresh review dispatch with author-reviewer-senior",
       conflictGuidance:
-        "pass the author-writer job_id(s) this session actually reviews, or change tier_models or author_reviewer_model and start a fresh review dispatch",
+        "pass the author-writer job_id(s) this session actually reviews, or change tier_models or the author-reviewer model and start a fresh review dispatch",
     })
   }
-  const codeReviewer = input.targetRole === "code-reviewer"
+  const codeReviewer = isCodeReviewerRole(input.targetRole)
   const planContractReviewer = input.targetRole === "solution-reviewer" && input.targetProtocol === "code_plan_review"
   if (!codeReviewer && !planContractReviewer) return pass()
-  const seat = codeReviewer ? "code-reviewer" : "solution-reviewer"
-  const reviewerModelKey = codeReviewer ? "code_reviewer_model" : "solution_reviewer_model"
+  const seat: DispatchRole = codeReviewer ? input.targetRole : "solution-reviewer"
+  const reviewerModelKey = ROLE_MODEL_FIELDS[seat]
   const ids = input.reviewsJobIDs
   if (ids === undefined || ids.length === 0) {
     const planHint = planContractReviewer
@@ -505,16 +517,15 @@ export async function enforceContinueReviewGuard(
   // model_chain[0] of a reviewed job is compared; a future multi-model
   // chain must extend this guard before it ships.
   for (const jobID of ids) {
-    const loaded = await loadJobModelForGuard(journal, { jobID, directory: input.directory, expectedRole: "code-engineer" })
+    const loaded = await loadJobModelForGuard(journal, { jobID, directory: input.directory, expectedGroup: "code-engineer" })
     if (!loaded.ok) return fail(`reviews_job_ids entry ${jobID} rejected: ${loaded.message}`)
-    if (reviewerUndercutsAuthorTier(input.targetTier, loaded.tier)) {
+    if (reviewerUndercutsAuthorSeat(seat, loaded.role)) {
       return fail(
-        tierFloorMessage(
+        seniorityFloorMessage(
           seat,
-          "code-engineer",
-          loaded.tier,
+          loaded.role,
           jobID,
-          'a continuation cannot raise the session\'s pinned tier; start a fresh review dispatch at tier: "standard" (or omit tier to run the default senior seat)',
+          "a continuation cannot change the session's seat; start a fresh review dispatch with code-reviewer-senior",
         ),
       )
     }
@@ -528,7 +539,7 @@ export async function enforceContinueReviewGuard(
         modelConflictMessage(
           seat,
           input.targetModel,
-          "code-engineer",
+          loaded.role,
           loaded.model,
           ` (job ${jobID})`,
           `pass the code-engineer job_id(s) this session actually reviews, or change tier_models or ${reviewerModelKey} and start a fresh review dispatch`,

@@ -10,7 +10,7 @@
  *
  * Gates:
  *   (a) directory plugin load via exports["."]
- *   (b) 15-role permission matrix + worktree directory resolution (assumption 6)
+ *   (b) 19-role permission matrix + worktree directory resolution (assumption 6)
  *   (c) out-of-order msg_ id transcript order
  *   (d) multi-turn continuation stale-answer rejection
  *   (e) cold-start busy detection
@@ -219,7 +219,7 @@ export async function runIntegration(): Promise<number> {
     // -- Gate (a): plugin directory load through exports["."] -------------
     await proveGateA(ctx, plugin, push)
 
-    // -- Gate (b): 15-role matrix, live exclusion, worktree resolution -----
+    // -- Gate (b): 19-role matrix, live exclusion, worktree resolution -----
     await proveGateB(ctx, push)
 
     // -- Gate (c): out-of-order msg_ id transcript order ------------------
@@ -273,13 +273,25 @@ export async function runIntegration(): Promise<number> {
     console.log("integration: reload mechanism = restart `opencode serve` against the same cleanroom state")
     await proveGateJReload1(ctx, push)
 
-    // -- Gate (j-b): reload with an explicit code-engineer override ------
+    // -- Gate (j-b): reload with an explicit code-engineer-junior override ------
     host.setAgents({
-      "code-engineer": {
+      "code-engineer-junior": {
         model: "fixture/simple",
         mode: "subagent",
         description: "FIXTURE-USER-ENGINEER",
         permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      },
+      "code-engineer-senior": {
+        model: "fixture/simple",
+        mode: "subagent",
+        description: "FIXTURE-USER-ENGINEER-SENIOR",
+        permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      },
+      // The retired unsplit key is an ordinary inert user agent, never the seat.
+      "code-engineer": {
+        model: "fixture/simple",
+        mode: "subagent",
+        description: "RETIRED-CODE-ENGINEER",
       },
     })
     await host.restart()
@@ -455,7 +467,7 @@ async function proveGateB(
   push: (name: string, pass: boolean, detail: string) => void,
 ): Promise<void> {
   const { host } = ctx
-  // -- Static rule inspection of the 15-role matrix ---------------------
+  // -- Static rule inspection of the 19-role matrix ---------------------
   const pluginConfig = await loadPluginConfig(host.env)
   const definitions = await buildAgentDefinitions({
     pluginConfig,
@@ -465,16 +477,18 @@ async function proveGateB(
   })
   const byName = new Map(definitions.map((definition) => [definition.name, definition.target]))
   // `byName` is keyed by the host-facing agent name; resolve each role key to
-  // its configured name (the coding lane defaults to `code-engineer`).
+  // its configured name (the coding lane is split into the two code-engineer seats).
   const agentNameOf = (role: string): string =>
     String((pluginConfig as unknown as Record<string, unknown>)[`${role.replaceAll("-", "_")}_agent`])
   const roles = [
-    "janus", "simple", "consultant", "architect", "tech-lead", "code-engineer", "author", "author-writer",
-    "author-reviewer", "common-explorer", "consultant-analyst", "consultant-critic",
-    "consultant-auditor", "solution-reviewer", "code-reviewer",
+    "janus", "simple", "consultant", "architect", "tech-lead", "code-engineer-junior",
+    "code-engineer-senior", "author", "author-writer-junior", "author-writer-senior",
+    "author-reviewer-junior", "author-reviewer-senior", "common-explorer", "consultant-analyst",
+    "consultant-critic", "consultant-auditor", "solution-reviewer", "code-reviewer-junior",
+    "code-reviewer-senior",
   ]
   push(
-    "gate (b) static: compiler emits exactly the 15-role matrix",
+    "gate (b) static: compiler emits exactly the 19-role matrix",
     definitions.length === roles.length && roles.every((role) => byName.has(agentNameOf(role))),
     `definitions=${definitions.length} names=${[...byName.keys()].join(",")}`,
   )
@@ -488,18 +502,18 @@ async function proveGateB(
 
   push(
     "gate (b) static: code-engineer allows workspace edit, denies external roots, grants only the shared tmp scope",
-    hasRule("code-engineer", "edit", "*", "allow") &&
-      hasRule("code-engineer", "external_directory", "*", "deny") &&
-      rules("code-engineer").some(
+    hasRule("code-engineer-junior", "edit", "*", "allow") &&
+      hasRule("code-engineer-junior", "external_directory", "*", "deny") &&
+      rules("code-engineer-junior").some(
         (rule) =>
           rule.action === "external_directory" &&
           rule.effect === "allow" &&
           rule.resource.endsWith("/opencode/**"),
       ) &&
-      hasRule("code-engineer", "shell", "*", "allow") &&
-      hasRule("code-engineer", "subagent", "*", "deny") &&
-      hasRule("code-engineer", "janus_dispatch", "*", "deny"),
-    `edit=${hasRule("code-engineer", "edit", "*", "allow")} externalDeny=${hasRule("code-engineer", "external_directory", "*", "deny")} dispatchDeny=${hasRule("code-engineer", "janus_dispatch", "*", "deny")}`,
+      hasRule("code-engineer-junior", "shell", "*", "allow") &&
+      hasRule("code-engineer-junior", "subagent", "*", "deny") &&
+      hasRule("code-engineer-junior", "janus_dispatch", "*", "deny"),
+    `edit=${hasRule("code-engineer-junior", "edit", "*", "allow")} externalDeny=${hasRule("code-engineer-junior", "external_directory", "*", "deny")} dispatchDeny=${hasRule("code-engineer-junior", "janus_dispatch", "*", "deny")}`,
   )
   push(
     "gate (b) static: common-explorer is a read-only leaf that denies edit/shell/dispatch and allows web",
@@ -520,13 +534,13 @@ async function proveGateB(
     `editAsk=${hasRule("simple", "edit", "*", "ask")}`,
   )
   push(
-    "gate (b) static: author-reviewer is read-only and keeps budgeted web lookups",
-    hasRule("author-reviewer", "edit", "*", "deny") &&
-      hasRule("author-reviewer", "shell", "*", "deny") &&
-      hasRule("author-reviewer", "subagent", "*", "deny") &&
-      hasRule("author-reviewer", "webfetch", "*", "allow") &&
-      hasRule("author-reviewer", "websearch", "*", "allow"),
-    `editDeny=${hasRule("author-reviewer", "edit", "*", "deny")} shellDeny=${hasRule("author-reviewer", "shell", "*", "deny")} subagentDeny=${hasRule("author-reviewer", "subagent", "*", "deny")} web=${hasRule("author-reviewer", "webfetch", "*", "allow")}`,
+    "gate (b) static: author-reviewer-senior is read-only and keeps budgeted web lookups",
+    hasRule("author-reviewer-senior", "edit", "*", "deny") &&
+      hasRule("author-reviewer-senior", "shell", "*", "deny") &&
+      hasRule("author-reviewer-senior", "subagent", "*", "deny") &&
+      hasRule("author-reviewer-senior", "webfetch", "*", "allow") &&
+      hasRule("author-reviewer-senior", "websearch", "*", "allow"),
+    `editDeny=${hasRule("author-reviewer-senior", "edit", "*", "deny")} shellDeny=${hasRule("author-reviewer-senior", "shell", "*", "deny")} subagentDeny=${hasRule("author-reviewer-senior", "subagent", "*", "deny")} web=${hasRule("author-reviewer-senior", "webfetch", "*", "allow")}`,
   )
   push(
     "gate (b) static: every role ends with the journal-dir edit deny (last-match wins)",
@@ -538,9 +552,9 @@ async function proveGateB(
   )
   push(
     "gate (b) static assumption-6: an inside-worktree pattern compiles to session-relative + absolute twins",
-    hasRule("author-writer", "edit", "userdoc/**", "allow") &&
-      hasRule("author-writer", "edit", `${host.project}/userdoc/**`, "allow"),
-    `relative=${hasRule("author-writer", "edit", "userdoc/**", "allow")} absolute=${hasRule("author-writer", "edit", `${host.project}/userdoc/**`, "allow")}`,
+    hasRule("author-writer-senior", "edit", "userdoc/**", "allow") &&
+      hasRule("author-writer-senior", "edit", `${host.project}/userdoc/**`, "allow"),
+    `relative=${hasRule("author-writer-senior", "edit", "userdoc/**", "allow")} absolute=${hasRule("author-writer-senior", "edit", `${host.project}/userdoc/**`, "allow")}`,
   )
 
   // -- Live exclusion + simple ask --------------------------------------
@@ -564,10 +578,10 @@ async function proveGateB(
     dispatchDenied.error?.includes('No tool named "janus_dispatch" is currently available') === true,
     dispatchDenied.error ?? "no error",
   )
-  const reviewer = await newSession(host, "author-reviewer")
+  const reviewer = await newSession(host, "author-reviewer-senior")
   const bashDenied = await invokeScriptedTool(host, reviewer, "bash", { command: "echo hi" })
   push(
-    "gate (b) live: author-reviewer bash fails by tool exclusion",
+    "gate (b) live: author-reviewer-senior bash fails by tool exclusion",
     bashDenied.error?.includes('No tool named "shell" is currently available') === true,
     bashDenied.error ?? "no error",
   )
@@ -633,7 +647,7 @@ async function proveGateB(
     `action=${outsideResource.action} resources=${JSON.stringify(outsideResource.resources)}`,
   )
 
-  const writer = await newSession(host, "author-writer", worktree)
+  const writer = await newSession(host, "author-writer-senior", worktree)
   const insideOk = await invokeScriptedTool(host, writer, "write", { path: "userdoc/ok.md", content: "inside" })
   const insideFile = join(worktree, "userdoc", "ok.md")
   push(
@@ -660,10 +674,10 @@ async function proveGateB(
   // -- Memory tool-name forms (assumption-7) ----------------------------
   push(
     "gate (b) static assumption-7: memory-denied roles deny BOTH janus-memory_* and janus_memory_*",
-    ["code-engineer", "common-explorer", "author-reviewer"].every(
+    ["code-engineer-junior", "code-engineer-senior", "common-explorer", "author-reviewer-senior"].every(
       (role) => hasRule(role, "janus-memory_*", "*", "deny") && hasRule(role, "janus_memory_*", "*", "deny"),
     ),
-    `perRole=${["code-engineer", "common-explorer", "author-reviewer"]
+    `perRole=${["code-engineer-junior", "code-engineer-senior", "common-explorer", "author-reviewer-senior"]
       .map((role) => `${role}:${hasRule(role, "janus-memory_*", "*", "deny") && hasRule(role, "janus_memory_*", "*", "deny")}`)
       .join(",")}`,
   )
@@ -837,7 +851,7 @@ async function proveGateF(
   const adapter = createSessionAdapter(domain)
   const created = await adapter.createSession({
     title: "gate f compaction",
-    agentName: "code-engineer",
+    agentName: "code-engineer-junior",
     model: { providerID: "fixture", modelID: "code-engineer-compact" },
     directory: host.project,
   })
@@ -858,7 +872,7 @@ async function proveGateF(
     directory: host.project,
     requestMessageID: r1,
     prompt: 'USAGECMD:{"promptTokens":50000} first turn over the tiny ceiling',
-    agentName: "code-engineer",
+    agentName: "code-engineer-junior",
     model: null,
   })
   // Wait for the in-flight held turn to register its gate.
@@ -873,7 +887,7 @@ async function proveGateF(
     directory: host.project,
     requestMessageID: r2,
     prompt: "second turn after promotion",
-    agentName: "code-engineer",
+    agentName: "code-engineer-junior",
     model: null,
   })
   await provider.release("gate-f-turn1")
@@ -1255,7 +1269,7 @@ async function proveGateN(
   const before = new Map(provider.counts)
   provider.arm("code-engineer-fast", [{ kind: "text", text: "TIER-BOUND-ANSWER" }])
   const dispatched = await invokeScriptedTool(host, caller, "janus_dispatch", {
-    role: "code-engineer",
+    role: "code-engineer-junior",
     tier: "fast",
     prompt: "gate n per-create-model binding probe",
     return_handle: true,
@@ -1281,8 +1295,8 @@ async function proveGateN(
       envelope?.["status"] === "completed" &&
       answer.includes("TIER-BOUND-ANSWER") &&
       servedModels.includes("code-engineer-fast") &&
-      !servedModels.includes("code-engineer"),
-    `status=${dispatched.status} envelope=${String(envelope?.["status"])} servedModels=${JSON.stringify(servedModels)} sessionModel=${sessionModel ?? "unreported"} bound=fixture/code-engineer-fast registered=fixture/code-engineer job=${String(envelope?.["job_id"])} child=${childSessionID ?? "none"}`,
+      !servedModels.includes("code-engineer-junior"),
+    `status=${dispatched.status} envelope=${String(envelope?.["status"])} servedModels=${JSON.stringify(servedModels)} sessionModel=${sessionModel ?? "unreported"} bound=fixture/code-engineer-fast registered=fixture/code-engineer-junior job=${String(envelope?.["job_id"])} child=${childSessionID ?? "none"}`,
   )
 }
 
@@ -1335,11 +1349,17 @@ async function proveGateJLaneDefault(
   ctx: MainContext,
   push: (name: string, pass: boolean, detail: string) => void,
 ): Promise<void> {
-  const probe = await probeAgentDispatch(ctx, "code-engineer")
+  const probe = await probeAgentDispatch(ctx, "code-engineer-junior")
   push(
-    "gate (j-c) absent a config block, the plugin-registered code-engineer lane is effective (default model + guarded tools)",
-    probe.outcome === "denied" && probe.models.includes("code-engineer") && !probe.models.includes("simple"),
+    "gate (j-c) absent a config block, the plugin-registered code-engineer-junior seat is effective (default model + guarded tools)",
+    probe.outcome === "denied" && probe.models.includes("code-engineer-junior") && !probe.models.includes("simple"),
     `outcome=${probe.outcome} models=${JSON.stringify(probe.models)} error=${probe.error ?? "none"}`,
+  )
+  const senior = await probeAgentDispatch(ctx, "code-engineer-senior")
+  push(
+    "gate (j-c) absent a config block, the plugin-registered code-engineer-senior seat is effective (default model + guarded tools)",
+    senior.outcome === "denied" && senior.models.includes("code-engineer-senior") && !senior.models.includes("simple"),
+    `senior outcome=${senior.outcome} models=${JSON.stringify(senior.models)} error=${senior.error ?? "none"}`,
   )
 }
 
@@ -1354,11 +1374,17 @@ async function proveGateJReload1(
     consultant.models.includes("simple"),
     `consultant outcome=${consultant.outcome} models=${JSON.stringify(consultant.models)}`,
   )
-  const lane = await probeAgentDispatch(ctx, "code-engineer")
+  const lane = await probeAgentDispatch(ctx, "code-engineer-junior")
   push(
-    "gate (j-d) a stale config agents.coder block leaves code-engineer unaffected (plugin default model + guarded tools)",
-    lane.outcome === "denied" && lane.models.includes("code-engineer") && !lane.models.includes("simple"),
-    `code-engineer outcome=${lane.outcome} models=${JSON.stringify(lane.models)} error=${lane.error ?? "none"}`,
+    "gate (j-d) a stale config agents.coder block leaves code-engineer-junior unaffected (plugin default model + guarded tools)",
+    lane.outcome === "denied" && lane.models.includes("code-engineer-junior") && !lane.models.includes("simple"),
+    `code-engineer-junior outcome=${lane.outcome} models=${JSON.stringify(lane.models)} error=${lane.error ?? "none"}`,
+  )
+  const seniorLane = await probeAgentDispatch(ctx, "code-engineer-senior")
+  push(
+    "gate (j-d) a stale config agents.coder block leaves code-engineer-senior unaffected (plugin default model + guarded tools)",
+    seniorLane.outcome === "denied" && seniorLane.models.includes("code-engineer-senior") && !seniorLane.models.includes("simple"),
+    `code-engineer-senior outcome=${seniorLane.outcome} models=${JSON.stringify(seniorLane.models)} error=${seniorLane.error ?? "none"}`,
   )
   const stale = await probeAgentDispatch(ctx, "coder")
   push(
@@ -1368,16 +1394,30 @@ async function proveGateJReload1(
   )
 }
 
-/** (b) After reload with an explicit agents.code-engineer override. */
+/** (b) After reload with an explicit agents.code-engineer-junior override. */
 async function proveGateJPrecedence(
   ctx: MainContext,
   push: (name: string, pass: boolean, detail: string) => void,
 ): Promise<void> {
-  const lane = await probeAgentDispatch(ctx, "code-engineer")
+  const lane = await probeAgentDispatch(ctx, "code-engineer-junior")
   push(
-    "gate (j-b) V2 precedence incl. the coding lane: a config agents.code-engineer block wins over the plugin registration",
-    lane.outcome === "completed" && lane.models.includes("simple") && !lane.models.includes("code-engineer"),
-    `code-engineer outcome=${lane.outcome} models=${JSON.stringify(lane.models)} error=${lane.error ?? "none"}`,
+    "gate (j-b) V2 precedence incl. the coding lane: a config agents.code-engineer-junior block wins over the plugin registration",
+    lane.outcome === "completed" && lane.models.includes("simple") && !lane.models.includes("code-engineer-junior"),
+    `code-engineer-junior outcome=${lane.outcome} models=${JSON.stringify(lane.models)} error=${lane.error ?? "none"}`,
+  )
+  const senior = await probeAgentDispatch(ctx, "code-engineer-senior")
+  push(
+    "gate (j-b) V2 precedence incl. the coding lane: a config agents.code-engineer-senior block wins over the plugin registration",
+    senior.outcome === "completed" && senior.models.includes("simple") && !senior.models.includes("code-engineer-senior"),
+    `code-engineer-senior outcome=${senior.outcome} models=${JSON.stringify(senior.models)} error=${senior.error ?? "none"}`,
+  )
+  // The retired unsplit `agents.code-engineer` key survives only as an inert
+  // user agent — it never serves the registered seat's model.
+  const retired = await probeAgentDispatch(ctx, "code-engineer")
+  push(
+    "gate (j-d) the retired agents.code-engineer key is an inert user agent, never the registered seat",
+    retired.models.includes("simple") && !retired.models.includes("code-engineer-junior"),
+    `retired outcome=${retired.outcome} models=${JSON.stringify(retired.models)}`,
   )
 }
 

@@ -22,8 +22,8 @@ function jobSpec(overrides: Partial<Extract<JournalRecord, { kind: "job-spec" }>
   return {
     v: 1,
     kind: "job-spec",
-    role: "code-engineer",
-    agent_name: "code-engineer",
+    role: "code-engineer-junior",
+    agent_name: "code-engineer-junior",
     model_chain: ["opencode/glm-5.3"],
     prompt: "do the work",
     parent_id: PARENT_ID,

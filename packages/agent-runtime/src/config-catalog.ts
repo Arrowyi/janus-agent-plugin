@@ -2,13 +2,12 @@ import {
   CONFIG_MODES,
   CONFIG_ROLES,
   CONFIG_TIERS,
+  CONTEXT_WATERMARK_DEFAULTS,
   COST_GUARD_USD_DEFAULT,
   JanusPluginConfigSchema,
   MODEL_DEFAULTS,
   TEAM_CAPS_DEFAULTS,
-  TIER_MODEL_DEFAULTS,
   TIER_ROLE_CAPS_DEFAULTS,
-  TWO_TIER_ROLES,
   type ModelRole,
 } from "./plugin-config.ts"
 
@@ -19,13 +18,6 @@ import {
  * can never diverge from the effective runtime configuration.
  */
 const RESOLVED_DEFAULTS = JanusPluginConfigSchema.parse({}) as Record<string, unknown>
-
-function tierModelDefaultsNote(): string {
-  const entries = CONFIG_TIERS.flatMap((tier) =>
-    Object.entries(TIER_MODEL_DEFAULTS[tier] ?? {}).map(([role, model]) => `${tier}.${role} = ${model}`),
-  )
-  return entries.length > 0 ? entries.join("、") : "(无)"
-}
 
 /**
  * The user-facing catalog of every janus-agent config field: what it is,
@@ -111,16 +103,20 @@ export const ROLE_INFO: readonly RoleInfo[] = [
   { role: "consultant", label: "咨询团队入口（选型/核实/路线/研究/指南）", hasEnabled: false },
   { role: "architect", label: "设计入口，写 design.md（不可派发）", hasEnabled: true },
   { role: "tech-lead", label: "研发技术主控（计划制定与里程碑调度）", hasEnabled: true },
-  { role: "code-engineer", label: "双档编码执行叶节点（fast/standard 两档）", hasEnabled: true },
+  { role: "code-engineer-junior", label: "初级编码执行叶节点（L1/L2、机械改动、一次性探针）", hasEnabled: true },
+  { role: "code-engineer-senior", label: "高级编码执行叶节点（L3 核心逻辑与红绿测试）", hasEnabled: true },
   { role: "solution-reviewer", label: "架构事前验尸与方案/计划/diff 独立审查", hasEnabled: true },
   { role: "author", label: "文档团队入口（可派发）", hasEnabled: true },
   { role: "common-explorer", label: "共享检索（只读）", hasEnabled: true },
   { role: "consultant-analyst", label: "咨询解读专家", hasEnabled: true },
   { role: "consultant-critic", label: "反证与计划稳健性审查", hasEnabled: true },
   { role: "consultant-auditor", label: "来源影响与独立性审计", hasEnabled: true },
-  { role: "code-reviewer", label: "逐里程碑补丁（patch）独立审查", hasEnabled: true },
-  { role: "author-writer", label: "文档正文唯一执笔人（fast/standard 两档）", hasEnabled: true },
-  { role: "author-reviewer", label: "文档独立审稿（分阶段、不改文件、可联网核实来源，fast/standard 两档）", hasEnabled: true },
+  { role: "code-reviewer-junior", label: "初级逐里程碑补丁（patch）独立审查", hasEnabled: true },
+  { role: "code-reviewer-senior", label: "高级逐里程碑补丁（patch）独立审查", hasEnabled: true },
+  { role: "author-writer-junior", label: "初级文档执笔（D0/D1 小幅维护）", hasEnabled: true },
+  { role: "author-writer-senior", label: "高级文档正文唯一执笔人", hasEnabled: true },
+  { role: "author-reviewer-junior", label: "初级文档冷读审稿（reader 阶段）", hasEnabled: true },
+  { role: "author-reviewer-senior", label: "高级文档独立审稿（分阶段、不改文件、可联网核实来源）", hasEnabled: true },
 ]
 
 const ROLE_CAP_KEYS = Object.keys(TIER_ROLE_CAPS_DEFAULTS.fast)
@@ -184,21 +180,21 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
     group: "routing",
     type: "model",
     summary: "某模式下某角色的模型：mode_models > tier_models > <role>_model > 默认（只作用于派发出去的会话）",
-    example: "mode_models.design.code-reviewer = provider/strong-reviewer",
+    example: "mode_models.design.code-reviewer-junior = provider/strong-reviewer",
   },
   {
     key: "tier_models",
     group: "routing",
     type: "object",
     summary: "按深度档位（fast/standard/deep）为角色指定模型",
-    defaultNote: `出厂档位默认 ${tierModelDefaultsNote()}，排在 <role>_model 之后；未列出的档位与角色回落 <role>_model 的标量默认`,
+    defaultNote: "没有出厂档位默认；未配置时每个角色回落到自己的 <role>_model 或单模型默认",
   },
   {
     key: "tier_models.<tier>.<role>",
     group: "routing",
     type: "model",
-    summary: `某档位下某角色的模型（只作用于派发出去的会话）。${TWO_TIER_ROLES.join("、")} 只有 fast/standard 两档，不接受 deep；设置 <role>_model 会盖掉出厂的档位默认，两档要分开配置请写 tier_models`,
-    example: "tier_models.deep.code-engineer = provider/strong-coding",
+    summary: "某档位下某角色的模型（只作用于派发出去的会话）；显式的 tier_models 条目优先于 <role>_model，仅当没有匹配的档位条目时才用 <role>_model",
+    example: "tier_models.deep.code-engineer-senior = provider/strong-coding",
   },
   {
     key: "model_prompts",
@@ -235,6 +231,37 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
     seedParent: { key: "team_caps", value: TEAM_CAPS_DEFAULTS },
   })),
   {
+    key: "context_watermark",
+    group: "team",
+    type: "object",
+    default: CONTEXT_WATERMARK_DEFAULTS,
+    summary: "调用方上下文水位：告警阈值与 code-engineer 硬上限（三个子项可分别覆盖）",
+  },
+  {
+    key: "context_watermark.enabled",
+    group: "team",
+    type: "boolean",
+    default: CONTEXT_WATERMARK_DEFAULTS.enabled,
+    summary: "是否启用上下文水位；false = 不再输出 [context-watermark] 标记，也不再拦截 code-engineer 派发",
+    seedParent: { key: "context_watermark", value: CONTEXT_WATERMARK_DEFAULTS },
+  },
+  {
+    key: "context_watermark.warn_tokens",
+    group: "team",
+    type: "integer",
+    default: CONTEXT_WATERMARK_DEFAULTS.warn_tokens,
+    summary: "告警阈值（token）：上下文达到即在返回里追加 [context-watermark] 标记（正整数，须小于 hard_ceiling_tokens）",
+    seedParent: { key: "context_watermark", value: CONTEXT_WATERMARK_DEFAULTS },
+  },
+  {
+    key: "context_watermark.hard_ceiling_tokens",
+    group: "team",
+    type: "integer",
+    default: CONTEXT_WATERMARK_DEFAULTS.hard_ceiling_tokens,
+    summary: "code-engineer 派发硬上限（token）：达到即拒绝并要求先做检查点（正整数，须大于 warn_tokens）",
+    seedParent: { key: "context_watermark", value: CONTEXT_WATERMARK_DEFAULTS },
+  },
+  {
     key: "tier_role_caps",
     group: "team",
     type: "object",
@@ -264,21 +291,21 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
     group: "team",
     type: "number",
     default: 200,
-    summary: "code-engineer 与 author-writer 两个执行/写手叶的步数上限（失控后备闸，正整数）",
+    summary: "两个编码席位与两个文档写手席位的步数上限（失控后备闸，正整数）",
   },
   {
     key: "writer_docs_roots",
     group: "writer",
     type: "string[]",
     default: ["userdoc"],
-    summary: "author-writer 可写入的项目相对目录；[] = 只读回退（写手只返回正文）",
+    summary: "作者写手席位可写入的项目相对目录；[] = 只读回退（写手只返回正文）",
     example: "docs, userdoc/guides",
   },
   {
     key: "writer_delegate_agent",
     group: "writer",
     type: "string",
-    summary: "改用宿主提供的写手 agent；设置后不再注册内置 author-writer",
+    summary: "改用宿主提供的写手 agent；设置后不再注册两个内置作者写手席位",
   },
   {
     key: "writer_delegate_model",
@@ -401,9 +428,6 @@ export function fieldDefault(resolved: ResolvedField): unknown {
   if (path[0] === "tier_role_caps" && path.length === 3) {
     const tier = TIER_ROLE_CAPS_DEFAULTS[path[1] as keyof typeof TIER_ROLE_CAPS_DEFAULTS]
     return tier?.[path[2] as keyof typeof tier]
-  }
-  if (path[0] === "tier_models" && path.length === 3) {
-    return TIER_MODEL_DEFAULTS[path[1] as keyof typeof TIER_MODEL_DEFAULTS]?.[path[2] as ModelRole]
   }
   return undefined
 }

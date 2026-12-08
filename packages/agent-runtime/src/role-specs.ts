@@ -1,36 +1,40 @@
 import { createHash } from "node:crypto"
-import { realpathSync } from "node:fs"
+import { mkdirSync, realpathSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
 
 import { normalizeWriterDocsRoots, type JanusPluginConfig } from "./plugin-config.ts"
 
 /**
- * Single owner of the host-neutral role vocabulary: the 15 role keys and
+ * Single owner of the host-neutral role vocabulary: the 19 role keys and
  * descriptions, the shared rule constants consumed by the permission compiler,
  * every XDG state-dir resolver, and the expressive `RoleCapabilityIntent` model
- * that mirrors the design record's 15-role permission matrix. Hosts translate
+ * that mirrors the design record's 19-role permission matrix. Hosts translate
  * the intent into their own ordered permission rules; nothing here references a
  * specific host.
  */
 
-/** The 15 registered roles, in family order (primaries, then leaves). */
+/** The 19 registered roles, in family order (primaries, then leaves). */
 export const AGENT_ROLES = [
   "janus",
   "simple",
   "consultant",
   "architect",
   "tech-lead",
-  "code-engineer",
+  "code-engineer-junior",
+  "code-engineer-senior",
   "author",
-  "author-writer",
-  "author-reviewer",
+  "author-writer-junior",
+  "author-writer-senior",
+  "author-reviewer-junior",
+  "author-reviewer-senior",
   "common-explorer",
   "consultant-analyst",
   "consultant-critic",
   "consultant-auditor",
   "solution-reviewer",
-  "code-reviewer",
+  "code-reviewer-junior",
+  "code-reviewer-senior",
 ] as const
 
 export type AgentRoleKey = (typeof AGENT_ROLES)[number]
@@ -47,38 +51,50 @@ export const CONSULTANT_CRITIC_DESCRIPTION =
 export const CONSULTANT_AUDITOR_DESCRIPTION =
   "Consultation team source-intent specialist. Audits user reviews, promotional claims, and purportedly independent third-party material when sponsorship, coordination, or provenance is relevant or uncertain; reports observable signals and missing evidence rather than assuming clean."
 
-export const CODE_REVIEWER_DESCRIPTION =
-  "R&D team's per-milestone reviewer: independently reviews each completed milestone's git diff patch (code_plan_review) against the accepted design record, the plan.md baseline, and the code-engineer's actual verification output; reports only correctness-affecting problems."
+export const CODE_REVIEWER_JUNIOR_DESCRIPTION =
+  "R&D team's junior per-milestone reviewer: independently reviews a junior code-engineer milestone's git diff patch (code_plan_review) against the accepted design record, the plan.md baseline, and the actual verification output; reports only correctness-affecting problems. Read-only leaf."
 
-export const AUTHOR_WRITER_DESCRIPTION =
-  "Documentation team's scoped-write author executor and the sole author of reader-facing prose. Produces the pre-approval writing blueprint, drafts and maintains approved document files under the configured writer roots, and runs coherence and editorial passes; targeted web lookups with a source ledger only — no shell, no dispatch, no memory."
+export const CODE_REVIEWER_SENIOR_DESCRIPTION =
+  "R&D team's senior per-milestone reviewer: independently reviews a senior code-engineer milestone's git diff patch (code_plan_review) against the accepted design record, the plan.md baseline, and the actual verification output; reports only correctness-affecting problems. Read-only leaf."
 
-export const AUTHOR_REVIEWER_DESCRIPTION =
-  "Documentation team's independent read-only reviewer, dispatched by the author after the writer's draft: checks facts, source symbols, and paths against the source ledger and current source, alignment with the brief's outline, audience, and section goals, and human readability including first-use term explanations. Returns a structured report; budgeted web lookups only — no shell, no dispatch, no edits."
+export const AUTHOR_WRITER_JUNIOR_DESCRIPTION =
+  "Documentation team's junior scoped-write author executor and the sole author of reader-facing prose for D0/D1 maintenance. Produces small drafts and maintenance edits under the configured writer roots; targeted web lookups with a source ledger only — no shell, no dispatch, no memory."
+
+export const AUTHOR_WRITER_SENIOR_DESCRIPTION =
+  "Documentation team's senior scoped-write author executor and the sole author of reader-facing prose. Produces the pre-approval writing blueprint, drafts and maintains approved document files under the configured writer roots, and runs coherence and editorial passes; targeted web lookups with a source ledger only — no shell, no dispatch, no memory."
+
+export const AUTHOR_REVIEWER_JUNIOR_DESCRIPTION =
+  "Documentation team's junior independent read-only reviewer for the `reader` cold-read stage: checks whether a newcomer can follow the text and which terms arrive unexplained. Returns a structured report; no edits, no shell, no dispatch."
+
+export const AUTHOR_REVIEWER_SENIOR_DESCRIPTION =
+  "Documentation team's senior independent read-only reviewer, dispatched by the author after the writer's draft: checks facts, source symbols, and paths against the source ledger and current source, alignment with the brief's outline, audience, and section goals, and human readability including first-use term explanations. Returns a structured report; budgeted web lookups only — no shell, no dispatch, no edits."
 
 export const SIMPLE_DESCRIPTION =
   "Economical quick-answer entry (DeepSeek V4.1-Flash by default) for low-risk facts, concepts, and simple how-to. A leaf: never dispatches; escalates multi-source/contested questions to the consultant, architecture questions to the architect, coding to the tech-lead, documents to the author, and general questions to janus."
 
-export const CODE_ENGINEER_DESCRIPTION =
-  "Dual-tier coding execution leaf. The tech-lead dispatches its milestones at both tiers; the four primary hubs (janus, consultant, architect, author) also dispatch it at tier \"fast\" for zero-persistent-change probes and executable tests. At tier \"standard\" (Senior Code Engineer) it writes L3 core logic — concurrency, idempotency, transaction boundaries, auth, money, data deletion or migration — and its red-green failing-test proofs; at tier \"fast\" (Junior Code Engineer) it implements spec-complete modules, unit tests, batch mechanical coding, and one-off probes from a settled spec. A leaf: never dispatches; runs the project's own compile/typecheck/lint/test commands to green before returning; stops and reports up on anything ambiguous, judgment-heavy, debugging, protocol-precision, unplanned cross-module, or security-sensitive — never attempts them."
+export const CODE_ENGINEER_JUNIOR_DESCRIPTION =
+  "Junior coding execution leaf (Junior Code Engineer). The tech-lead dispatches L1/L2 milestones here; the four primary hubs (janus, consultant, architect, author) also dispatch it for zero-persistent-change probes and executable tests. It implements spec-complete modules, unit tests from a scenario checklist, batch mechanical coding, CRUD/schema/glue code, and one-off probes from a settled spec. A leaf: never dispatches; runs the project's own compile/typecheck/lint/test commands to green before returning; stops and reports up on anything ambiguous, judgment-heavy, debugging, protocol-precision, unplanned cross-module, or security-sensitive — never attempts them."
+
+export const CODE_ENGINEER_SENIOR_DESCRIPTION =
+  "Senior coding execution leaf (Senior Code Engineer). The tech-lead dispatches L3 milestones here: concurrency, idempotency, replay, transaction boundaries, auth, money, data deletion or migration, encryption, and its red-green failing-test proofs. A leaf: never dispatches; runs the project's own compile/typecheck/lint/test commands to green before returning; stops and reports up when the spec conflicts with reality or the fix needs files outside the confirmed paths."
 
 export const TECH_LEAD_DESCRIPTION =
-  "R&D team's thin controller (Tech Lead): reads an accepted design.md 100% read-only or starts from the raw requirement, writes plan.md beside the record, and schedules its milestones to completion in fresh code-engineer and reviewer sessions — it never writes business code itself. Routes L1/L2 milestones to the code-engineer's fast tier and L3 core logic to the standard tier, builds the tree-snapshot baselines and review patches, guards AGENTS.md/CLAUDE.md and the confirmed paths, and escalates one-way design deviations back to the architect."
+  "R&D team's thin controller (Tech Lead): reads an accepted design.md 100% read-only or starts from the raw requirement, writes plan.md beside the record, and schedules its milestones to completion in fresh code-engineer and reviewer sessions — it never writes business code itself. Routes L1/L2 milestones to code-engineer-junior and L3 core logic to code-engineer-senior, builds the tree-snapshot baselines and review patches, guards AGENTS.md/CLAUDE.md and the confirmed paths, and escalates one-way design deviations back to the architect."
 
 export const SOLUTION_REVIEWER_DESCRIPTION =
   "R&D team's independent solution reviewer with exactly three duties: a one-way design pre-mortem for the architect, Stage-1 plan review of the tech-lead's plan.md, and Stage-2 final review of the whole task's integrated patch; reports only correctness-affecting problems. Read-only leaf: never edits, never dispatches, never audits web sources."
 
 export const ARCHITECT_DESCRIPTION =
-  "R&D team's solution and architecture entry, starting from a one-sentence requirement: runs brainstorming ⇄ convergence ⇄ system/module design with the user, dispatches common-explorer for research, sends one-way decisions to the solution-reviewer for a design pre-mortem, and dispatches code-engineer at tier \"fast\" for zero-persistent-change probes that confirm a design claim by running it. Sole author of `design.md`; the tech-lead plans and the code-engineer implements, with the record 100% read-only."
+  "R&D team's solution and architecture entry, starting from a one-sentence requirement: runs brainstorming ⇄ convergence ⇄ system/module design with the user, dispatches common-explorer for research, sends one-way decisions to the solution-reviewer for a design pre-mortem, and dispatches code-engineer-junior for zero-persistent-change probes that confirm a design claim by running it. Sole author of `design.md`; the tech-lead plans and the code-engineer implements, with the record 100% read-only."
 
 export const AUTHOR_DESCRIPTION =
-  "Documentation team's editor-in-chief entry: owns doc-mode profiles (tutorial / architecture / explanation), the outline approval gate, the author brief, verification of load-bearing claims, and publishing. Dispatches author-writer for prose and code-engineer for executable verification; reviews the writer's diff and reuses writer sessions."
+  "Documentation team's editor-in-chief entry: owns doc-mode profiles (tutorial / architecture / explanation), the outline approval gate, the author brief, verification of load-bearing claims, and publishing. Dispatches author-writer-junior/author-writer-senior for prose and code-engineer-junior for executable verification; reviews the writer's diff and reuses writer sessions."
 
 export const JANUS_DESCRIPTION =
-  "Daily-driver primary and default entry point. Handles general questions, light tasks, and routing: sends quick answers to simple, evidence work to consultant, architecture work to architect, coding to the tech-lead, durable documents to author, and zero-persistent-change probes and spot tests to code-engineer at tier \"fast\". Does not do deep research or heavy coding itself."
+  "Daily-driver primary and default entry point. Handles general questions, light tasks, and routing: sends quick answers to simple, evidence work to consultant, architecture work to architect, coding to the tech-lead, durable documents to author, and zero-persistent-change probes and spot tests to code-engineer-junior. Does not do deep research or heavy coding itself."
 
 export const CONSULTANT_DESCRIPTION =
-  "Consultation team's evidence and decision entry for consultation requests: owns intake, evidence, synthesis, memory, and delivery for select, verify, roadmap, research, and guide requests, hands design work to the architect and durable documents to the author, and dispatches code-engineer at tier \"fast\" for one-off executable probes and tests that leave no persistent file change."
+  "Consultation team's evidence and decision entry for consultation requests: owns intake, evidence, synthesis, memory, and delivery for select, verify, roadmap, research, and guide requests, hands design work to the architect and durable documents to the author, and dispatches code-engineer-junior for one-off executable probes and tests that leave no persistent file change."
 
 /** Description per role, keyed by the canonical host-neutral role name. */
 export const ROLE_DESCRIPTIONS: Record<AgentRoleKey, string> = {
@@ -87,16 +103,20 @@ export const ROLE_DESCRIPTIONS: Record<AgentRoleKey, string> = {
   consultant: CONSULTANT_DESCRIPTION,
   architect: ARCHITECT_DESCRIPTION,
   "tech-lead": TECH_LEAD_DESCRIPTION,
-  "code-engineer": CODE_ENGINEER_DESCRIPTION,
+  "code-engineer-junior": CODE_ENGINEER_JUNIOR_DESCRIPTION,
+  "code-engineer-senior": CODE_ENGINEER_SENIOR_DESCRIPTION,
   author: AUTHOR_DESCRIPTION,
-  "author-writer": AUTHOR_WRITER_DESCRIPTION,
-  "author-reviewer": AUTHOR_REVIEWER_DESCRIPTION,
+  "author-writer-junior": AUTHOR_WRITER_JUNIOR_DESCRIPTION,
+  "author-writer-senior": AUTHOR_WRITER_SENIOR_DESCRIPTION,
+  "author-reviewer-junior": AUTHOR_REVIEWER_JUNIOR_DESCRIPTION,
+  "author-reviewer-senior": AUTHOR_REVIEWER_SENIOR_DESCRIPTION,
   "common-explorer": COMMON_EXPLORER_DESCRIPTION,
   "consultant-analyst": CONSULTANT_ANALYST_DESCRIPTION,
   "consultant-critic": CONSULTANT_CRITIC_DESCRIPTION,
   "consultant-auditor": CONSULTANT_AUDITOR_DESCRIPTION,
   "solution-reviewer": SOLUTION_REVIEWER_DESCRIPTION,
-  "code-reviewer": CODE_REVIEWER_DESCRIPTION,
+  "code-reviewer-junior": CODE_REVIEWER_JUNIOR_DESCRIPTION,
+  "code-reviewer-senior": CODE_REVIEWER_SENIOR_DESCRIPTION,
 }
 
 export const READONLY_BASH_RULES: Record<string, "allow"> = {
@@ -284,6 +304,123 @@ export function computeProjectId(directory: string): string {
   return `${base}-${hash}`
 }
 
+/** A role's registration descriptor: the config-owned name + enabled gate. */
+export interface RoleRegistration {
+  readonly role: AgentRoleKey
+  readonly agentName: string
+  readonly enabled: boolean
+  readonly mode: "primary" | "all" | "subagent"
+  readonly steps?: number
+}
+
+/** The role-group predicates over the 19-role single-model vocabulary. */
+export function isCodeEngineerRole(role: AgentRoleKey): boolean {
+  return role === "code-engineer-junior" || role === "code-engineer-senior"
+}
+
+export function isCodeReviewerRole(role: AgentRoleKey): boolean {
+  return role === "code-reviewer-junior" || role === "code-reviewer-senior"
+}
+
+export function isAuthorWriterRole(role: AgentRoleKey): boolean {
+  return role === "author-writer-junior" || role === "author-writer-senior"
+}
+
+export function isAuthorReviewerRole(role: AgentRoleKey): boolean {
+  return role === "author-reviewer-junior" || role === "author-reviewer-senior"
+}
+
+/**
+ * The registration table: every role's config-owned agent name, enabled gate,
+ * serving mode, and optional step cap, in family order. The single owner of
+ * which agents the plugin registers; hosts iterate it to build definitions.
+ */
+export function resolveRoleRegistrations(pluginConfig: JanusPluginConfig): RoleRegistration[] {
+  const writerDisabledByDelegate = pluginConfig.writer_delegate_agent !== undefined
+  return [
+    { role: "janus", agentName: pluginConfig.janus_agent, enabled: pluginConfig.janus_enabled, mode: "all" },
+    { role: "simple", agentName: pluginConfig.simple_agent, enabled: pluginConfig.simple_enabled, mode: "all" },
+    { role: "consultant", agentName: pluginConfig.consultant_agent, enabled: true, mode: "primary" },
+    { role: "architect", agentName: pluginConfig.architect_agent, enabled: pluginConfig.architect_enabled, mode: "primary" },
+    { role: "tech-lead", agentName: pluginConfig.tech_lead_agent, enabled: pluginConfig.tech_lead_enabled, mode: "all" },
+    { role: "code-engineer-junior", agentName: pluginConfig.code_engineer_junior_agent, enabled: pluginConfig.code_engineer_junior_enabled, mode: "subagent", steps: pluginConfig.subagent_steps },
+    { role: "code-engineer-senior", agentName: pluginConfig.code_engineer_senior_agent, enabled: pluginConfig.code_engineer_senior_enabled, mode: "subagent", steps: pluginConfig.subagent_steps },
+    { role: "author", agentName: pluginConfig.author_agent, enabled: pluginConfig.author_enabled, mode: "primary" },
+    {
+      role: "author-writer-junior",
+      agentName: pluginConfig.author_writer_junior_agent,
+      enabled: pluginConfig.author_writer_junior_enabled && !writerDisabledByDelegate,
+      mode: "subagent",
+      steps: pluginConfig.subagent_steps,
+    },
+    {
+      role: "author-writer-senior",
+      agentName: pluginConfig.author_writer_senior_agent,
+      enabled: pluginConfig.author_writer_senior_enabled && !writerDisabledByDelegate,
+      mode: "subagent",
+      steps: pluginConfig.subagent_steps,
+    },
+    { role: "author-reviewer-junior", agentName: pluginConfig.author_reviewer_junior_agent, enabled: pluginConfig.author_reviewer_junior_enabled, mode: "subagent" },
+    { role: "author-reviewer-senior", agentName: pluginConfig.author_reviewer_senior_agent, enabled: pluginConfig.author_reviewer_senior_enabled, mode: "subagent" },
+    { role: "common-explorer", agentName: pluginConfig.common_explorer_agent, enabled: pluginConfig.common_explorer_enabled, mode: "subagent" },
+    { role: "consultant-analyst", agentName: pluginConfig.consultant_analyst_agent, enabled: pluginConfig.consultant_analyst_enabled, mode: "subagent" },
+    { role: "consultant-critic", agentName: pluginConfig.consultant_critic_agent, enabled: pluginConfig.consultant_critic_enabled, mode: "subagent" },
+    { role: "consultant-auditor", agentName: pluginConfig.consultant_auditor_agent, enabled: pluginConfig.consultant_auditor_enabled, mode: "subagent" },
+    { role: "solution-reviewer", agentName: pluginConfig.solution_reviewer_agent, enabled: pluginConfig.solution_reviewer_enabled, mode: "subagent" },
+    { role: "code-reviewer-junior", agentName: pluginConfig.code_reviewer_junior_agent, enabled: pluginConfig.code_reviewer_junior_enabled, mode: "subagent" },
+    { role: "code-reviewer-senior", agentName: pluginConfig.code_reviewer_senior_agent, enabled: pluginConfig.code_reviewer_senior_enabled, mode: "subagent" },
+  ]
+}
+
+/**
+ * Map each configured agent name back to its canonical role. The agent name is
+ * config-owned (`<role>_agent`), so a dynamic context hook resolves a serving
+ * agent to its role through this map instead of hardcoding a second list.
+ *
+ * `resolveRoleTarget` is the authoritative role→agent-name resolver. Every role
+ * except the two `author-writer` seats serves `config.<role>_agent`, all of
+ * which are in the registration table. A configured `writer_delegate_agent`
+ * replaces both bundled author-writer seats at dispatch time
+ * (`resolveRoleTarget` returns it and the session adapter serves that exact
+ * name), yet it is not a registration entry — so it is mapped to
+ * `author-writer-senior` here explicitly, or the delegated writer would run
+ * with no dynamic leaf pruning.
+ */
+export function resolveAgentRoleMap(pluginConfig: JanusPluginConfig): Map<string, AgentRoleKey> {
+  const roleByAgent = new Map(resolveRoleRegistrations(pluginConfig).map((registration) => [registration.agentName, registration.role]))
+  if (pluginConfig.writer_delegate_agent !== undefined) {
+    roleByAgent.set(pluginConfig.writer_delegate_agent, "author-writer-senior")
+  }
+  return roleByAgent
+}
+
+/**
+ * Create the plugin-owned business-state directories once during setup. Each
+ * `mkdir` is non-fatal: the permission still ships, and a genuinely unwritable
+ * directory surfaces later as a tool-level error rather than a load failure.
+ * The ledger directory is project-scoped (`<ledgerStateDir>/<projectId>`), the
+ * same path the consultant's grant and the runtime binding name.
+ */
+export function ensureStateDirs(
+  pluginConfig: JanusPluginConfig,
+  env: NodeJS.ProcessEnv,
+  directory: string,
+): void {
+  const dirs = [
+    resolveDesignStateDir(env),
+    resolveAuthorStateDir(env),
+    join(resolveLedgerStateDir(env), computeProjectId(directory)),
+    resolveSimpleWorkspaceDir(pluginConfig, env),
+  ]
+  for (const dir of dirs) {
+    try {
+      mkdirSync(dir, { recursive: true })
+    } catch {
+      // Non-fatal: the permission pattern still ships.
+    }
+  }
+}
+
 /** The effect a host applies to a capability family resource. */
 export type CapabilityEffect = "inherit" | "allow" | "deny" | "ask"
 
@@ -430,7 +567,7 @@ const EXTERNAL_AUTHOR_READ = grant("author", "allow", "allow", "deny")
 const EXTERNAL_DESIGN_READ = grant("design", "allow", "allow", "deny")
 
 /**
- * Per-role capability intent mirroring the design record's 15-role permission
+ * Per-role capability intent mirroring the design record's 19-role permission
  * matrix cell-for-cell. The compiled effect is the contract; see
  * `role-specs.test.ts` for the row-by-row assertions.
  */
@@ -466,7 +603,7 @@ export const ROLE_CAPABILITY_INTENTS: Record<AgentRoleKey, RoleCapabilityIntent>
     webfetch: "allow",
     dispatch: "deny",
   }),
-  "code-engineer": intent({
+  "code-engineer-junior": intent({
     workspaceEdit: scope("allow"),
     external: { effect: "deny", grants: [grant("shared-tmpdir", "allow", "allow", "allow")] },
     shell: scope("allow", literalRules(CODE_ENGINEER_BASH_DENY_RULES)),
@@ -474,7 +611,15 @@ export const ROLE_CAPABILITY_INTENTS: Record<AgentRoleKey, RoleCapabilityIntent>
     dispatch: "deny",
     memory: "deny",
   }),
-  "author-writer": intent({
+  "code-engineer-senior": intent({
+    workspaceEdit: scope("allow"),
+    external: { effect: "deny", grants: [grant("shared-tmpdir", "allow", "allow", "allow")] },
+    shell: scope("allow", literalRules(CODE_ENGINEER_BASH_DENY_RULES)),
+    subagent: "deny",
+    dispatch: "deny",
+    memory: "deny",
+  }),
+  "author-writer-junior": intent({
     workspaceEdit: scope("deny", [dirRule("writer-roots", "allow")]),
     external: { effect: "deny", grants: [EXTERNAL_AUTHOR_READ] },
     shell: scope("deny"),
@@ -483,7 +628,20 @@ export const ROLE_CAPABILITY_INTENTS: Record<AgentRoleKey, RoleCapabilityIntent>
     dispatch: "deny",
     memory: "deny",
   }),
-  "author-reviewer": intent({
+  "author-writer-senior": intent({
+    workspaceEdit: scope("deny", [dirRule("writer-roots", "allow")]),
+    external: { effect: "deny", grants: [EXTERNAL_AUTHOR_READ] },
+    shell: scope("deny"),
+    subagent: "deny",
+    webfetch: "allow",
+    dispatch: "deny",
+    memory: "deny",
+  }),
+  "author-reviewer-junior": intent({
+    ...READ_ONLY_LEAF,
+    external: { effect: "deny", grants: [EXTERNAL_AUTHOR_READ, EXTERNAL_DESIGN_READ] },
+  }),
+  "author-reviewer-senior": intent({
     ...READ_ONLY_LEAF,
     external: { effect: "deny", grants: [EXTERNAL_AUTHOR_READ, EXTERNAL_DESIGN_READ] },
   }),
@@ -495,7 +653,11 @@ export const ROLE_CAPABILITY_INTENTS: Record<AgentRoleKey, RoleCapabilityIntent>
     ...READ_ONLY_LEAF,
     external: { effect: "deny", grants: [EXTERNAL_DESIGN_READ] },
   }),
-  "code-reviewer": intent({
+  "code-reviewer-junior": intent({
+    ...READ_ONLY_LEAF,
+    external: { effect: "deny", grants: [EXTERNAL_DESIGN_READ] },
+  }),
+  "code-reviewer-senior": intent({
     ...READ_ONLY_LEAF,
     external: { effect: "deny", grants: [EXTERNAL_DESIGN_READ] },
   }),

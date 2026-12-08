@@ -14,9 +14,9 @@ import { stripJsonc } from "./jsonc.ts"
 import {
   CONFIG_ROLES,
   JanusPluginConfigSchema,
-  TIER_MODEL_DEFAULTS,
-  formatZodError,
   normalizeWriterDocsRoots,
+  parsePluginConfig,
+  resolveContextWatermarkConfig,
   resolveCostGuardUsd,
   resolvePluginConfigPath,
   resolveRoleModel,
@@ -99,16 +99,16 @@ export function validateConfigText(text: string): ValidationResult {
   if (!isRecord(parsed)) {
     return { raw: undefined, config: undefined, errors: ["配置文件顶层必须是一个对象 {…}"] }
   }
-  const result = JanusPluginConfigSchema.safeParse(parsed)
-  if (!result.success) {
-    return { raw: parsed, config: undefined, errors: [`schema 校验失败:\n${formatZodError(result.error)}`] }
+  const result = parsePluginConfig(parsed)
+  if (!result.ok) {
+    return { raw: parsed, config: undefined, errors: [`schema 校验失败:\n${result.errors.join("\n")}`] }
   }
   try {
-    normalizeWriterDocsRoots(result.data.writer_docs_roots)
+    normalizeWriterDocsRoots(result.config.writer_docs_roots)
   } catch (e) {
     return { raw: parsed, config: undefined, errors: [e instanceof Error ? e.message : String(e)] }
   }
-  return { raw: parsed, config: result.data, errors: [] }
+  return { raw: parsed, config: result.config, errors: [] }
 }
 
 export async function readConfigState(env: NodeJS.ProcessEnv): Promise<ConfigState> {
@@ -362,8 +362,9 @@ export function effectiveValue(state: ConfigState, path: readonly string[]): Eff
   let value: unknown
   if (top === "team_caps") value = getAtPath(resolveTeamCaps(config), path.slice(1))
   else if (top === "tier_role_caps") value = getAtPath(resolveTierRoleCaps(config), path.slice(1))
+  else if (top === "context_watermark") value = getAtPath(resolveContextWatermarkConfig(config), path.slice(1))
   else if (top === "cost_guard_provider_usd") value = resolveCostGuardUsd(config)
-  else if (top === "tier_models") value = getAtPath(config.tier_models, path.slice(1)) ?? getAtPath(TIER_MODEL_DEFAULTS, path.slice(1))
+  else if (top === "tier_models") value = getAtPath(config.tier_models, path.slice(1))
   else value = getAtPath(config, path)
   return { value, source: value === undefined ? "unset" : "default" }
 }

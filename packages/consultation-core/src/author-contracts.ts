@@ -15,9 +15,9 @@ export type AuthorVerification = z.infer<typeof AuthorVerificationSchema>
 export const AuthorLevelSchema = z.enum(["D0", "D1", "D2", "D3"])
 export type AuthorLevel = z.infer<typeof AuthorLevelSchema>
 
-// author-writer and author-reviewer are two-tier seats.
-export const AuthorSeatTierSchema = z.enum(["fast", "standard"])
-export type AuthorSeatTier = z.infer<typeof AuthorSeatTierSchema>
+// author-writer and author-reviewer each run as an explicit junior or senior seat.
+export const AuthorSeatSchema = z.enum(["junior", "senior"])
+export type AuthorSeat = z.infer<typeof AuthorSeatSchema>
 
 export const AuthorReviewStageSchema = z.enum(["outline", "unit", "reader", "final"])
 export type AuthorReviewStage = z.infer<typeof AuthorReviewStageSchema>
@@ -94,12 +94,28 @@ export const AuthorFindingDispositionSchema = z
   })
 export type AuthorFindingDisposition = z.infer<typeof AuthorFindingDispositionSchema>
 
-export const AuthorReviewRecordSchema = z.object({
-  stage: AuthorReviewStageSchema,
-  jobId: z.string().min(1),
-  tier: AuthorSeatTierSchema,
-  round: z.number().int().min(1).max(3), // the first review plus at most two revise rounds per stage
-  verdict: AuthorReviewVerdictSchema,
-  dispositions: z.array(AuthorFindingDispositionSchema).default([]),
-})
+// A brief written before the junior/senior seat split records the seat as
+// `tier`; map that shape onto `seat` on read so the durable file needs no rewrite.
+const LEGACY_REVIEW_TIER_SEATS = { fast: "junior", standard: "senior" } as const
+
+function normalizeLegacyReviewSeat(input: unknown): unknown {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return input
+  const record = input as Record<string, unknown>
+  if (record.seat !== undefined || typeof record.tier !== "string") return input
+  const { tier, ...rest } = record
+  if (tier !== "fast" && tier !== "standard") return input
+  return { ...rest, seat: LEGACY_REVIEW_TIER_SEATS[tier] }
+}
+
+export const AuthorReviewRecordSchema = z.preprocess(
+  normalizeLegacyReviewSeat,
+  z.object({
+    stage: AuthorReviewStageSchema,
+    jobId: z.string().min(1),
+    seat: AuthorSeatSchema,
+    round: z.number().int().min(1).max(3), // the first review plus at most two revise rounds per stage
+    verdict: AuthorReviewVerdictSchema,
+    dispositions: z.array(AuthorFindingDispositionSchema).default([]),
+  }),
+)
 export type AuthorReviewRecord = z.infer<typeof AuthorReviewRecordSchema>

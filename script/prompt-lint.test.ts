@@ -32,6 +32,10 @@ const DEFAULT_AGENT_BUDGET = 1500
 const AGENT_BUDGETS: Record<string, number> = {
   "consultant.md": 4500,
   "code-engineer.md": 3600,
+  // author-writer.md: the two-seat identity line (junior maintenance vs senior
+  // blueprint/D2/D3) adds a few words over the default; the writing-craft policy
+  // below stays dense.
+  "author-writer.md": 1560,
   // tech-lead.md: the milestone orchestration protocol (tree snapshots, scope
   // reconciliation, review-patch construction), the checkpoint/cold-entry
   // recovery rules, and the reviewer seat routing are dense controller

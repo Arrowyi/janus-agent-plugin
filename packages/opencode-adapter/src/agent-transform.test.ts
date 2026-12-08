@@ -8,6 +8,7 @@ import {
   ROLE_CAPABILITY_INTENTS,
   ROLE_DESCRIPTIONS,
   computeProjectId,
+  ensureStateDirs,
   type AgentRoleKey,
   type JanusPluginConfig,
 } from "@janus-agent/agent-runtime"
@@ -16,7 +17,6 @@ import {
   applyAgentDefinitions,
   buildAgentDefinitions,
   compileOpencodePermissions,
-  ensureStateDirs,
   type AgentDefinition,
   type OpenCodePermissionRule,
 } from "./agent-transform.ts"
@@ -178,7 +178,7 @@ describe("compileOpencodePermissions: simple", () => {
 
 describe("compileOpencodePermissions: code-engineer", () => {
   it("allows workspace edits, denies unlisted externals first, and allows only shared tmp scopes", () => {
-    const rules = compile("code-engineer")
+    const rules = compile("code-engineer-junior")
     expect(effect(rules, "edit", "src/a.ts")).toBe("allow")
     expect(effect(rules, "external_directory", DIR_RESOURCE("/other"))).toBe("deny")
     expect(effect(rules, "external_directory", DIR_RESOURCE("/tmp/opencode"))).toBe("allow")
@@ -198,7 +198,7 @@ describe("compileOpencodePermissions: code-engineer", () => {
 
 describe("compileOpencodePermissions: author-writer", () => {
   it("denies workspace edits except the relative writer roots, and reads but never edits the author dir", () => {
-    const rules = compile("author-writer")
+    const rules = compile("author-writer-senior")
     expect(effect(rules, "edit", "userdoc/a.md")).toBe("allow")
     expect(effect(rules, "edit", "src/a.md")).toBe("deny")
     expect(effect(rules, "external_directory", DIR_RESOURCE(AUTHOR))).toBe("allow")
@@ -212,7 +212,7 @@ describe("compileOpencodePermissions: author-writer", () => {
   })
 
   it("drops the writer-root allow when writer_docs_roots is empty (read-only fallback)", () => {
-    const rules = compile("author-writer", config({ writer_docs_roots: [] }))
+    const rules = compile("author-writer-senior", config({ writer_docs_roots: [] }))
     expect(effect(rules, "edit", "userdoc/a.md")).toBe("deny")
   })
 })
@@ -242,7 +242,7 @@ describe("compileOpencodePermissions: read-only leaves", () => {
   }
 
   it("solution-reviewer and code-reviewer add design read allow / edit deny", () => {
-    for (const role of ["solution-reviewer", "code-reviewer"] as const) {
+    for (const role of ["solution-reviewer", "code-reviewer-senior"] as const) {
       const rules = compile(role)
       expect(effect(rules, "external_directory", DIR_RESOURCE(DESIGN))).toBe("allow")
       expect(effect(rules, "read", EXTERNAL(DESIGN))).toBe("allow")
@@ -251,7 +251,7 @@ describe("compileOpencodePermissions: read-only leaves", () => {
   })
 
   it("author-reviewer adds author + design read allow / edit deny", () => {
-    const rules = compile("author-reviewer")
+    const rules = compile("author-reviewer-senior")
     for (const dir of [AUTHOR, DESIGN]) {
       expect(effect(rules, "external_directory", DIR_RESOURCE(dir))).toBe("allow")
       expect(effect(rules, "read", EXTERNAL(dir))).toBe("allow")
@@ -278,14 +278,14 @@ describe("compileOpencodePermissions: journal-dir final denies", () => {
 
 describe("compileOpencodePermissions: last-match-wins ordering", () => {
   it("a later grant overrides the earlier external baseline", () => {
-    const rules = compile("code-engineer")
+    const rules = compile("code-engineer-junior")
     const externalRules = rules.filter((r) => r.action === "external_directory")
     expect(externalRules[0]).toEqual({ action: "external_directory", resource: "*", effect: "deny" })
     expect(externalRules.at(-1)?.action).toBe("external_directory")
   })
 
   it("journal deny overrides the code-engineer workspace allow for an edit", () => {
-    const rules = compile("code-engineer")
+    const rules = compile("code-engineer-junior")
     expect(effect(rules, "edit", `${JOURNAL}/p/j.jsonl`)).toBe("deny")
   })
 })
@@ -361,7 +361,7 @@ describe("inside-worktree resource forms", () => {
 
   it("keeps an inside-worktree journal deny last and winning over workspace allows", () => {
     const env: NodeJS.ProcessEnv = { ...ENV, XDG_STATE_HOME: `${DIRECTORY}/.state` }
-    const rules = compileWith("code-engineer", { env })
+    const rules = compileWith("code-engineer-junior", { env })
     const journalRel = ".state/janus-agent/journal"
     const journalAbs = `${DIRECTORY}/.state/janus-agent/journal`
     // Code Engineer's workspace allow is an earlier rule; the journal deny overrides it.
@@ -430,31 +430,35 @@ async function definitions(pluginConfig: JanusPluginConfig = config()): Promise<
 }
 
 describe("buildAgentDefinitions", () => {
-  it("builds all 15 roles with V2 mode/system/model/permissions", async () => {
+  it("builds all 19 roles with V2 mode/system/model/permissions", async () => {
     const defs = await definitions()
     const byName = new Map(defs.map((d) => [d.name, d.target]))
     expect([...byName.keys()].sort()).toEqual([
-      "architect", "author", "author-reviewer", "author-writer", "code-engineer",
-      "code-reviewer", "common-explorer", "consultant", "consultant-analyst",
-      "consultant-auditor", "consultant-critic", "janus", "simple", "solution-reviewer", "tech-lead",
+      "architect", "author", "author-reviewer-junior", "author-reviewer-senior",
+      "author-writer-junior", "author-writer-senior", "code-engineer-junior",
+      "code-engineer-senior", "code-reviewer-junior", "code-reviewer-senior",
+      "common-explorer", "consultant", "consultant-analyst", "consultant-auditor",
+      "consultant-critic", "janus", "simple", "solution-reviewer", "tech-lead",
     ])
     expect(byName.get("consultant")?.mode).toBe("primary")
     expect(byName.get("janus")?.mode).toBe("all")
-    expect(byName.get("code-engineer")?.mode).toBe("subagent")
-    expect(byName.get("code-engineer")?.steps).toBe(200)
-    expect(byName.get("code-engineer")?.model).toEqual({ providerID: "opencode-go", id: "glm-5.3" })
+    expect(byName.get("code-engineer-junior")?.mode).toBe("subagent")
+    expect(byName.get("code-engineer-junior")?.steps).toBe(200)
+    expect(byName.get("code-engineer-junior")?.model).toEqual({ providerID: "opencode-go", id: "glm-5.3-flash" })
+    expect(byName.get("code-engineer-senior")?.model).toEqual({ providerID: "opencode-go", id: "deepseek-v4.1-flash" })
     expect(typeof byName.get("janus")?.system).toBe("string")
     expect(byName.get("janus")?.system?.length).toBeGreaterThan(0)
     expect(byName.get("janus")?.permissions).toEqual(compile("janus"))
   })
 
-  it("omits disabled roles and the delegated author-writer", async () => {
+  it("omits disabled roles and both delegated author-writer seats", async () => {
     const defs = await definitions(
       config({ simple_enabled: false, writer_delegate_agent: "host-writer" }),
     )
     const names = defs.map((d) => d.name)
     expect(names).not.toContain("simple")
-    expect(names).not.toContain("author-writer")
+    expect(names).not.toContain("author-writer-junior")
+    expect(names).not.toContain("author-writer-senior")
   })
 
   it("registers the tech-lead agent under exactly config.tech_lead_agent", async () => {
@@ -467,22 +471,31 @@ describe("buildAgentDefinitions", () => {
 })
 
 describe("applyAgentDefinitions", () => {
-  it("preserves a user-defined agent and always overwrites the coding lane", async () => {
+  const CODING_LANES = new Set(["code-engineer-junior", "code-engineer-senior"])
+
+  it("preserves a user-defined agent and always overwrites both coding lanes", async () => {
     const defs = await definitions()
-    const editor = makeEditor({ janus: { userOwned: true }, "code-engineer": { stale: true } })
-    applyAgentDefinitions(editor, defs, "code-engineer")
+    const editor = makeEditor({
+      janus: { userOwned: true },
+      "code-engineer-junior": { stale: true },
+      "code-engineer-senior": { stale: true },
+    })
+    applyAgentDefinitions(editor, defs, CODING_LANES)
 
     expect(editor.get("janus")).toEqual({ userOwned: true })
     expect(editor.updates).not.toContain("janus")
-    expect(editor.updates).toContain("code-engineer")
-    expect((editor.get("code-engineer") as { stale?: boolean }).stale).toBeUndefined()
-    expect((editor.get("code-engineer") as { mode?: string }).mode).toBe("subagent")
+    expect(editor.updates).toContain("code-engineer-junior")
+    expect(editor.updates).toContain("code-engineer-senior")
+    expect((editor.get("code-engineer-junior") as { stale?: boolean }).stale).toBeUndefined()
+    expect((editor.get("code-engineer-junior") as { mode?: string }).mode).toBe("subagent")
+    expect((editor.get("code-engineer-senior") as { stale?: boolean }).stale).toBeUndefined()
+    expect((editor.get("code-engineer-senior") as { mode?: string }).mode).toBe("subagent")
   })
 
   it("appends the compiled role rules onto the seeded allow-all baseline", async () => {
     const defs = await definitions()
     const editor = makeEditor()
-    applyAgentDefinitions(editor, defs, "code-engineer")
+    applyAgentDefinitions(editor, defs, CODING_LANES)
 
     const janus = editor.get("janus") as {
       permissions: OpenCodePermissionRule[]
@@ -495,7 +508,7 @@ describe("applyAgentDefinitions", () => {
 
     // The coding lane is removed and recreated, yet still starts from the baseline and
     // its own explicit deny wins by last match.
-    const codeEngineer = editor.get("code-engineer") as {
+    const codeEngineer = editor.get("code-engineer-junior") as {
       permissions: OpenCodePermissionRule[]
     }
     expect(codeEngineer.permissions.slice(0, BASELINE.length)).toEqual([...BASELINE])
@@ -506,10 +519,10 @@ describe("applyAgentDefinitions", () => {
   it("is idempotent across repeated transform passes (reload semantics)", async () => {
     const defs = await definitions()
     const editor = makeEditor()
-    applyAgentDefinitions(editor, defs, "code-engineer")
+    applyAgentDefinitions(editor, defs, CODING_LANES)
     const firstJanus = editor.get("janus")
     const countAfterFirst = editor.agents.size
-    applyAgentDefinitions(editor, defs, "code-engineer")
+    applyAgentDefinitions(editor, defs, CODING_LANES)
     expect(editor.agents.size).toBe(countAfterFirst)
     expect(editor.get("janus")).toEqual(firstJanus)
     expect(editor.updates.filter((id) => id === "janus")).toHaveLength(1)

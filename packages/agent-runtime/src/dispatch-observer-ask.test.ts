@@ -105,7 +105,7 @@ function askFixture(overrides: { readonly requestID?: string; readonly sessionID
     permission: overrides.permission ?? "bash",
     patterns: overrides.patterns ?? ["rm -rf build"],
     firstSeenAt: 0,
-    job_chain: [{ job_id: ASK_JOB_ID, role: "code-engineer", session_id: sessionID }],
+    job_chain: [{ job_id: ASK_JOB_ID, role: "code-engineer-junior", session_id: sessionID }],
   }, 0)
 }
 
@@ -135,7 +135,7 @@ describe("P5 M2 permission-ask escalation", () => {
       seedPermission: true,
       sessions: [
         askSession(ASK_TOP_ID, undefined, "human"),
-        askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`),
+        askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`),
         askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt"),
       ],
     })
@@ -147,7 +147,7 @@ describe("P5 M2 permission-ask escalation", () => {
     const observed = observeDispatch({
       sessionPort: fake, jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID,
       directory: FAKE_DIRECTORY, waitBudgetMs: 120_000, clock, startupGraceMs: 0, parentID: ASK_TOP_ID,
-      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer" }),
+      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer-junior" }),
       getAskVersion: () => registry.getVersion(FAKE_DIRECTORY),
       waitForAskWake: (seen, signal) => { sleeping.resolve(); return registry.waitForAskWake(FAKE_DIRECTORY, seen, signal) },
     })
@@ -166,7 +166,7 @@ describe("P5 M2 permission-ask escalation", () => {
       seedPermission: true,
       sessions: [
         askSession(ASK_TOP_ID, undefined, "human"),
-        askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`),
+        askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`),
         askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt"),
       ],
     })
@@ -187,7 +187,7 @@ describe("P5 M2 permission-ask escalation", () => {
     const result = await observeDispatch({
       sessionPort: fake, jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID,
       directory: FAKE_DIRECTORY, waitBudgetMs: 120_000, clock, startupGraceMs: 0, parentID: ASK_TOP_ID,
-      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer" }),
+      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer-junior" }),
       getAskVersion: () => registry.getVersion(FAKE_DIRECTORY),
       waitForAskWake: (seen, signal) => registry.waitForAskWake(FAKE_DIRECTORY, seen, signal),
     })
@@ -204,7 +204,7 @@ describe("P5 M2 permission-ask escalation", () => {
       sessions: [
         askSession(ASK_TOP_ID, undefined, "human"),
         askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}tech-lead`),
-        askSession("ses_l2_job", ASK_JOB_ID, `${DISPATCH_MARKER}code-engineer`),
+        askSession("ses_l2_job", ASK_JOB_ID, `${DISPATCH_MARKER}code-engineer-junior`),
       ],
     })
     fake.seedMessages(ASK_JOB_ID, [inFlightAskMessage(ASK_JOB_ID, ASK_REQUEST_ID)])
@@ -264,7 +264,7 @@ describe("P5 M2 permission-ask escalation", () => {
         askSession(ASK_TOP_ID, undefined, "human"),
         askSession(OUTER_ROOT, ASK_TOP_ID, `${DISPATCH_MARKER}tech-lead`),
         askSession(OUTER_ATTEMPT, OUTER_ROOT, `${DISPATCH_MARKER}attempt tech-lead`),
-        askSession(ASK_JOB_ID, OUTER_ATTEMPT, `${DISPATCH_MARKER}code-engineer`),
+        askSession(ASK_JOB_ID, OUTER_ATTEMPT, `${DISPATCH_MARKER}code-engineer-junior`),
         askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt"),
       ],
     })
@@ -278,7 +278,7 @@ describe("P5 M2 permission-ask escalation", () => {
       sessionPort: fake, jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID,
       directory: FAKE_DIRECTORY, waitBudgetMs: 400_000, clock, startupGraceMs: 0, parentID: OUTER_ATTEMPT,
       sessionStatus: async () => ({ status: "busy" }),
-      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: OUTER_ATTEMPT, role: "code-engineer" }),
+      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: OUTER_ATTEMPT, role: "code-engineer-junior" }),
       getAskVersion: () => registry.getVersion(FAKE_DIRECTORY),
       waitForAskWake: (seen, signal) => registry.waitForAskWake(FAKE_DIRECTORY, seen, signal),
     })
@@ -335,7 +335,7 @@ describe("P5 M2 permission-ask escalation", () => {
       sessions: [
         askSession(ASK_TOP_ID, undefined, "human"),
         askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}consultant`),
-        askSession("ses_l2_job", ASK_JOB_ID, `${DISPATCH_MARKER}code-engineer`),
+        askSession("ses_l2_job", ASK_JOB_ID, `${DISPATCH_MARKER}code-engineer-junior`),
       ],
     })
     fake.seedMessages(ASK_JOB_ID, [completedAskMessage(ASK_JOB_ID, ASK_REQUEST_ID, "premature report")])
@@ -411,7 +411,7 @@ describe("P5 M2 permission-ask escalation", () => {
     expect(settledAt).toBeLessThan(RE_YIELD_DAMPING_MS + 1_000)
     if (result.kind !== "pending") throw new Error("expected pending")
     expect(result.diagnostics?.same_turn_re_yield).toBe(true)
-    const outcome = observationToOutcome(result, ASK_JOB_ID, "code-engineer", { index: 0, model: null, sessionID: ASK_CHILD_ID }, 0)
+    const outcome = observationToOutcome(result, ASK_JOB_ID, "code-engineer-junior", { index: 0, model: null, sessionID: ASK_CHILD_ID }, 0)
     if (outcome.kind !== "nonterminal") throw new Error("expected nonterminal")
     expect(outcome.envelope.reason.startsWith("STOP WAITING:")).toBe(true)
   })
@@ -439,7 +439,7 @@ describe("P5 M2 permission-ask escalation", () => {
   it("attaches pending_asks on a waitBudgetMs: 0 snapshot", async () => {
     const fake = createFakeSdk({
       seedPermission: true,
-      sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
+      sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
     })
     fake.seedMessages(ASK_CHILD_ID, [inFlightAskMessage(ASK_CHILD_ID, ASK_REQUEST_ID)])
     const registry = new PermissionAskRegistry()
@@ -449,7 +449,7 @@ describe("P5 M2 permission-ask escalation", () => {
     const result = await observeDispatch({
       sessionPort: fake, jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID,
       directory: FAKE_DIRECTORY, waitBudgetMs: 0, clock, startupGraceMs: 0, parentID: ASK_TOP_ID,
-      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer" }),
+      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer-junior" }),
       getAskVersion: () => registry.getVersion(FAKE_DIRECTORY),
       waitForAskWake: (seen, signal) => registry.waitForAskWake(FAKE_DIRECTORY, seen, signal),
     })
@@ -463,9 +463,9 @@ describe("P5 M2 permission-ask escalation", () => {
       seedPermission: true,
       sessions: [
         askSession(ASK_TOP_ID, undefined, "human"),
-        askSession("ses_job_a", ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`),
+        askSession("ses_job_a", ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`),
         askSession("ses_child_a", "ses_job_a", "attempt"),
-        askSession("ses_job_b", ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`),
+        askSession("ses_job_b", ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`),
         askSession("ses_child_b", "ses_job_b", "attempt"),
       ],
     })
@@ -479,8 +479,8 @@ describe("P5 M2 permission-ask escalation", () => {
     ])
     const probe = createPendingAsksProbe(fake, fake.permissionPort, fake.journal, registry, clock)
     const [jobA, jobB] = await Promise.all([
-      probe({ jobID: "ses_job_a", childSessionID: "ses_child_a", parentID: ASK_TOP_ID, role: "code-engineer" }),
-      probe({ jobID: "ses_job_b", childSessionID: "ses_child_b", parentID: ASK_TOP_ID, role: "code-engineer" }),
+      probe({ jobID: "ses_job_a", childSessionID: "ses_child_a", parentID: ASK_TOP_ID, role: "code-engineer-junior" }),
+      probe({ jobID: "ses_job_b", childSessionID: "ses_child_b", parentID: ASK_TOP_ID, role: "code-engineer-junior" }),
     ])
     expect(jobA.asks.map((ask) => ask.requestID)).toEqual(["req-a"])
     expect(jobB.asks.map((ask) => ask.requestID)).toEqual(["req-b"])
@@ -489,7 +489,7 @@ describe("P5 M2 permission-ask escalation", () => {
   it("QS3 — a completed leaf job makes zero pendingAsks and zero sessionStatus calls", async () => {
     const fake = createFakeSdk({
       seedPermission: true,
-      sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
+      sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
     })
     fake.seedMessages(ASK_CHILD_ID, [completedAskMessage(ASK_CHILD_ID, ASK_REQUEST_ID, "done")])
     const registry = new PermissionAskRegistry()
@@ -499,7 +499,7 @@ describe("P5 M2 permission-ask escalation", () => {
     const observation = await observeAttempt(
       { sessionPort: fake, journal: fake.journal, clock, askRegistry: registry, pendingAsksProbe: (context) => { probeCalls++; return base(context) } },
       {
-        jobID: ASK_JOB_ID, directory: FAKE_DIRECTORY, waitBudgetMs: 0, parentID: ASK_TOP_ID, role: "code-engineer",
+        jobID: ASK_JOB_ID, directory: FAKE_DIRECTORY, waitBudgetMs: 0, parentID: ASK_TOP_ID, role: "code-engineer-junior",
         active: { index: 0, model: "m", sessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID },
       },
     )
@@ -511,7 +511,7 @@ describe("P5 M2 permission-ask escalation", () => {
   it("QS3 — ask-free polls skip the probe and never read sessions or children outside lineage walks", async () => {
     const fake = createFakeSdk({
       seedPermission: true,
-      sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
+      sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
     })
     fake.seedMessages(ASK_CHILD_ID, [inFlightAskMessage(ASK_CHILD_ID, ASK_REQUEST_ID)])
     const registry = new PermissionAskRegistry()
@@ -521,7 +521,7 @@ describe("P5 M2 permission-ask escalation", () => {
     const observed = observeAttempt(
       { sessionPort: fake, journal: fake.journal, clock, askRegistry: registry, pendingAsksProbe: (context) => { probeCalls++; return base(context) } },
       {
-        jobID: ASK_JOB_ID, directory: FAKE_DIRECTORY, waitBudgetMs: 4_500, parentID: ASK_TOP_ID, role: "code-engineer",
+        jobID: ASK_JOB_ID, directory: FAKE_DIRECTORY, waitBudgetMs: 4_500, parentID: ASK_TOP_ID, role: "code-engineer-junior",
         active: { index: 0, model: "m", sessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID },
       },
     )
@@ -538,7 +538,7 @@ describe("P5 M2 permission-ask escalation", () => {
   it("D3 attach-path — the envelope carries the probe's already-sanitized ask", async () => {
     const fake = createFakeSdk({
       seedPermission: true,
-      sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
+      sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
     })
     fake.seedMessages(ASK_CHILD_ID, [inFlightAskMessage(ASK_CHILD_ID, ASK_REQUEST_ID)])
     const registry = new PermissionAskRegistry()
@@ -553,12 +553,12 @@ describe("P5 M2 permission-ask escalation", () => {
     const result = await observeDispatch({
       sessionPort: fake, jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID,
       directory: FAKE_DIRECTORY, waitBudgetMs: 0, clock, startupGraceMs: 0, parentID: ASK_TOP_ID,
-      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer" }),
+      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer-junior" }),
       getAskVersion: () => registry.getVersion(FAKE_DIRECTORY),
       waitForAskWake: (seen, signal) => registry.waitForAskWake(FAKE_DIRECTORY, seen, signal),
     })
     if (result.kind !== "pending") throw new Error("expected pending")
-    const outcome = observationToOutcome(result, ASK_JOB_ID, "code-engineer", { index: 0, model: null, sessionID: ASK_CHILD_ID }, 0)
+    const outcome = observationToOutcome(result, ASK_JOB_ID, "code-engineer-junior", { index: 0, model: null, sessionID: ASK_CHILD_ID }, 0)
     if (outcome.kind !== "nonterminal") throw new Error("expected nonterminal")
     const ask = outcome.envelope.pending_asks?.[0]
     if (ask === undefined) throw new Error("expected pending ask")
@@ -574,7 +574,7 @@ describe("P5 M2 permission-ask escalation", () => {
     async function observeWithIntent(intentAt: number) {
       const fake = createFakeSdk({
         seedPermission: true,
-        sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
+        sessions: [askSession(ASK_TOP_ID, undefined, "human"), askSession(ASK_JOB_ID, ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
         messages: { [ASK_CHILD_ID]: [inFlightAskMessage(ASK_CHILD_ID, ASK_REQUEST_ID)] },
       })
       const appended = await appendRecord(fake, {
@@ -589,7 +589,7 @@ describe("P5 M2 permission-ask escalation", () => {
       return observeDispatch({
         sessionPort: fake, jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID,
         directory: FAKE_DIRECTORY, waitBudgetMs: 0, clock, startupGraceMs: 0, parentID: ASK_TOP_ID,
-        pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer" }),
+        pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: ASK_TOP_ID, role: "code-engineer-junior" }),
         getAskVersion: () => registry.getVersion(FAKE_DIRECTORY),
         waitForAskWake: (seen, signal) => registry.waitForAskWake(FAKE_DIRECTORY, seen, signal),
       })
@@ -606,7 +606,7 @@ describe("P5 M2 permission-ask escalation", () => {
     // Depth > MAX_LINEAGE_DEPTH between the ask session and the job root.
     const deepSessions: FixtureSession[] = [
       askSession(ASK_TOP_ID, undefined, "human"),
-      askSession("ses_job_root", ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`),
+      askSession("ses_job_root", ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`),
     ]
     let parent = "ses_job_root"
     for (let i = MAX_LINEAGE_DEPTH + 2; i >= 0; i--) {
@@ -620,7 +620,7 @@ describe("P5 M2 permission-ask escalation", () => {
     seedPermissionAsk(deepRegistry, { requestID: "req-deep", sessionID: "ses_deep_0", permission: "bash", patterns: ["x"] }, 0)
     deepFake.permission!.seedAsks([{ id: "req-deep", sessionID: "ses_deep_0", permission: "bash", patterns: ["x"] }])
     const deepProbe = createPendingAsksProbe(deepFake, deepFake.permissionPort, deepFake.journal, deepRegistry, deepClock)
-    const deep = await deepProbe({ jobID: "ses_job_root", childSessionID: "ses_child_other", parentID: ASK_TOP_ID, role: "code-engineer" })
+    const deep = await deepProbe({ jobID: "ses_job_root", childSessionID: "ses_child_other", parentID: ASK_TOP_ID, role: "code-engineer-junior" })
     expect(deep.asks).toEqual([])
 
     // One unreadable hop midway fails closed to non-attribution.
@@ -628,7 +628,7 @@ describe("P5 M2 permission-ask escalation", () => {
       seedPermission: true,
       sessions: [
         askSession(ASK_TOP_ID, undefined, "human"),
-        askSession("ses_job_root", ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer`),
+        askSession("ses_job_root", ASK_TOP_ID, `${DISPATCH_MARKER}code-engineer-junior`),
         askSession("ses_broken_0", "ses_broken_1", "deep"),
         askSession("ses_broken_1", "ses_job_root", "deep"),
       ],
@@ -640,7 +640,7 @@ describe("P5 M2 permission-ask escalation", () => {
     seedPermissionAsk(brokenRegistry, { requestID: "req-broken", sessionID: "ses_broken_0", permission: "bash", patterns: ["x"] }, 0)
     brokenFake.permission!.seedAsks([{ id: "req-broken", sessionID: "ses_broken_0", permission: "bash", patterns: ["x"] }])
     const brokenProbe = createPendingAsksProbe(brokenFake, brokenFake.permissionPort, brokenFake.journal, brokenRegistry, brokenClock)
-    const broken = await brokenProbe({ jobID: "ses_job_root", childSessionID: "ses_child_other", parentID: ASK_TOP_ID, role: "code-engineer" })
+    const broken = await brokenProbe({ jobID: "ses_job_root", childSessionID: "ses_child_other", parentID: ASK_TOP_ID, role: "code-engineer-junior" })
     expect(broken.asks).toEqual([])
   })
 
@@ -648,7 +648,7 @@ describe("P5 M2 permission-ask escalation", () => {
     const missingCaller = "ses_missing_caller"
     const fake = createFakeSdk({
       seedPermission: true,
-      sessions: [askSession(ASK_JOB_ID, undefined, `${DISPATCH_MARKER}code-engineer`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
+      sessions: [askSession(ASK_JOB_ID, undefined, `${DISPATCH_MARKER}code-engineer-junior`), askSession(ASK_CHILD_ID, ASK_JOB_ID, "attempt")],
     })
     fake.seedMessages(ASK_CHILD_ID, [inFlightAskToolMessage(ASK_CHILD_ID, ASK_REQUEST_ID)])
     const registry = new PermissionAskRegistry()
@@ -658,7 +658,7 @@ describe("P5 M2 permission-ask escalation", () => {
     const observed = observeDispatch({
       sessionPort: fake, jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, requestMessageID: ASK_REQUEST_ID,
       directory: FAKE_DIRECTORY, waitBudgetMs: 400_000, clock, startupGraceMs: 0, parentID: missingCaller,
-      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: missingCaller, role: "code-engineer" }),
+      pendingAsks: () => probe({ jobID: ASK_JOB_ID, childSessionID: ASK_CHILD_ID, parentID: missingCaller, role: "code-engineer-junior" }),
       getAskVersion: () => registry.getVersion(FAKE_DIRECTORY),
       waitForAskWake: (seen, signal) => registry.waitForAskWake(FAKE_DIRECTORY, seen, signal),
     })
@@ -668,7 +668,7 @@ describe("P5 M2 permission-ask escalation", () => {
     expect(result.diagnostics?.is_dispatched_subsession_caller).toBe(true)
     expect(result.diagnostics?.pending_asks).toHaveLength(1)
     expect(clock.now()).toBeGreaterThan(STALLED_SUSPECT_MS)
-    const outcome = observationToOutcome(result, ASK_JOB_ID, "code-engineer", { index: 0, model: null, sessionID: ASK_CHILD_ID }, 0)
+    const outcome = observationToOutcome(result, ASK_JOB_ID, "code-engineer-junior", { index: 0, model: null, sessionID: ASK_CHILD_ID }, 0)
     if (outcome.kind !== "nonterminal") throw new Error("expected nonterminal")
     expect(outcome.envelope.reason).toContain("never finish its turn")
   })

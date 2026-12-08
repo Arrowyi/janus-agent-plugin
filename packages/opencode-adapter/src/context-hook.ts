@@ -8,7 +8,7 @@
  * removes the tools a leaf role may never call.
  *
  * Both decisions derive from `@janus-agent/agent-runtime` single-owner data:
- * the agent→role map from the adapter's registration table, the leaf/memory
+ * the agent→role map from the runtime registration table, the leaf/memory
  * capability from `ROLE_CAPABILITY_INTENTS`, and the dispatch tool names from
  * `LEAF_DISPATCH_DENY`.
  */
@@ -16,12 +16,11 @@ import {
   LEAF_DISPATCH_DENY,
   ROLE_CAPABILITY_INTENTS,
   loadPluginConfig,
+  resolveAgentRoleMap,
   resolveModelPrompt,
   type AgentRoleKey,
   type JanusPluginConfig,
 } from "@janus-agent/agent-runtime"
-
-import { resolveAgentRoleMap } from "./agent-transform.ts"
 
 /** One V2 system-prompt part. */
 export interface SystemPart {

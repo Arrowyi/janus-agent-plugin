@@ -8,10 +8,11 @@ import {
   AuthorReviewerReportSchema,
   AuthorReviewRecordSchema,
   AuthorReviewStageSchema,
-  AuthorSeatTierSchema,
+  AuthorSeatSchema,
   AuthorSectionSchema,
   AuthorVerificationSchema,
 } from "./author-contracts.ts"
+import { AuthorBriefSchema } from "./author-brief.ts"
 import { AuthorReviewerReportSchema as ReExportedSchema } from "./index.ts"
 
 describe("author contracts", () => {
@@ -20,7 +21,7 @@ describe("author contracts", () => {
     expect(AuthorDeliverySchema.options).toEqual(["inline", "single_file", "multi_file"])
     expect(AuthorVerificationSchema.options).toEqual(["light", "targeted", "strict"])
     expect(AuthorLevelSchema.options).toEqual(["D0", "D1", "D2", "D3"])
-    expect(AuthorSeatTierSchema.options).toEqual(["fast", "standard"])
+    expect(AuthorSeatSchema.options).toEqual(["junior", "senior"])
     expect(AuthorReviewStageSchema.options).toEqual(["outline", "unit", "reader", "final"])
   })
 
@@ -110,6 +111,8 @@ describe("author reviewer report", () => {
 })
 
 describe("author review record", () => {
+  const record = { stage: "unit", jobId: "job-1", seat: "junior", verdict: "revise" } as const
+
   test("requires a reason on a declined finding", () => {
     expect(() => AuthorFindingDispositionSchema.parse({ finding: "Tone is flat.", disposition: "declined" })).toThrow()
     const declined = AuthorFindingDispositionSchema.parse({
@@ -121,9 +124,56 @@ describe("author review record", () => {
   })
 
   test("caps the round at the first review plus two revise rounds", () => {
-    const record = { stage: "unit", jobId: "job-1", tier: "fast", verdict: "revise" }
     expect(AuthorReviewRecordSchema.parse({ ...record, round: 3 }).round).toBe(3)
     expect(() => AuthorReviewRecordSchema.parse({ ...record, round: 4 })).toThrow()
-    expect(() => AuthorReviewRecordSchema.parse({ ...record, round: 1, tier: "deep" })).toThrow()
+  })
+
+  test("validates new records against the two explicit seats only", () => {
+    expect(AuthorReviewRecordSchema.parse({ ...record, round: 1 }).seat).toBe("junior")
+    expect(AuthorReviewRecordSchema.parse({ ...record, round: 1, seat: "senior" }).seat).toBe("senior")
+    expect(() => AuthorReviewRecordSchema.parse({ ...record, round: 1, seat: "deep" })).toThrow()
+    expect(() => AuthorReviewRecordSchema.parse({ stage: "unit", jobId: "job-1", round: 1, verdict: "pass" })).toThrow()
+  })
+
+  test("normalizes a pre-upgrade record's tier onto its seat", () => {
+    const fast = AuthorReviewRecordSchema.parse({ stage: "unit", jobId: "job-1", tier: "fast", round: 1, verdict: "pass" })
+    expect(fast.seat).toBe("junior")
+    expect(fast).not.toHaveProperty("tier")
+    const standard = AuthorReviewRecordSchema.parse({
+      stage: "unit",
+      jobId: "job-1",
+      tier: "standard",
+      round: 1,
+      verdict: "pass",
+    })
+    expect(standard.seat).toBe("senior")
+  })
+
+  test("keeps a legacy deep tier rejected", () => {
+    expect(() =>
+      AuthorReviewRecordSchema.parse({ stage: "unit", jobId: "job-1", tier: "deep", round: 1, verdict: "pass" }),
+    ).toThrow()
+  })
+
+  test("keeps a pre-upgrade brief readable by normalizing its review tier", () => {
+    const brief = AuthorBriefSchema.parse({
+      mode: "doc",
+      conclusion: "The guide shipped with verified examples.",
+      confidence: "high",
+      stability: "conditional",
+      sources: [{ title: "Repository source", grade: "high" }],
+      nextAction: "Publish the guide.",
+      level: "D2",
+      profile: "explanation",
+      audience: "Maintainers",
+      goal: "Explain the dispatch flow.",
+      delivery: "inline",
+      verification: "light",
+      styleSummary: "Neutral reference voice.",
+      outline: [{ id: "flow", title: "Dispatch flow", purpose: "Trace one dispatch end to end." }],
+      reviews: [{ stage: "final", jobId: "job-review-1", tier: "standard", round: 1, verdict: "pass" }],
+    })
+    expect(brief.reviews[0]?.seat).toBe("senior")
+    expect(brief.reviews[0]).not.toHaveProperty("tier")
   })
 })

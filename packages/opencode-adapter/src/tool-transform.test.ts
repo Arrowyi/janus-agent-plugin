@@ -248,18 +248,19 @@ describe("tool execute: workspace directory via ctx.session.get", () => {
 
   it("janus_dispatch forwards the calling agent into the handler caller", async () => {
     const h = harness({ env })
-    // janus without tier: the runtime guard rejects, naming the forwarded
-    // agent; without the forwarding the dispatch would launch instead.
+    // janus cannot dispatch a persistent-code seat: the runtime guard rejects,
+    // naming the forwarded agent; without the forwarding the dispatch would
+    // launch instead.
     const denied = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch).execute(
-      { role: "code-engineer", prompt: "probe" },
+      { role: "code-engineer-senior", prompt: "persistent work" },
       CONTEXT,
     )
-    expect(denied.content).toContain('Error: direct code-engineer dispatch from janus is restricted to tier: "fast"')
+    expect(denied.content).toContain('Error: direct code-engineer-senior dispatch from janus is restricted to the code-engineer-junior probe seat')
     expect(h.launched).toEqual([])
 
-    // janus with tier fast: a zero-persistent-change probe passes through.
+    // janus may dispatch the code-engineer-junior probe seat (zero persistent change).
     const probe = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch).execute(
-      { role: "code-engineer", prompt: "probe", tier: "fast" },
+      { role: "code-engineer-junior", prompt: "probe", tier: "fast" },
       CONTEXT,
     )
     expect(probe).toEqual({ content: "dispatched" })
@@ -267,13 +268,13 @@ describe("tool execute: workspace directory via ctx.session.get", () => {
     // the configured tech-lead agent passes at tier standard.
     const techLeadContext = { ...CONTEXT, agent: JanusPluginConfigSchema.parse({}).tech_lead_agent }
     const milestone = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch).execute(
-      { role: "code-engineer", prompt: "milestone", tier: "standard" },
+      { role: "code-engineer-junior", prompt: "milestone", tier: "standard" },
       techLeadContext,
     )
     expect(milestone).toEqual({ content: "dispatched" })
     expect(h.launched).toEqual([
-      { directory: DIRECTORY, role: "code-engineer" },
-      { directory: DIRECTORY, role: "code-engineer" },
+      { directory: DIRECTORY, role: "code-engineer-junior" },
+      { directory: DIRECTORY, role: "code-engineer-junior" },
     ])
   })
 

@@ -27,7 +27,7 @@ export const PROTOCOL_ROLES: Readonly<Record<DispatchProtocol, readonly Dispatch
   hypothesis_matrix: ["consultant-critic"],
   plan_robustness: ["consultant-critic"],
   design_premortem: ["solution-reviewer"],
-  code_plan_review: ["solution-reviewer", "code-reviewer"],
+  code_plan_review: ["solution-reviewer", "code-reviewer-junior", "code-reviewer-senior"],
 }
 
 export class ProtocolCardError extends Error {

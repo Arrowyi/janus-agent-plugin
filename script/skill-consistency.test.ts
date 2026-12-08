@@ -270,7 +270,20 @@ describe("consultation mode consistency", () => {
     }
     // The skill still names the other teams' lanes; the consultant prompt hands
     // design and documentation off instead of claiming them.
-    for (const role of ["architect", "tech-lead", "code-engineer", "solution-reviewer", "code-reviewer", "author", "author-writer"]) {
+    for (const role of [
+      "architect",
+      "tech-lead",
+      "code-engineer-junior",
+      "code-engineer-senior",
+      "solution-reviewer",
+      "code-reviewer-junior",
+      "code-reviewer-senior",
+      "author",
+      "author-writer-junior",
+      "author-writer-senior",
+      "author-reviewer-junior",
+      "author-reviewer-senior",
+    ]) {
       expect(skill).toContain(`\`${role}\``)
     }
     expect(consultant).toContain("hand it back")

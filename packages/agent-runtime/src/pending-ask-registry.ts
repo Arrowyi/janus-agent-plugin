@@ -369,7 +369,7 @@ export function sanitizePendingAsk(input: SanitizePendingAskInput, now: number):
   }))
   const safePatterns = patterns as unknown as PendingAsk["patterns"]
   const safeChain = (
-    jobChain.length > 0 ? jobChain : [{ job_id: "unknown", role: input.job_chain[0]?.role ?? "code-engineer", session_id: "unknown" }]
+    jobChain.length > 0 ? jobChain : [{ job_id: "unknown", role: input.job_chain[0]?.role ?? "code-engineer-junior", session_id: "unknown" }]
   ) as unknown as PendingAsk["job_chain"]
   return {
     requestID: requestID.length > 0 ? requestID : "unknown",

@@ -15,6 +15,7 @@ import {
 } from "./dispatch-contract.ts"
 import type { LoadJobInput, LoadedJournal } from "./dispatch-journal.ts"
 import { splitModel } from "./dispatch-helpers.ts"
+import { isAuthorWriterRole, isCodeEngineerRole } from "./role-specs.ts"
 
 /**
  * Store-backed journal operations for the dispatch engine. The off-session
@@ -23,15 +24,25 @@ import { splitModel } from "./dispatch-helpers.ts"
  * scrape a host session transcript.
  */
 
-export type ReviewedJobRole = "code-engineer" | "author-writer"
+/** The reviewed-job role group a review-seat guard looks up: both seats match. */
+export type ReviewedJobGroup = "code-engineer" | "author-writer"
 
-const REVIEWED_JOB_LABEL: Record<ReviewedJobRole, string> = {
+const REVIEWED_JOB_LABEL: Record<ReviewedJobGroup, string> = {
   "code-engineer": "code-engineer task",
   "author-writer": "author-writer unit",
 }
 
+function belongsToGroup(role: DispatchRole, group: ReviewedJobGroup): boolean {
+  return group === "code-engineer" ? isCodeEngineerRole(role) : isAuthorWriterRole(role)
+}
+
 export type JobModelGuardResult =
-  | { readonly ok: true; readonly model: string | null; readonly tier: DispatchTier | undefined }
+  | {
+      readonly ok: true
+      readonly model: string | null
+      readonly role: DispatchRole
+      readonly tier: DispatchTier | undefined
+    }
   | {
       readonly ok: false
       readonly reason: "not-found" | "read-error" | "not-reviewed-root" | "invalid-job"
@@ -43,20 +54,21 @@ function jobSpecs(records: ReadonlyArray<JournalRecord>): JobSpec[] {
 }
 
 /**
- * Cross-session read-only lookup for the review-seat guard: the pinned model
- * and tier of a reviewed job root — a code-engineer task for the R&D review seats, an
- * author-writer unit for the documentation reviewer. Ownership is deliberately
- * NOT checked: a later controller session must still verify a job dispatched
- * by an earlier controller. A continuation job root (its spec carries
- * `continued_from`) is rejected with a pointer to the original root; an
- * attempt session id has no spec to read and is rejected as not-found.
+ * Cross-session read-only lookup for the review-seat guard: the pinned model,
+ * role, and tier of a reviewed job root — a code-engineer task for the R&D
+ * review seats, an author-writer unit for the documentation reviewer. Both
+ * seats of the group are accepted. Ownership is deliberately NOT checked: a
+ * later controller session must still verify a job dispatched by an earlier
+ * controller. A continuation job root (its spec carries `continued_from`) is
+ * rejected with a pointer to the original root; an attempt session id has no
+ * spec to read and is rejected as not-found.
  */
 export async function loadJobModelForGuard(
   store: JournalStorePort,
-  input: { readonly jobID: string; readonly directory: string; readonly expectedRole: ReviewedJobRole },
+  input: { readonly jobID: string; readonly directory: string; readonly expectedGroup: ReviewedJobGroup },
 ): Promise<JobModelGuardResult> {
   const directory = normalize(input.directory)
-  const label = REVIEWED_JOB_LABEL[input.expectedRole]
+  const label = REVIEWED_JOB_LABEL[input.expectedGroup]
   const read = await store.read({ jobID: input.jobID, directory })
   if (!read.ok) {
     return { ok: false, reason: "read-error", message: `job records read failed for ${input.jobID} in ${directory}` }
@@ -82,7 +94,7 @@ export async function loadJobModelForGuard(
     return {
       ok: false,
       reason: "not-found",
-      message: `job ${input.jobID} records a different workspace; reviews_job_ids must reference ${input.expectedRole} jobs in the current workspace`,
+      message: `job ${input.jobID} records a different workspace; reviews_job_ids must reference ${input.expectedGroup} jobs in the current workspace`,
     }
   }
   if (spec.continued_from !== undefined) {
@@ -92,14 +104,14 @@ export async function loadJobModelForGuard(
       message: `job ${input.jobID} is a continuation job root; pass the original ${label}'s root job_id (${spec.continued_from})`,
     }
   }
-  if (spec.role !== input.expectedRole) {
+  if (!belongsToGroup(spec.role, input.expectedGroup)) {
     return {
       ok: false,
       reason: "not-reviewed-root",
       message: `job ${input.jobID} records dispatch role ${spec.role}; reviews_job_ids must reference ${label} jobs`,
     }
   }
-  return { ok: true, model: spec.model_chain[0] ?? null, tier: spec.tier }
+  return { ok: true, model: spec.model_chain[0] ?? null, role: spec.role, tier: spec.tier }
 }
 
 /**

@@ -89,7 +89,7 @@ function probeContext(overrides: Record<string, unknown> = {}) {
     jobID: "ses_job",
     childSessionID: "ses_child",
     parentID: "ses_parent" as string | undefined,
-    role: "code-engineer" as const,
+    role: "code-engineer-junior" as const,
     ...overrides,
   }
 }
@@ -266,7 +266,7 @@ describe("sanitizePendingAsk", () => {
         permission: "bash\x07".repeat(40),
         patterns,
         firstSeenAt: 9_999,
-        job_chain: [{ job_id: "j\x00", role: "code-engineer", session_id: "c\x01" }],
+        job_chain: [{ job_id: "j\x00", role: "code-engineer-junior", session_id: "c\x01" }],
       },
       10_000,
     )
@@ -276,7 +276,7 @@ describe("sanitizePendingAsk", () => {
     expect(out.patterns).toHaveLength(MAX_PATTERNS_COUNT)
     expect(out.patterns[0]?.length).toBe(MAX_PATTERN_LENGTH)
     expect(out.age_ms).toBe(1)
-    expect(out.job_chain).toEqual([{ job_id: "j", role: "code-engineer", session_id: "c" }])
+    expect(out.job_chain).toEqual([{ job_id: "j", role: "code-engineer-junior", session_id: "c" }])
     expect(PendingAskSchema.safeParse(out).success).toBe(true)
   })
 
@@ -290,18 +290,18 @@ describe("sanitizePendingAsk", () => {
     expect(out.permission).toBe("unknown")
     expect(out.patterns).toEqual(["*"])
     expect(out.age_ms).toBe(0)
-    expect(out.job_chain).toEqual([{ job_id: "unknown", role: "code-engineer", session_id: "unknown" }])
+    expect(out.job_chain).toEqual([{ job_id: "unknown", role: "code-engineer-junior", session_id: "unknown" }])
     expect(PendingAskSchema.safeParse(out).success).toBe(true)
   })
 
   it("floors a negative age and a fractional age to a non-negative integer", () => {
     const negative = sanitizePendingAsk(
-      { requestID: "r", sessionID: "s", permission: "p", patterns: ["*"], firstSeenAt: 10_500, job_chain: [{ job_id: "j", role: "code-engineer", session_id: "s" }] },
+      { requestID: "r", sessionID: "s", permission: "p", patterns: ["*"], firstSeenAt: 10_500, job_chain: [{ job_id: "j", role: "code-engineer-junior", session_id: "s" }] },
       10_000,
     )
     expect(negative.age_ms).toBe(0)
     const fractional = sanitizePendingAsk(
-      { requestID: "r", sessionID: "s", permission: "p", patterns: ["*"], firstSeenAt: 9_998.2, job_chain: [{ job_id: "j", role: "code-engineer", session_id: "s" }] },
+      { requestID: "r", sessionID: "s", permission: "p", patterns: ["*"], firstSeenAt: 9_998.2, job_chain: [{ job_id: "j", role: "code-engineer-junior", session_id: "s" }] },
       10_000,
     )
     expect(fractional.age_ms).toBe(1)
@@ -520,7 +520,7 @@ describe("createPendingAsksProbe", () => {
     expect(result.asks[0]?.requestID).toBe("req-1")
     expect(result.asks[0]?.sessionID).toBe("ses_child")
     expect(result.asks[0]?.age_ms).toBe(0)
-    expect(result.asks[0]?.job_chain).toEqual([{ job_id: "ses_job", role: "code-engineer", session_id: "ses_child" }])
+    expect(result.asks[0]?.job_chain).toEqual([{ job_id: "ses_job", role: "code-engineer-junior", session_id: "ses_child" }])
     expect(PendingAskSchema.safeParse(result.asks[0]).success).toBe(true)
   })
 
@@ -540,11 +540,11 @@ describe("createPendingAsksProbe", () => {
       jobID: "ses_jobA",
       childSessionID: "ses_attemptA",
       parentID: "ses_parent",
-      role: "code-engineer",
+      role: "code-engineer-junior",
     })
     expect(result.asks).toHaveLength(1)
     expect(result.asks[0]?.job_chain).toEqual([
-      { job_id: "ses_jobA", role: "code-engineer", session_id: "ses_attemptA" },
+      { job_id: "ses_jobA", role: "code-engineer-junior", session_id: "ses_attemptA" },
       { job_id: "ses_jobB", role: "tech-lead", session_id: "ses_attemptB" },
     ])
   })
@@ -606,7 +606,7 @@ describe("createPendingAsksProbe", () => {
     const clock = createFakeClock(1000)
     registry.onAsked({ requestID: "req-1", sessionID: "ses_child", directory: DIR, permission: "bash", patterns: ["ls"] }, 1000)
     const probe = createPendingAsksProbe(fake, fake.permissionPort, fake.journal, registry, clock)
-    const context = { jobID: "ses_job", childSessionID: "ses_child", parentID: "ses_missing", role: "code-engineer" as const }
+    const context = { jobID: "ses_job", childSessionID: "ses_child", parentID: "ses_missing", role: "code-engineer-junior" as const }
 
     const delayed = await probe(context)
     expect(delayed.isDispatchedSubsessionCaller).toBe("unknown")

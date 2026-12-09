@@ -5,10 +5,12 @@ import {
   type JanusPluginConfig,
 } from "./plugin-config.ts"
 import {
+  getRoleSeniority,
   isAuthorReviewerRole,
   isCodeEngineerRole,
   isCodeReviewerRole,
 } from "./role-specs.ts"
+import type { ModelIdentityResolver } from "./model-identity.ts"
 import {
   AUTHOR_REVIEWER_STAGES,
   DISPATCH_MARKER,
@@ -17,7 +19,6 @@ import {
   type DispatchProtocol,
   type DispatchRole,
   type DispatchStage,
-  type DispatchTier,
   type HostPermissionPort,
   type HostPendingPermission,
   type HostSessionPort,
@@ -90,8 +91,25 @@ export function resolveModelFamily(modelKey: string): string {
   return normalized
 }
 
-/** True when two model ids are the same normalized model or share a family. */
-function sameModelOrFamily(a: string, b: string): boolean {
+/**
+ * True when two model ids are the same model or share a vendor family.
+ *
+ * With an adapter-supplied `ModelIdentityResolver`, exact-model identity is the
+ * **normalized raw id** (`normalizeModelKey`, which ignores aliases) and family
+ * comes from the resolver's vendor map. The alias-controlled `promptKey` is
+ * deliberately NOT used as a same-model predicate: `model_aliases` may borrow
+ * another model's prompt block (`model-identity.ts`), so two models with the
+ * same `promptKey` can still be different models in different families.
+ * Without a resolver the legacy `normalizeModelKey` + `resolveModelFamily`
+ * path is retained, so OpenCode's behavior is unchanged.
+ */
+function sameModelOrFamily(a: string, b: string, resolver?: ModelIdentityResolver): boolean {
+  if (resolver !== undefined) {
+    if (normalizeModelKey(a) === normalizeModelKey(b)) return true
+    const left = resolver(a)
+    const right = resolver(b)
+    return left.family !== undefined && right.family !== undefined && left.family === right.family
+  }
   return normalizeModelKey(a) === normalizeModelKey(b) || resolveModelFamily(a) === resolveModelFamily(b)
 }
 
@@ -142,6 +160,44 @@ function fail(message: string): ReviewGuardOutcome {
   return { ok: false, message }
 }
 
+/**
+ * Validate the reviewer model through an adapter resolver: a dispatch must never
+ * trust an unpinned (`auto`/`inherit`-style) id, and strict identity resolution
+ * must never trust an unmapped vendor family. Absent resolver or model passes
+ * through so the downstream pinned/exists checks stay authoritative.
+ */
+function validateReviewerModelIdentity(
+  model: string | undefined,
+  resolver: ModelIdentityResolver | undefined,
+): ReviewGuardOutcome | undefined {
+  if (resolver === undefined || model === undefined || model.length === 0) return undefined
+  const identity = resolver(model)
+  if (!identity.isPinned) {
+    return fail(
+      `reviewer model ${model} is not pinned (auto/inherit-style); pin a concrete model and retry`,
+    )
+  }
+  if (identity.family === undefined) {
+    return fail(
+      `reviewer model ${model} maps to no vendor family under strict identity resolution; pin a known model and retry`,
+    )
+  }
+  return undefined
+}
+
+/**
+ * The reference model a reviewer must differ from. An adapter-supplied
+ * `referenceAuthorModel` wins over the config-resolved default so a native host
+ * with no OpenCode `MODEL_DEFAULTS` compares against the real author model.
+ */
+function resolveReferenceModel(
+  options: DispatchReviewGuardOptions,
+  fallbackRole: "tech-lead" | "architect",
+  config: JanusPluginConfig,
+): string {
+  return options.referenceAuthorModel ?? resolveRoleModel(config, fallbackRole)
+}
+
 function modelConflictMessage(
   seat: string,
   reviewerModel: string,
@@ -159,7 +215,7 @@ function modelConflictMessage(
  * so a tier-less or `deep` job can never bypass it.
  */
 function reviewerUndercutsAuthorSeat(reviewerRole: DispatchRole, authorRole: DispatchRole): boolean {
-  return reviewerRole.endsWith("-junior") && authorRole.endsWith("-senior")
+  return getRoleSeniority(reviewerRole) === "junior" && getRoleSeniority(authorRole) === "senior"
 }
 
 function seniorityFloorMessage(
@@ -178,10 +234,31 @@ export interface DispatchReviewGuardInput {
   readonly reviewsJobIDs: ReadonlyArray<string> | undefined
   /** The model this dispatch actually runs (this call's mode/tier options applied). */
   readonly reviewerModel: string | undefined
-  /** The tier this dispatch explicitly requested; undefined means the default senior seat. */
-  readonly reviewerTier?: DispatchTier
   readonly config: JanusPluginConfig
   readonly directory: string
+}
+
+/**
+ * Adapter-injected hardening options for the review-seat guards. A host whose
+ * model set is not described by OpenCode's `MODEL_DEFAULTS` (a native host such
+ * as Grok Build) supplies these so the guard never falls back to an
+ * OpenCode-only default and never trusts an unpinned model id:
+ *
+ * - `modelIdentityResolver` validates the reviewer model is pinned and, in
+ *   strict mode, mapped to a vendor family.
+ * - `referenceAuthorModel` names the actual author/tech-lead model the reviewer
+ *   must differ from instead of the config-resolved default.
+ * - `requireExplicitAuthorModel` fails closed when `referenceAuthorModel` is
+ *   omitted, so a native host must state the reference model rather than let the
+ *   config fallback decide.
+ *
+ * Every field is optional: OpenCode passes no options and keeps its current
+ * behavior unchanged.
+ */
+export interface DispatchReviewGuardOptions {
+  readonly modelIdentityResolver?: ModelIdentityResolver
+  readonly referenceAuthorModel?: string
+  readonly requireExplicitAuthorModel?: boolean
 }
 
 /**
@@ -193,6 +270,7 @@ export interface DispatchReviewGuardInput {
 export async function enforceDispatchReviewGuard(
   journal: DispatchJournal,
   input: DispatchReviewGuardInput,
+  options: DispatchReviewGuardOptions = {},
 ): Promise<ReviewGuardOutcome> {
   const guarded =
     isCodeReviewerRole(input.role) ||
@@ -200,7 +278,17 @@ export async function enforceDispatchReviewGuard(
     isAuthorReviewerRole(input.role) ||
     input.stage !== undefined
   if (!guarded) return pass()
-  if (isAuthorReviewerRole(input.role)) return enforceAuthorReviewer(journal, input)
+  if (
+    options.requireExplicitAuthorModel === true &&
+    (options.referenceAuthorModel === undefined || options.referenceAuthorModel.length === 0)
+  ) {
+    return fail(
+      "referenceAuthorModel is required (requireExplicitAuthorModel) but was omitted; the review guard needs the author's actual model to verify the reviewer",
+    )
+  }
+  const identityProblem = validateReviewerModelIdentity(input.reviewerModel, options.modelIdentityResolver)
+  if (identityProblem !== undefined) return identityProblem
+  if (isAuthorReviewerRole(input.role)) return enforceAuthorReviewer(journal, input, options)
   if (input.stage !== undefined && !(input.role === "solution-reviewer" && input.protocol === "code_plan_review")) {
     return fail(
       "stage is only valid for solution-reviewer with protocol code_plan_review or for author-reviewer; remove stage or change the role/protocol",
@@ -214,17 +302,19 @@ export async function enforceDispatchReviewGuard(
       seat: input.role,
       reviewerModelKey: ROLE_MODEL_FIELDS[input.role],
       idsRequiredMessage: `${input.role} requires reviews_job_ids: pass the root job_id of each code-engineer task it reviews (the janus_dispatch job_id of the code-engineer work)`,
+      modelIdentityResolver: options.modelIdentityResolver,
     })
   }
   if (input.protocol === "code_plan_review") {
-    return enforceSolutionReviewerCodePlan(journal, input)
+    return enforceSolutionReviewerCodePlan(journal, input, options)
   }
   if (input.protocol === "design_premortem") {
     return enforceAgainstReferenceModel(
       input.reviewerModel,
-      resolveRoleModel(input.config, "architect"),
+      resolveReferenceModel(options, "architect", input.config),
       "architect",
       "architect_model or consultant_model",
+      options.modelIdentityResolver,
     )
   }
   // A solution-reviewer without a protocol: the guard does not fire; later
@@ -235,6 +325,7 @@ export async function enforceDispatchReviewGuard(
 async function enforceSolutionReviewerCodePlan(
   journal: DispatchJournal,
   input: DispatchReviewGuardInput,
+  options: DispatchReviewGuardOptions,
 ): Promise<ReviewGuardOutcome> {
   if (input.stage === undefined) {
     return fail(
@@ -249,16 +340,18 @@ async function enforceSolutionReviewerCodePlan(
     }
     return enforceAgainstReferenceModel(
       input.reviewerModel,
-      resolveRoleModel(input.config, "tech-lead"),
+      resolveReferenceModel(options, "tech-lead", input.config),
       "tech-lead",
       "tech_lead_model",
+      options.modelIdentityResolver,
     )
   }
   const techLeadOutcome = enforceAgainstReferenceModel(
     input.reviewerModel,
-    resolveRoleModel(input.config, "tech-lead"),
+    resolveReferenceModel(options, "tech-lead", input.config),
     "tech-lead",
     "tech_lead_model",
+    options.modelIdentityResolver,
   )
   if (!techLeadOutcome.ok) return techLeadOutcome
   return enforceAgainstCodeEngineerJobs(journal, input, {
@@ -266,6 +359,7 @@ async function enforceSolutionReviewerCodePlan(
     reviewerModelKey: "solution_reviewer_model",
     idsRequiredMessage:
       'solution-reviewer stage "final" requires reviews_job_ids: pass the root job_id of each code-engineer task behind the integrated diff',
+    modelIdentityResolver: options.modelIdentityResolver,
   })
 }
 
@@ -274,13 +368,14 @@ function enforceAgainstReferenceModel(
   authorModel: string,
   authorLabel: string,
   authorModelKeys: string,
+  resolver?: ModelIdentityResolver,
 ): ReviewGuardOutcome {
   if (reviewerModel === undefined || reviewerModel.length === 0) {
     return fail(
       `solution-reviewer model is not pinned, so the reviewer cannot be verified against the ${authorLabel}; pin it via solution_reviewer_model or tier_models and retry`,
     )
   }
-  if (sameModelOrFamily(reviewerModel, authorModel)) {
+  if (sameModelOrFamily(reviewerModel, authorModel, resolver)) {
     return fail(
       modelConflictMessage(
         "solution-reviewer",
@@ -299,6 +394,7 @@ interface CodeEngineerJobsCheck {
   readonly seat: DispatchRole
   readonly reviewerModelKey: string
   readonly idsRequiredMessage: string
+  readonly modelIdentityResolver?: ModelIdentityResolver
 }
 
 async function enforceAgainstCodeEngineerJobs(
@@ -335,7 +431,7 @@ async function enforceAgainstCodeEngineerJobs(
         `code-engineer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; pin the code-engineer model via ${ROLE_MODEL_FIELDS[loaded.role]} or tier_models and retry`,
       )
     }
-    if (sameModelOrFamily(input.reviewerModel, loaded.model)) {
+    if (sameModelOrFamily(input.reviewerModel, loaded.model, check.modelIdentityResolver)) {
       return fail(
         modelConflictMessage(
           check.seat,
@@ -364,6 +460,7 @@ interface AuthorWriterJobsCheck {
   /** Remediation for a seniority-floor or model conflict, phrased for dispatch vs continuation. */
   readonly tierGuidance: string
   readonly conflictGuidance: string
+  readonly modelIdentityResolver?: ModelIdentityResolver
 }
 
 /**
@@ -398,7 +495,7 @@ async function enforceAgainstAuthorWriterJobs(
         `author-writer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; pin the writer model via ${ROLE_MODEL_FIELDS[loaded.role]}, writer_delegate_model, or tier_models and retry`,
       )
     }
-    if (sameModelOrFamily(check.reviewerModel, loaded.model)) {
+    if (sameModelOrFamily(check.reviewerModel, loaded.model, check.modelIdentityResolver)) {
       return fail(
         modelConflictMessage(
           check.reviewerRole,
@@ -414,7 +511,11 @@ async function enforceAgainstAuthorWriterJobs(
   return pass()
 }
 
-async function enforceAuthorReviewer(journal: DispatchJournal, input: DispatchReviewGuardInput): Promise<ReviewGuardOutcome> {
+async function enforceAuthorReviewer(
+  journal: DispatchJournal,
+  input: DispatchReviewGuardInput,
+  options: DispatchReviewGuardOptions,
+): Promise<ReviewGuardOutcome> {
   if (!isAuthorReviewerStage(input.stage)) {
     return fail(
       `author-reviewer requires stage: one of ${AUTHOR_REVIEWER_STAGES.map((stage) => `"${stage}"`).join(", ")} (outline = blueprint pre-review, unit = drafted unit or batch, reader = cold read, final = whole document)`,
@@ -432,6 +533,7 @@ async function enforceAuthorReviewer(journal: DispatchJournal, input: DispatchRe
     tierGuidance: "re-dispatch the review with author-reviewer-senior and retry",
     conflictGuidance:
       "change the reviewer model (author_reviewer_junior_model / author_reviewer_senior_model or tier_models) or the writer model (author_writer_junior_model / author_writer_senior_model or tier_models) and retry",
+    modelIdentityResolver: options.modelIdentityResolver,
   })
 }
 
@@ -440,8 +542,6 @@ export interface ContinueReviewGuardInput {
   readonly targetProtocol: DispatchProtocol | undefined
   /** The target session's durable pinned model (its job spec's model_chain[0]). */
   readonly targetModel: string | null
-  /** The target session's durable pinned tier; undefined for default-seat dispatches. */
-  readonly targetTier?: DispatchTier
   /** The target session's durable declared review stage. */
   readonly targetStage?: DispatchStage
   readonly reviewsJobIDs: ReadonlyArray<string> | undefined
@@ -460,7 +560,23 @@ export interface ContinueReviewGuardInput {
 export async function enforceContinueReviewGuard(
   journal: DispatchJournal,
   input: ContinueReviewGuardInput,
+  options: DispatchReviewGuardOptions = {},
 ): Promise<ReviewGuardOutcome> {
+  const guarded =
+    isAuthorReviewerRole(input.targetRole) ||
+    isCodeReviewerRole(input.targetRole) ||
+    (input.targetRole === "solution-reviewer" && input.targetProtocol === "code_plan_review")
+  if (!guarded) return pass()
+  if (
+    options.requireExplicitAuthorModel === true &&
+    (options.referenceAuthorModel === undefined || options.referenceAuthorModel.length === 0)
+  ) {
+    return fail(
+      "referenceAuthorModel is required (requireExplicitAuthorModel) but was omitted; the review guard needs the author's actual model to verify the reviewer",
+    )
+  }
+  const identityProblem = validateReviewerModelIdentity(input.targetModel ?? undefined, options.modelIdentityResolver)
+  if (identityProblem !== undefined) return identityProblem
   if (isAuthorReviewerRole(input.targetRole)) {
     if (!isAuthorReviewerStage(input.targetStage)) {
       return fail("author-reviewer target session records no review stage; start a fresh author-reviewer dispatch with a stage")
@@ -479,6 +595,7 @@ export async function enforceContinueReviewGuard(
       tierGuidance: "a continuation cannot change the session's seat; start a fresh review dispatch with author-reviewer-senior",
       conflictGuidance:
         "pass the author-writer job_id(s) this session actually reviews, or change tier_models or the author-reviewer model and start a fresh review dispatch",
+      modelIdentityResolver: options.modelIdentityResolver,
     })
   }
   const codeReviewer = isCodeReviewerRole(input.targetRole)
@@ -499,8 +616,8 @@ export async function enforceContinueReviewGuard(
     )
   }
   if (planContractReviewer) {
-    const techLeadModel = resolveRoleModel(input.config, "tech-lead")
-    if (sameModelOrFamily(input.targetModel, techLeadModel)) {
+    const techLeadModel = resolveReferenceModel(options, "tech-lead", input.config)
+    if (sameModelOrFamily(input.targetModel, techLeadModel, options.modelIdentityResolver)) {
       return fail(
         modelConflictMessage(
           seat,
@@ -534,7 +651,7 @@ export async function enforceContinueReviewGuard(
         `code-engineer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; start a fresh review dispatch`,
       )
     }
-    if (sameModelOrFamily(input.targetModel, loaded.model)) {
+    if (sameModelOrFamily(input.targetModel, loaded.model, options.modelIdentityResolver)) {
       return fail(
         modelConflictMessage(
           seat,

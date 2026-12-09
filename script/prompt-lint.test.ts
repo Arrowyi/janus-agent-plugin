@@ -174,6 +174,8 @@ describe("prompt word budgets", () => {
     for (const file of [
       "research-leaf.md",
       "dispatch-hub.md",
+      "dispatch-framing.md",
+      "dispatch-native.md",
       "reasoning-failures.md",
       "mode-routing.md",
       "claim-types.md",
@@ -239,6 +241,29 @@ describe("cross-file duplicate sentences", () => {
     expect(fragment).toContain(cardLine)
     for (const file of ["janus.md", "consultant.md"]) {
       expect(await readText(join(ASSETS, "agents", file))).not.toContain(cardLine)
+    }
+  })
+
+  test("the de-biased dispatch framing paragraph lives only in dispatch-framing.md", async () => {
+    // The paragraph moves verbatim out of the hub fragment and must have one home.
+    const marker = "**De-biased dispatch framing.**"
+    const framing = await readText(join(ASSETS, "principles", "dispatch-framing.md"))
+    expect(framing).toContain(marker)
+    const hub = await readText(join(ASSETS, "principles", "dispatch-hub.md"))
+    expect(hub).not.toContain(marker)
+  })
+
+  test("dispatch-native carries the per-role legal header keys and the context helper", async () => {
+    const native = await readText(join(ASSETS, "principles", "dispatch-native.md"))
+    for (const key of [
+      "protocol=code_plan_review reviews_job_ids=<ids>",
+      "protocol=code_plan_review stage=plan",
+      "protocol=code_plan_review stage=final reviews_job_ids=<ids>",
+      "protocol=design_premortem",
+      "stage=outline|unit|reader|final reviews_job_ids=<ids>",
+      "bin/janus-context",
+    ]) {
+      expect(native).toContain(key)
     }
   })
 
@@ -311,8 +336,8 @@ describe("cross-file duplicate sentences", () => {
 describe("prompt layering discipline", () => {
   // A model prompt is shared by every role that runs the model, so it must
   // stay role-agnostic; a role asset is shared by every model that drives the
-  // role, so it must stay model-agnostic. The 15 tokens are the 15 registered
-  // role names.
+  // role, so it must stay model-agnostic. The 15 patterns cover the 19
+  // registered role names (the four split families collapse to one pattern).
   const ROLE_NAME_PATTERNS: RegExp[] = [
     /\bjanus\b/i,
     /\bsimple\b/i,

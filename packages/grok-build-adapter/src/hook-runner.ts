@@ -1,0 +1,1082 @@
+/**
+ * The Grok Build (Cursor desktop) hook runner — the thin, honest guard heart.
+ *
+ * One bundle (`dist/grok-hook-runner.js`) serves every configured hook event;
+ * the event is read from the payload's `hook_event_name` (or an explicit
+ * `--event` argv flag) and the flow is:
+ *
+ * - `subagentStart` (`^janus-.*`, `failClosed: true`): non-fatal state dirs,
+ *   pinned/mapped model enforcement, resume drift rejection, the review-seat
+ *   guard over `journal-grok/`, and a `kind: "janus"` correlation file;
+ *   `--foreign-only` (the unmatched entry) deterministically skips `janus-*`
+ *   and records `kind: "foreign"`.
+ * - `preToolUse(Task)`: canonical role, explicit caller identity, the
+ *   direct-probe allow-list, the caller DAG, the anchored line-1 dispatch
+ *   header (fresh and resume), the advisory `janus-tech-lead` transcript
+ *   watermark, and the launch correlation file.
+ * - inside-subagent `preToolUse`: `kind: "foreign"` passes untouched;
+ *   `kind: "janus"` runs `evaluateRoleCapability` through the runtime
+ *   `grok-tool-map.json`, with the Grok privileged-path ctx and a fail-closed
+ *   deny on the tool-map error state. A missing correlation denies only while
+ *   a live Janus correlation exists (accepted limit, see design C6(4)).
+ * - `postToolUse(Task)` + `subagentStop`: double-redundant idempotent
+ *   `journal-grok/` persistence keyed by the native `agentId`, the resume
+ *   mtime refresh + continuation spec, a proven-or-refused hold release (a
+ *   refused release reaches the caller and keeps every hold), an
+ *   `additional_context` receipt with the core-hash skew advisory, correlation
+ *   cleanup, and the hourly sweep.
+ *
+ * The whole body is wrapped in one `try/catch` (design C6(1)): an internal
+ * exception denies Janus-correlated / uncorrelated-subagent / unparseable
+ * payloads with BOTH `user_message` and `agent_message`, allows an already
+ * resolved `kind: "foreign"` launch or a clean non-Janus main-chat call, and
+ * writes a best-effort error log capped at 256 KB.
+ */
+import { createHash } from "node:crypto"
+import { mkdir, readFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
+import { join } from "node:path"
+
+import {
+  computeProjectId,
+  enforceDispatchReviewGuard,
+  ensureStateDirs,
+  isCodeEngineerRole,
+  normalizeDispatchRole,
+  normalizeModelKey,
+  resolveContextWatermarkConfig,
+  type DispatchRole,
+  type JournalStore,
+  type ModelIdentityResolver,
+} from "@janus-agent/agent-runtime"
+
+import { loadGrokBuildConfig, type GrokBuildConfig } from "./config.ts"
+import { createGrokBuildModelIdentityResolver } from "./model-catalog.ts"
+import { readGrokToolMap, type GrokToolMapState } from "./tool-map.ts"
+import {
+  countLiveJanusCorrelations,
+  findCorrelationBySubagentId,
+  listCorrelations,
+  readCorrelation,
+  removeCorrelation,
+  writeCorrelation,
+  type CorrelationRecord,
+} from "./hook-correlation.ts"
+import { parseDispatchHeader, isReviewSeat, type ParsedDispatchHeader } from "./hook-header.ts"
+import { pinRootJournal, releaseResumeHold } from "./hook-hold.ts"
+import { grokHookCapabilityCtx, guardGrokToolCall, toRuntimePluginConfig } from "./hook-capability.ts"
+import { buildWatermarkAdvisory, readTranscriptTokens } from "./hook-watermark.ts"
+import { appendBoundedErrorLog, formatHookErrorEntry } from "./hook-errors.ts"
+import {
+  buildGrokJobSpec,
+  createGrokJournalStore,
+  persistJobSpec,
+  readJobSpec,
+  touchJobRoot,
+  type PersistResult,
+} from "./hook-journal.ts"
+import {
+  sha256Hex,
+  resolveGrokActiveRoot,
+  resolveGrokErrorLogPath,
+} from "./hook-paths.ts"
+import { runGrokSweep, type GrokSweepInput, type GrokSweepResult } from "./hook-sweep.ts"
+
+export type GrokHookEvent = "subagentStart" | "preToolUse" | "postToolUse" | "subagentStop"
+
+const HOOK_EVENTS: readonly GrokHookEvent[] = ["subagentStart", "preToolUse", "postToolUse", "subagentStop"]
+
+/** The JSON the host reads from stdout. Denials always carry both messages. */
+export interface GrokHookOutput {
+  readonly permission: "allow" | "deny"
+  readonly user_message?: string
+  readonly agent_message?: string
+  readonly additional_context?: string
+}
+
+/** Injectable seams so every guard stage is exception-injectable in tests. */
+export interface GrokHookRunnerOptions {
+  readonly env?: NodeJS.ProcessEnv
+  readonly now?: () => number
+  readonly readToolMap?: (env: NodeJS.ProcessEnv) => Promise<GrokToolMapState>
+  readonly journal?: JournalStore
+  readonly runSweep?: (input: GrokSweepInput) => Promise<GrokSweepResult>
+  readonly readTranscript?: (path: string | null | undefined) => Promise<number | undefined>
+  readonly coreHash?: () => Promise<string | undefined>
+  readonly logError?: (entry: string) => void
+}
+
+type Payload = Record<string, unknown>
+
+interface EventContext {
+  payload: Payload | undefined
+  event: GrokHookEvent | undefined
+  kind: "janus" | "foreign" | undefined
+  insideSubagent: boolean
+  subagentEvent: boolean
+}
+
+interface ResolvedDeps {
+  readonly env: NodeJS.ProcessEnv
+  readonly now: number
+  readonly readToolMap: (env: NodeJS.ProcessEnv) => Promise<GrokToolMapState>
+  readonly journal: JournalStore
+  readonly runSweep: (input: GrokSweepInput) => Promise<GrokSweepResult>
+  readonly readTranscript: (path: string | null | undefined) => Promise<number | undefined>
+  readonly coreHash: () => Promise<string | undefined>
+  readonly logError: (entry: string) => void
+}
+
+function isRecord(value: unknown): value is Payload {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function text(payload: Payload | undefined, key: string): string | undefined {
+  if (payload === undefined) return undefined
+  const value = payload[key]
+  return typeof value === "string" && value.length > 0 ? value : undefined
+}
+
+function object(payload: Payload | undefined, key: string): Payload | undefined {
+  if (payload === undefined) return undefined
+  const value = payload[key]
+  return isRecord(value) ? value : undefined
+}
+
+function allow(additionalContext?: string): GrokHookOutput {
+  return additionalContext === undefined
+    ? { permission: "allow" }
+    : { permission: "allow", additional_context: additionalContext }
+}
+
+function deny(reason: string, guidance?: string): GrokHookOutput {
+  const userMessage = `Error: Task blocked by janus hook: ${reason}`
+  const agentMessage = `[janus hook] ${reason}${guidance === undefined ? "" : ` — ${guidance}`}`
+  return { permission: "deny", user_message: userMessage, agent_message: agentMessage }
+}
+
+/** The default core hash: `sha256` of the executing hook bundle file. */
+async function defaultCoreHash(): Promise<string | undefined> {
+  try {
+    const body = await readFile(fileURLToPath(import.meta.url))
+    return createHash("sha256").update(body).digest("hex")
+  } catch {
+    return undefined
+  }
+}
+
+function resolveDeps(options: GrokHookRunnerOptions): ResolvedDeps {
+  const env = options.env ?? process.env
+  return {
+    env,
+    now: options.now === undefined ? Date.now() : options.now(),
+    readToolMap: options.readToolMap ?? readGrokToolMap,
+    journal: options.journal ?? createGrokJournalStore(env),
+    runSweep: options.runSweep ?? runGrokSweep,
+    readTranscript: options.readTranscript ?? readTranscriptTokens,
+    coreHash: options.coreHash ?? defaultCoreHash,
+    logError:
+      options.logError ??
+      ((entry) => {
+        try {
+          appendBoundedErrorLog(resolveGrokErrorLogPath(env), entry)
+        } catch {
+          // Best-effort only.
+        }
+      }),
+  }
+}
+
+function workspaceDirectory(payload: Payload): string {
+  const roots = payload.workspace_roots
+  if (Array.isArray(roots)) {
+    for (const root of roots) {
+      if (typeof root === "string" && root.length > 0) return root
+    }
+  }
+  return process.cwd()
+}
+
+function canonicalRole(subagentType: string): DispatchRole | undefined {
+  if (!subagentType.startsWith("janus-")) return undefined
+  return normalizeDispatchRole(subagentType.slice("janus-".length))
+}
+
+function isJanusType(subagentType: string | undefined): boolean {
+  return subagentType !== undefined && subagentType.startsWith("janus-")
+}
+
+function argvValue(argv: readonly string[], flag: string): string | undefined {
+  const index = argv.indexOf(flag)
+  if (index < 0) return undefined
+  return argv[index + 1]
+}
+
+function inferEvent(payload: Payload, argv: readonly string[]): GrokHookEvent | undefined {
+  const raw = argvValue(argv, "--event") ?? text(payload, "hook_event_name")
+  return HOOK_EVENTS.find((event) => event === raw)
+}
+
+function extractAgentId(payload: Payload): string | undefined {
+  for (const key of ["tool_output", "updated_mcp_tool_output", "tool_response"]) {
+    const candidate = object(payload, key)
+    const agentId = text(candidate, "agentId")
+    if (agentId !== undefined) return agentId
+  }
+  return undefined
+}
+
+/** Every model id the payload reports (authoritative first, distinct values). */
+function reportedModels(payload: Payload): { readonly authoritative?: string; readonly all: string[] } {
+  const model = text(payload, "model")
+  const subagentModel = text(payload, "subagent_model")
+  const authoritative = model ?? subagentModel
+  const all = [...new Set([model, subagentModel].filter((value): value is string => value !== undefined))]
+  return { ...(authoritative !== undefined ? { authoritative } : {}), all }
+}
+
+function modelProblems(models: readonly string[], resolver: ModelIdentityResolver): string | undefined {
+  for (const model of models) {
+    const identity = resolver(model)
+    if (!identity.isPinned) {
+      return `model "${model}" is not pinned (auto/auto-smart/inherit name no concrete model); pin a concrete Grok Build model`
+    }
+    if (identity.family === undefined) {
+      return `model "${model}" maps to no vendor family under strict identity resolution; pin a verified Grok Build model`
+    }
+  }
+  return undefined
+}
+
+/**
+ * Load the Grok config. A config failure is a fail-closed condition for every
+ * Janus path: the adapter cannot decide capability, watermark or review
+ * legality without it.
+ */
+async function loadConfig(deps: ResolvedDeps): Promise<GrokBuildConfig> {
+  return loadGrokBuildConfig(deps.env)
+}
+
+async function ensureGrokDirs(deps: ResolvedDeps, config: GrokBuildConfig, directory: string): Promise<void> {
+  try {
+    ensureStateDirs(toRuntimePluginConfig(config), deps.env, directory)
+  } catch {
+    // Non-fatal: the permission pattern still ships.
+  }
+  try {
+    await mkdir(join(resolveGrokActiveRoot(deps.env), computeProjectId(directory)), { recursive: true, mode: 0o700 })
+  } catch {
+    // Non-fatal.
+  }
+}
+
+async function recordCorrelation(input: {
+  readonly activeRoot: string
+  readonly projectID: string
+  readonly record: CorrelationRecord
+}): Promise<void> {
+  await writeCorrelation(input.activeRoot, input.projectID, input.record)
+}
+
+/* ------------------------------------------------------------------------- *
+ * subagentStart
+ * ------------------------------------------------------------------------- */
+
+async function handleSubagentStart(
+  ctx: EventContext,
+  argv: readonly string[],
+  deps: ResolvedDeps,
+): Promise<GrokHookOutput> {
+  const payload = ctx.payload
+  if (payload === undefined) throw new Error("subagentStart payload missing")
+  const subagentType = text(payload, "subagent_type")
+  if (subagentType === undefined) throw new Error("subagentStart payload has no subagent_type")
+
+  const directory = workspaceDirectory(payload)
+  const projectID = computeProjectId(directory)
+  const activeRoot = resolveGrokActiveRoot(deps.env)
+  const foreignOnly = argv.includes("--foreign-only")
+
+  if (!subagentType.startsWith("janus-")) {
+    ctx.kind = "foreign"
+    if (foreignOnly) {
+      const toolUseID = text(payload, "tool_call_id") ?? text(payload, "subagent_id")
+      if (toolUseID !== undefined) {
+        await recordCorrelation({
+          activeRoot,
+          projectID,
+          record: {
+            v: 1,
+            kind: "foreign",
+            tool_use_id: toolUseID,
+            subagent_type: subagentType,
+            project_id: projectID,
+            workspace: directory,
+            created_at: deps.now,
+            caller: ctx.insideSubagent ? "subagent" : "depth-0-user",
+            ...(text(payload, "model") !== undefined ? { caller_model: text(payload, "model") } : {}),
+            ...(text(payload, "subagent_id") !== undefined ? { subagent_id: text(payload, "subagent_id") } : {}),
+          },
+        })
+      }
+    }
+    return allow()
+  }
+  if (foreignOnly) return allow() // Deterministic skip: never a file race with entry 1.
+
+  ctx.kind = "janus"
+  const role = canonicalRole(subagentType)
+  if (role === undefined) {
+    return deny(
+      `${subagentType} is not a dispatchable Janus role`,
+      "only canonical dispatch roles may launch here; janus and architect are not dispatchable",
+    )
+  }
+  const toolUseID = text(payload, "tool_call_id") ?? text(payload, "subagent_id")
+  if (toolUseID === undefined) return deny("subagentStart payload carries no tool_call_id")
+
+  const config = await loadConfig(deps)
+  await ensureGrokDirs(deps, config, directory)
+  const resolver = createGrokBuildModelIdentityResolver(config.model_aliases)
+
+  const existing = await readCorrelation(activeRoot, projectID, toolUseID)
+  const models = reportedModels(payload)
+  if (models.all.length === 0) return deny("subagentStart payload reports no model; the pin cannot be verified")
+  const problem = modelProblems(models.all, resolver)
+  if (problem !== undefined) return deny(problem, "pin a verified Grok Build model and retry")
+
+  // Resume model drift: the root agentId's original JobSpec is the baseline.
+  const resumeAgentId = existing?.resume_agent_id
+  if (resumeAgentId !== undefined) {
+    const original = await readJobSpec(deps.journal, { jobID: resumeAgentId, directory })
+    if (original.error !== undefined) {
+      return deny(`cannot read the original job ${resumeAgentId} of this resume: ${original.error}`)
+    }
+    if (original.spec === undefined) {
+      return deny(
+        `cannot verify resume model continuity: no journal-grok JobSpec for agentId ${resumeAgentId}`,
+        "relaunch the role fresh instead of resuming an unrecorded session",
+      )
+    }
+    const originalModel = original.spec.model_chain[0]
+    const currentModel = models.authoritative
+    if (originalModel === null || originalModel === undefined || currentModel === undefined) {
+      return deny(`cannot verify resume model continuity for agentId ${resumeAgentId} (a model is unpinned)`)
+    }
+    if (normalizeModelKey(originalModel) !== normalizeModelKey(currentModel)) {
+      return deny(
+        `resume model drift: agentId ${resumeAgentId} was launched on "${originalModel}" but resumes on "${currentModel}"`,
+        "resume with the original model, or relaunch the role fresh",
+      )
+    }
+  }
+
+  await recordCorrelation({
+    activeRoot,
+    projectID,
+    record: {
+      v: 1,
+      kind: "janus",
+      tool_use_id: toolUseID,
+      subagent_type: subagentType,
+      project_id: projectID,
+      workspace: directory,
+      created_at: existing?.created_at ?? deps.now,
+      role,
+      ...(text(payload, "subagent_id") !== undefined ? { subagent_id: text(payload, "subagent_id") } : {}),
+      ...(existing?.caller !== undefined ? { caller: existing.caller } : { caller: ctx.insideSubagent ? "subagent" : "depth-0-user" }),
+      ...(existing?.caller_model !== undefined ? { caller_model: existing.caller_model } : {}),
+      ...(models.authoritative !== undefined ? { model: models.authoritative } : {}),
+      ...(existing?.resume_agent_id !== undefined ? { resume_agent_id: existing.resume_agent_id } : {}),
+      ...(existing?.dispatch !== undefined ? { dispatch: existing.dispatch } : {}),
+      ...(existing?.prompt !== undefined ? { prompt: existing.prompt } : {}),
+      ...(existing?.transcript_path !== undefined ? { transcript_path: existing.transcript_path } : {}),
+      ...(existing?.core_hash !== undefined ? { core_hash: existing.core_hash } : {}),
+    },
+  })
+
+  const header = existing?.dispatch
+  if (isReviewSeat(role) && header === undefined) {
+    return deny(
+      `${role} launch has no recorded dispatch header; the review contract cannot be verified`,
+      "the launch correlation must be written by preToolUse(Task) before subagentStart",
+    )
+  }
+  const guard = await enforceDispatchReviewGuard(
+    deps.journal,
+    {
+      role,
+      protocol: header?.protocol,
+      stage: header?.stage,
+      reviewsJobIDs: header?.reviewsJobIDs,
+      reviewerModel: models.authoritative,
+      config: toRuntimePluginConfig(config),
+      directory,
+    },
+    {
+      modelIdentityResolver: resolver,
+      ...(existing?.caller_model !== undefined ? { referenceAuthorModel: existing.caller_model } : {}),
+      requireExplicitAuthorModel: true,
+    },
+  )
+  if (!guard.ok) return deny(guard.message, "adjust the reviewer/author model or the dispatch header and retry")
+  return allow()
+}
+
+/* ------------------------------------------------------------------------- *
+ * preToolUse
+ * ------------------------------------------------------------------------- */
+
+async function handlePreToolUse(
+  ctx: EventContext,
+  deps: ResolvedDeps,
+): Promise<GrokHookOutput> {
+  const payload = ctx.payload
+  if (payload === undefined) throw new Error("preToolUse payload missing")
+  const toolName = text(payload, "tool_name")
+  if (toolName === undefined) throw new Error("preToolUse payload has no tool_name")
+
+  if (toolName === "Task") return handleTaskLaunch(ctx, deps)
+  if (ctx.insideSubagent) return handleInsideSubagentTool(ctx, deps, toolName)
+  return allow()
+}
+
+async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<GrokHookOutput> {
+  const payload = ctx.payload
+  if (payload === undefined) throw new Error("Task payload missing")
+  const toolInput = object(payload, "tool_input") ?? {}
+  const subagentType = text(toolInput, "subagent_type")
+  if (subagentType === undefined) return deny("Task payload carries no tool_input.subagent_type")
+
+  const directory = workspaceDirectory(payload)
+  const projectID = computeProjectId(directory)
+  const activeRoot = resolveGrokActiveRoot(deps.env)
+  const toolUseID = text(payload, "tool_use_id")
+  if (toolUseID === undefined) return deny("Task payload carries no tool_use_id")
+
+  if (!subagentType.startsWith("janus-")) {
+    ctx.kind = "foreign"
+    await recordCorrelation({
+      activeRoot,
+      projectID,
+      record: {
+        v: 1,
+        kind: "foreign",
+        tool_use_id: toolUseID,
+        subagent_type: subagentType,
+        project_id: projectID,
+        workspace: directory,
+        created_at: deps.now,
+        caller: ctx.insideSubagent ? "subagent" : "depth-0-user",
+        ...(text(payload, "model") !== undefined ? { caller_model: text(payload, "model") } : {}),
+      },
+    })
+    return allow()
+  }
+
+  ctx.kind = "janus"
+  const role = canonicalRole(subagentType)
+  if (role === undefined) {
+    return deny(
+      `${subagentType} is not a dispatchable Janus role`,
+      "only canonical dispatch roles may be launched; janus and architect are not dispatchable",
+    )
+  }
+
+  // Caller identity: an inside-subagent launch reads the parent correlation;
+  // a main-chat launch is the depth-0 user.
+  let caller = "depth-0-user"
+  let callerModel = text(payload, "model")
+  if (ctx.insideSubagent) {
+    const parentToolCallID = text(payload, "parent_tool_call_id")
+    if (parentToolCallID === undefined) return deny("subagent Task call carries no parent_tool_call_id")
+    const parent = await readCorrelation(activeRoot, projectID, parentToolCallID)
+    if (parent === undefined) {
+      return deny(
+        "uncorrelated subagent dispatch: the parent Task correlation file is missing",
+        "the parent launch must be recorded by preToolUse(Task); return the task to the primary caller",
+      )
+    }
+    if (parent.kind !== "janus") {
+      return deny("a foreign Cursor subagent cannot dispatch a janus-* role")
+    }
+    caller = parent.role ?? "unknown"
+    callerModel = parent.model ?? parent.caller_model
+  }
+
+  // Direct-probe allow-list: only the tech-lead may dispatch senior coding work.
+  if (isCodeEngineerRole(role) && role !== "code-engineer-junior" && caller !== "tech-lead") {
+    return deny(
+      `direct ${role} dispatch from ${caller} is restricted to the code-engineer-junior probe seat`,
+      "dispatch code-engineer-junior for a zero-persistent-change probe, or hand persistent coding tasks to tech-lead",
+    )
+  }
+  // Caller DAG: a dispatched sub-session cannot dispatch a primary coordinator.
+  if (caller !== "depth-0-user" && (role === "consultant" || role === "tech-lead" || role === "author")) {
+    return deny(
+      `dispatched session cannot dispatch ${role}`,
+      "return the request to the primary caller",
+    )
+  }
+
+  const header = parseDispatchHeader(text(toolInput, "prompt"), role)
+  if (!header.ok) return deny(header.reason, "fix the anchored line-1 [janus-dispatch: ...] header and retry")
+
+  const config = await loadConfig(deps)
+  let advisory: string | undefined
+  if (role === "tech-lead") {
+    const tokens = await deps.readTranscript(payload.transcript_path as string | null | undefined)
+    advisory = buildWatermarkAdvisory(tokens, resolveContextWatermarkConfig(toRuntimePluginConfig(config)))
+  }
+
+  // A resume PINS the root journal's inode (atomic `link(2)`) BEFORE the
+  // correlation exists: the sweep may then unlink the aged canonical name
+  // freely and the evidence survives under the hold. `ENOENT` means the root is
+  // already gone, which is an honest fail-closed denial — nothing is withdrawn
+  // and nothing is waited for.
+  const resumeAgentID = text(toolInput, "resume")
+  if (resumeAgentID !== undefined) {
+    const pinned = await pinRootJournal({
+      env: deps.env,
+      directory,
+      rootID: resumeAgentID,
+      toolUseID,
+      now: deps.now,
+    })
+    if (!pinned.ok) {
+      return deny(
+        `resume reference refused: ${pinned.reason}`,
+        "the root journal is missing; relaunch the role fresh",
+      )
+    }
+    await touchJobRoot(deps.env, { directory, jobID: resumeAgentID, now: deps.now })
+  }
+
+  let coreHash: string | undefined
+  try {
+    coreHash = await deps.coreHash()
+  } catch {
+    coreHash = undefined
+  }
+
+  await recordCorrelation({
+    activeRoot,
+    projectID,
+    record: {
+      v: 1,
+      kind: "janus",
+      tool_use_id: toolUseID,
+      subagent_type: subagentType,
+      project_id: projectID,
+      workspace: directory,
+      created_at: deps.now,
+      role,
+      caller,
+      ...(callerModel !== undefined ? { caller_model: callerModel } : {}),
+      ...(text(toolInput, "resume") !== undefined ? { resume_agent_id: text(toolInput, "resume") } : {}),
+      ...(header.header !== undefined ? { dispatch: header.header } : {}),
+      ...(text(toolInput, "prompt") !== undefined ? { prompt: text(toolInput, "prompt") } : {}),
+      ...(typeof payload.transcript_path === "string" || payload.transcript_path === null
+        ? { transcript_path: payload.transcript_path }
+        : {}),
+      ...(coreHash !== undefined ? { core_hash: coreHash } : {}),
+    },
+  })
+
+  return allow(advisory)
+}
+
+async function handleInsideSubagentTool(
+  ctx: EventContext,
+  deps: ResolvedDeps,
+  toolName: string,
+): Promise<GrokHookOutput> {
+  const payload = ctx.payload
+  if (payload === undefined) throw new Error("preToolUse payload missing")
+  const directory = workspaceDirectory(payload)
+  const projectID = computeProjectId(directory)
+  const activeRoot = resolveGrokActiveRoot(deps.env)
+  const parentToolCallID = text(payload, "parent_tool_call_id")
+  if (parentToolCallID === undefined) return deny("inside-subagent tool call carries no parent_tool_call_id")
+
+  const correlation = await readCorrelation(activeRoot, projectID, parentToolCallID)
+  if (correlation === undefined) {
+    // Fail closed only while a live Janus subagent exists in this workspace.
+    const live = await countLiveJanusCorrelations(activeRoot, projectID, deps.now)
+    if (live > 0) {
+      return deny(
+        `launch correlation missing while ${live} live Janus subagent(s) exist in this workspace`,
+        "the hook correlation file is the role identity source; restart the subagent so preToolUse(Task) records it",
+      )
+    }
+    return allow()
+  }
+  if (correlation.kind === "foreign") {
+    ctx.kind = "foreign"
+    return allow()
+  }
+  ctx.kind = "janus"
+  const role = correlation.role
+  if (role === undefined) return deny("the Janus launch correlation carries no canonical role")
+
+  const config = await loadConfig(deps)
+  let mapState: GrokToolMapState
+  try {
+    mapState = await deps.readToolMap(deps.env)
+  } catch (error) {
+    return deny(
+      `grok-tool-map read failed: ${error instanceof Error ? error.message : String(error)}`,
+      "fix or remove grok-tool-map.json; the runner never silently falls back to defaults",
+    )
+  }
+  const result = guardGrokToolCall({
+    mapState,
+    role,
+    toolName,
+    toolInput: object(payload, "tool_input"),
+    ctx: grokHookCapabilityCtx(deps.env, {
+      config,
+      directory: correlation.workspace.length > 0 ? correlation.workspace : directory,
+      role,
+    }),
+  })
+  if (!result.ok) {
+    return deny(
+      `grok-tool-map is in the error state (${result.reason})`,
+      "fix or remove grok-tool-map.json; default rules are NOT silently restored",
+    )
+  }
+  if (result.evaluation.effect !== "allow") {
+    return deny(
+      `${role} ${toolName}: ${result.evaluation.effect} — ${result.evaluation.reason}`,
+      "this host hook has no interactive approval channel; change the invocation or the role",
+    )
+  }
+  return allow()
+}
+
+/* ------------------------------------------------------------------------- *
+ * postToolUse / subagentStop
+ * ------------------------------------------------------------------------- */
+
+interface PersistCompletionInput {
+  readonly deps: ResolvedDeps
+  readonly directory: string
+  readonly projectID: string
+  readonly agentID: string
+  readonly role: DispatchRole
+  readonly agentName: string
+  readonly model: string | undefined
+  readonly prompt: string
+  readonly header: ParsedDispatchHeader | undefined
+  readonly resumeAgentID: string | undefined
+  readonly toolUseID: string | undefined
+}
+
+interface PersistCompletionResult {
+  readonly result: PersistResult | undefined
+  readonly receipt: string | undefined
+  /** A hold-release failure that must reach the completion advisory. */
+  readonly warning?: string
+}
+
+async function persistCompletion(input: PersistCompletionInput): Promise<PersistCompletionResult> {
+  const { deps } = input
+  if (input.resumeAgentID !== undefined) {
+    // The resumed root is the one this launch pinned and references, whatever
+    // agent id the host reports: a mismatch is refused when the continuation is
+    // published (its parent, continued_from and session_id must agree).
+    await touchJobRoot(deps.env, { directory: input.directory, jobID: input.resumeAgentID, now: deps.now })
+    if (input.toolUseID === undefined) {
+      return { result: undefined, receipt: `[janus-journal] resume of ${input.agentID} touched; no tool_use_id to key the continuation` }
+    }
+    const continuationID = sha256Hex(input.toolUseID)
+    const spec = buildGrokJobSpec({
+      jobID: continuationID,
+      role: input.role,
+      agentName: input.agentName,
+      model: input.model,
+      prompt: input.prompt,
+      parentID: input.agentID,
+      directory: input.directory,
+      createdAt: deps.now,
+      ...(input.header?.protocol !== undefined ? { protocol: input.header.protocol } : {}),
+      ...(input.header?.stage !== undefined ? { stage: input.header.stage } : {}),
+      continuationOf: input.resumeAgentID,
+    })
+    const result = await persistJobSpec(deps.journal, {
+      env: deps.env,
+      jobID: continuationID,
+      directory: input.directory,
+      spec,
+    })
+    let warning: string | undefined
+    if (result.status !== "error" && input.toolUseID !== undefined) {
+      // The continuation spec now references the root durably. Release exactly
+      // this launch's holds; the release proves or restores the canonical body
+      // and keeps one durable backup hold. A failure keeps every hold and
+      // reaches the caller: the only good copy is never discarded.
+      const released = await releaseResumeHold({
+        env: deps.env,
+        directory: input.directory,
+        rootID: input.resumeAgentID,
+        toolUseID: input.toolUseID,
+        now: deps.now,
+      })
+      if (!released.ok) {
+        warning =
+          `[janus-journal] WARNING: held evidence for ${input.resumeAgentID} was not released ` +
+          `(${released.reason}); no hold was released — inspect journal-grok/${input.projectID}/holds ` +
+          "before retrying the resume"
+      }
+    }
+    return {
+      result,
+      receipt: `[janus-journal] resume recorded: continuation of ${input.resumeAgentID} under ${continuationID} (journal-grok/${input.projectID})`,
+      ...(warning !== undefined ? { warning } : {}),
+    }
+  }
+
+  const spec = buildGrokJobSpec({
+    jobID: input.agentID,
+    role: input.role,
+    agentName: input.agentName,
+    model: input.model,
+    prompt: input.prompt,
+    parentID: input.agentID,
+    directory: input.directory,
+    createdAt: deps.now,
+    ...(input.header?.protocol !== undefined ? { protocol: input.header.protocol } : {}),
+    ...(input.header?.stage !== undefined ? { stage: input.header.stage } : {}),
+  })
+  const result = await persistJobSpec(deps.journal, {
+    env: deps.env,
+    jobID: input.agentID,
+    directory: input.directory,
+    spec,
+  })
+  return { result, receipt: `[janus-journal] recorded ${input.role} job ${input.agentID} in journal-grok/${input.projectID}` }
+}
+
+async function coreHashSkewAdvisory(
+  correlation: CorrelationRecord | undefined,
+  deps: ResolvedDeps,
+): Promise<string | undefined> {
+  const launchHash = correlation?.core_hash
+  if (launchHash === undefined) return undefined
+  let current: string | undefined
+  try {
+    current = await deps.coreHash()
+  } catch {
+    return undefined
+  }
+  if (current === undefined || current === launchHash) return undefined
+  return (
+    `[janus-core-hash] the hook bundle changed mid-run (launch ${launchHash.slice(0, 12)} vs now ` +
+    `${current.slice(0, 12)}); restart the session so the hooks and exported assets match`
+  )
+}
+
+function persistAdvisory(result: PersistResult | undefined): string | undefined {
+  if (result === undefined) return undefined
+  if (result.status === "error") return `[janus-journal] WARNING: journal persistence failed (${result.error})`
+  return undefined
+}
+
+async function handlePostToolUse(ctx: EventContext, deps: ResolvedDeps): Promise<GrokHookOutput> {
+  const payload = ctx.payload
+  if (payload === undefined) throw new Error("postToolUse payload missing")
+  const toolName = text(payload, "tool_name")
+  if (toolName !== "Task") return allow()
+
+  const directory = workspaceDirectory(payload)
+  const projectID = computeProjectId(directory)
+  const activeRoot = resolveGrokActiveRoot(deps.env)
+  const toolUseID = text(payload, "tool_use_id")
+  const toolInput = object(payload, "tool_input") ?? {}
+  const correlation = toolUseID === undefined ? undefined : await readCorrelation(activeRoot, projectID, toolUseID)
+
+  if (correlation?.kind === "foreign") {
+    ctx.kind = "foreign"
+    return allow()
+  }
+
+  const subagentType = correlation?.subagent_type ?? text(toolInput, "subagent_type")
+  if (isJanusType(subagentType) || correlation?.kind === "janus") ctx.kind = "janus"
+
+  const agentID = extractAgentId(payload)
+  const role = correlation?.role ?? (subagentType === undefined ? undefined : canonicalRole(subagentType))
+  if (agentID === undefined || role === undefined) {
+    return allow() // postToolUse cannot block; a missing id is not a guard condition.
+  }
+
+  const resumeAgentID = correlation?.resume_agent_id ?? text(toolInput, "resume")
+  const completion = await persistCompletion({
+    deps,
+    directory,
+    projectID,
+    agentID,
+    role,
+    agentName: subagentType ?? role,
+    model: correlation?.model ?? text(payload, "model"),
+    prompt: correlation?.prompt ?? text(toolInput, "prompt") ?? "",
+    header: correlation?.dispatch,
+    resumeAgentID,
+    toolUseID,
+  })
+  const skew = await coreHashSkewAdvisory(correlation, deps)
+  const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew].filter(
+    (part): part is string => part !== undefined && part.length > 0,
+  )
+  return allow(parts.length === 0 ? undefined : parts.join(" "))
+}
+
+async function handleSubagentStop(ctx: EventContext, deps: ResolvedDeps): Promise<GrokHookOutput> {
+  const payload = ctx.payload
+  if (payload === undefined) throw new Error("subagentStop payload missing")
+  ctx.subagentEvent = true
+  const directory = workspaceDirectory(payload)
+  const projectID = computeProjectId(directory)
+  const activeRoot = resolveGrokActiveRoot(deps.env)
+
+  const subagentID = text(payload, "subagent_id")
+  const toolUseID = text(payload, "tool_use_id")
+  let correlation = subagentID === undefined ? undefined : await findCorrelationBySubagentId(activeRoot, projectID, subagentID)
+  if (correlation === undefined && toolUseID !== undefined) {
+    correlation = await readCorrelation(activeRoot, projectID, toolUseID)
+  }
+
+  const subagentType = correlation?.subagent_type ?? text(payload, "subagent_type")
+  const foreign = subagentType !== undefined && !subagentType.startsWith("janus-")
+
+  let advisory: string | undefined
+  if (foreign) {
+    ctx.kind = "foreign"
+  } else {
+    ctx.kind = "janus"
+    const role = correlation?.role ?? (subagentType === undefined ? undefined : canonicalRole(subagentType))
+    const agentID = text(payload, "child_conversation_id")
+    if (role !== undefined && agentID !== undefined) {
+      const completion = await persistCompletion({
+        deps,
+        directory,
+        projectID,
+        agentID,
+        role,
+        agentName: subagentType ?? role,
+        model: correlation?.model ?? text(payload, "model"),
+        prompt: correlation?.prompt ?? "",
+        header: correlation?.dispatch,
+        resumeAgentID: correlation?.resume_agent_id,
+        toolUseID: correlation?.tool_use_id ?? toolUseID,
+      })
+      // Mirror the postToolUse surface: this stop-path write is the backup for a
+      // dropped postToolUse, so its receipt and any persistence warning (plus a
+      // mid-run core-hash skew) must reach the caller rather than disappear.
+      const skew = await coreHashSkewAdvisory(correlation, deps)
+      const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew].filter(
+        (part): part is string => part !== undefined && part.length > 0,
+      )
+      advisory = parts.length === 0 ? undefined : parts.join(" ")
+    }
+  }
+
+  for (const record of await listCorrelations(activeRoot, projectID)) {
+    if (subagentID !== undefined && record.subagent_id === subagentID) {
+      await removeCorrelation(activeRoot, projectID, record.tool_use_id)
+    }
+  }
+  if (correlation !== undefined) await removeCorrelation(activeRoot, projectID, correlation.tool_use_id)
+
+  try {
+    await deps.runSweep({ env: deps.env, now: deps.now })
+  } catch {
+    // The sweep is bounded housekeeping; a failure never changes the decision.
+  }
+  return allow(advisory)
+}
+
+/* ------------------------------------------------------------------------- *
+ * Dispatch + top-level fail-closed catch
+ * ------------------------------------------------------------------------- */
+
+async function dispatch(ctx: EventContext, argv: readonly string[], deps: ResolvedDeps): Promise<GrokHookOutput> {
+  switch (ctx.event) {
+    case "subagentStart":
+      return handleSubagentStart(ctx, argv, deps)
+    case "preToolUse":
+      return handlePreToolUse(ctx, deps)
+    case "postToolUse":
+      return handlePostToolUse(ctx, deps)
+    case "subagentStop":
+      return handleSubagentStop(ctx, deps)
+    default:
+      return deny("unrecognized hook event")
+  }
+}
+
+function exceptionOutcome(ctx: EventContext, error: unknown): GrokHookOutput {
+  const detail = error instanceof Error ? error.message : String(error)
+  if (ctx.kind === "foreign") return allow()
+  const cleanMainChat =
+    ctx.payload !== undefined &&
+    ctx.event !== undefined &&
+    ctx.kind !== "janus" &&
+    !ctx.insideSubagent &&
+    !ctx.subagentEvent
+  if (cleanMainChat) return allow()
+  return deny(
+    `internal hook error: ${detail}`,
+    "this is a fail-closed fallback; the hook error log under $XDG_STATE_HOME/janus-agent records the detail",
+  )
+}
+
+/**
+ * Classify the Janus identity from the parsed payload BEFORE any fallible
+ * dependency (journal construction, state-root resolution, config load) runs.
+ * A `Task` launch naming a `janus-*` role is a Janus dispatch even when the
+ * environment is broken, so an exception during dependency resolution must
+ * deny rather than masquerade as a clean non-Janus main-chat call.
+ */
+function preclassifyKind(payload: Payload, event: GrokHookEvent): "janus" | undefined {
+  if (event === "subagentStart") {
+    return isJanusType(text(payload, "subagent_type")) ? "janus" : undefined
+  }
+  if (event === "preToolUse" || event === "postToolUse") {
+    if (text(payload, "tool_name") !== "Task") return undefined
+    const input = object(payload, "tool_input")
+    return isJanusType(text(input, "subagent_type")) ? "janus" : undefined
+  }
+  return undefined
+}
+
+/**
+ * Run one hook event. Every internal failure is caught here (design C6(1)).
+ */
+export async function runGrokHookEvent(
+  payload: unknown,
+  argv: readonly string[] = [],
+  options: GrokHookRunnerOptions = {},
+): Promise<GrokHookOutput> {
+  const ctx: EventContext = {
+    payload: undefined,
+    event: undefined,
+    kind: undefined,
+    insideSubagent: false,
+    subagentEvent: false,
+  }
+  let deps: ResolvedDeps | undefined
+  try {
+    if (!isRecord(payload)) throw new Error("hook payload is not a JSON object")
+    ctx.payload = payload
+    ctx.event = inferEvent(payload, argv)
+    if (ctx.event === undefined) {
+      throw new Error(
+        `unrecognized hook event "${text(payload, "hook_event_name") ?? "missing"}"; expected one of: ${HOOK_EVENTS.join(", ")}`,
+      )
+    }
+    ctx.insideSubagent = text(payload, "parent_tool_call_id") !== undefined
+    ctx.subagentEvent = ctx.event === "subagentStart" || ctx.event === "subagentStop"
+    ctx.kind = preclassifyKind(payload, ctx.event)
+    deps = resolveDeps(options)
+    return await dispatch(ctx, argv, deps)
+  } catch (error) {
+    try {
+      const resolved = deps ?? resolveDeps(options)
+      const entry = formatHookErrorEntry({ now: resolved.now, event: ctx.event, error })
+      resolved.logError(entry)
+    } catch {
+      // The error log is best-effort and must never mask the decision.
+    }
+    return exceptionOutcome(ctx, error)
+  }
+}
+
+/** The runner's main-entry input: argv, a bounded stdin read, and seams. */
+export interface GrokHookEntryInput {
+  readonly argv: readonly string[]
+  readonly readStdin: () => Promise<string>
+  readonly options?: GrokHookRunnerOptions
+}
+
+/** The bounded main-entry result (always exit 0: denial is expressed in JSON). */
+export interface GrokHookEntryResult {
+  readonly output: GrokHookOutput
+  readonly exitCode: number
+}
+
+/**
+ * The bundle entry point: read stdin once (bounded), parse, run.
+ *
+ * Empty stdin yields a bounded fail-closed result instead of a hang. The
+ * `--foreign-only` argv flag is carried through to the subagentStart handler.
+ */
+export async function runGrokHookEntry(input: GrokHookEntryInput): Promise<GrokHookEntryResult> {
+  let raw: string
+  try {
+    raw = await input.readStdin()
+  } catch {
+    raw = ""
+  }
+  if (raw.trim().length === 0) {
+    return {
+      output: deny("empty hook payload on stdin", "the host must pipe the hook event JSON to the runner"),
+      exitCode: 0,
+    }
+  }
+  let payload: unknown
+  try {
+    payload = JSON.parse(raw)
+  } catch (error) {
+    return {
+      output: deny(
+        `unparseable hook payload: ${error instanceof Error ? error.message : String(error)}`,
+        "the host must pipe the hook event JSON to the runner",
+      ),
+      exitCode: 0,
+    }
+  }
+  const output = await runGrokHookEvent(payload, input.argv, input.options)
+  return { output, exitCode: 0 }
+}
+
+/** A convenience runner object (tests and MS7 call sites). */
+export function createGrokHookRunner(options: GrokHookRunnerOptions = {}) {
+  return {
+    handle: (payload: unknown, argv: readonly string[] = []): Promise<GrokHookOutput> =>
+      runGrokHookEvent(payload, argv, options),
+    handleStdin: (input: { readonly argv: readonly string[]; readonly readStdin: () => Promise<string> }) =>
+      runGrokHookEntry({ ...input, options }),
+  }
+}
+
+/** Read stdin up to `limit` bytes; a TTY (no pipe) returns immediately. */
+export async function readStdinBounded(
+  stream: NodeJS.ReadableStream & { readonly isTTY?: boolean },
+  limit = 1024 * 1024,
+): Promise<string> {
+  if (stream.isTTY === true) return ""
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of stream) {
+    const buffer = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk as Uint8Array)
+    const remaining = limit - size
+    if (remaining <= 0) break
+    chunks.push(buffer.subarray(0, remaining))
+    size += Math.min(buffer.length, remaining)
+    if (size >= limit) break
+  }
+  return Buffer.concat(chunks).toString("utf8")
+}
+
+async function main(): Promise<void> {
+  const argv = typeof Bun === "undefined" ? process.argv.slice(2) : Bun.argv.slice(2)
+  const entry = await runGrokHookEntry({
+    argv,
+    readStdin: () => readStdinBounded(process.stdin),
+  })
+  process.stdout.write(`${JSON.stringify(entry.output)}\n`)
+  process.exitCode = entry.exitCode
+}
+
+if (import.meta.main) void main()

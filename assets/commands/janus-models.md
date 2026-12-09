@@ -64,9 +64,9 @@ Read-only. Runtime truth takes precedence; do not cite any fixed snapshot.
 2. `opencode models`, `opencode auth list`, then read OpenCode's provider enable/disable config to confirm which provider/models are available.
 3. Config path precedence:
    - `$JANUS_CONFIG`
-   - `$XDG_CONFIG_HOME/janus-agent/config.jsonc`
-   - `~/.config/janus-agent/config.jsonc`
-   Output the actual path.
+   - `$XDG_CONFIG_HOME/janus-agent/opencode.jsonc`
+   - `~/.config/janus-agent/opencode.jsonc`
+   Output the actual path (the janus per-client config for this host; the `janus_config` status line reports it too). If the path is blocked by a legacy `config.jsonc` fail-closed diagnostic, surface that error in full first and help the user move its contents into `opencode.jsonc` before anything else.
 4. Role → field:
 
    | Role | Model field | Agent field |
@@ -217,6 +217,8 @@ Write only to the user-level Janus config; overwrite existing values and add mis
 
 Write rules:
 - Write only to the resolved user config path.
+- Model changes go through the same 3-tier progressive picker as `/janus-config`: call `janus_config` `pick` with `key: <field>` for the tier-1 recommendations, then `mode: "providers"` / `mode: "search"` with `models` collected from `opencode models`, paginating 10/page with `page` when a list runs long. The tool annotates each candidate with `当前`/`默认`, prompt-block status, and a `同家族`/`跨家族` badge; surface those badges in the recommendation table.
+- If the picked model reports `提示块缺失`, offer a borrow: `model_aliases.<规范化键> = <已出厂键>`（只改提示块键，不改厂商家族）, written through the normal set flow, and mark the prompt-adaptation risk in the recommendation. Never invent a block.
 - Do not write the suite agent blocks in `~/.config/opencode/opencode.jsonc`.
 - Do not write the install prefix, `assets/`, `dist/`, `packages/`.
 - `*_model` present → replace the value; absent → add the key.
@@ -224,7 +226,7 @@ Write rules:
 - `model_prompts` present and key present → replace that key's value as a whole; key absent → add it; `model_prompts` absent → create the object.
 - Preserve JSONC comments and formatting; use targeted text edits, do not rewrite the whole file as JSON.
 - If the config file does not exist, first show the minimal content and confirm, then create it.
-- If the target model has no effective block, warn first and ask whether to evaluate/create one; do not switch silently.
+- If the target model has no effective block, warn first and offer either a `model_aliases` borrow of a shipped block or a prompt evaluation/create round; do not switch silently.
 - Before switching, confirm the target model is in `opencode models` and the provider is configured; otherwise warn and require the user to explicitly insist.
 - When the new value equals the old value, report no-op and skip the write.
 

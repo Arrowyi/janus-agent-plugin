@@ -7,6 +7,11 @@
 //   packages/opencode-adapter/src/index.ts -> dist/index.js
 //   packages/memory-mcp/src/server.ts     -> dist/memory-mcp-server.js (optional)
 //   packages/opencode-adapter/src/provider-keys-cli.ts -> dist/janus-keys.js
+//   packages/grok-build-adapter/src/config-cli.ts -> dist/janus-config.js
+//   packages/grok-build-adapter/src/context-cli.ts -> dist/janus-context.js
+//   packages/grok-build-adapter/src/cli.ts -> dist/janus-grok.js
+//   packages/grok-build-adapter/src/hook-runner.ts -> dist/grok-hook-runner.js
+//   script/uninstall-local.ts -> dist/janus-uninstall.js
 //
 // The memory-mcp entry is optional: if its source file does not exist yet, the
 // script prints a warning and continues, so the script is correct both before
@@ -47,6 +52,39 @@ const jobs: BuildJob[] = [
     outfile: join(DIST_DIR, "janus-keys.js"),
     required: true,
     naming: "janus-keys.js",
+  },
+  // The Grok Build adapter bundles are required: a bad entrypoint must fail the
+  // build instead of surfacing later as a missing bundle.
+  {
+    entrypoint: join(REPO_ROOT, "packages/grok-build-adapter/src/config-cli.ts"),
+    outfile: join(DIST_DIR, "janus-config.js"),
+    required: true,
+    naming: "janus-config.js",
+  },
+  {
+    entrypoint: join(REPO_ROOT, "packages/grok-build-adapter/src/context-cli.ts"),
+    outfile: join(DIST_DIR, "janus-context.js"),
+    required: true,
+    naming: "janus-context.js",
+  },
+  {
+    entrypoint: join(REPO_ROOT, "packages/grok-build-adapter/src/cli.ts"),
+    outfile: join(DIST_DIR, "janus-grok.js"),
+    required: true,
+    naming: "janus-grok.js",
+  },
+  {
+    entrypoint: join(REPO_ROOT, "packages/grok-build-adapter/src/hook-runner.ts"),
+    outfile: join(DIST_DIR, "grok-hook-runner.js"),
+    required: true,
+    naming: "grok-hook-runner.js",
+  },
+  // The installed `bin/janus-uninstall` shim execs this bundle.
+  {
+    entrypoint: join(REPO_ROOT, "script/uninstall-local.ts"),
+    outfile: join(DIST_DIR, "janus-uninstall.js"),
+    required: true,
+    naming: "janus-uninstall.js",
   },
 ]
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdtemp, readFile, rm } from "node:fs/promises"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -8,10 +8,17 @@ import {
   applyChange,
   effectiveValue,
   planChange,
-  readConfigState,
+  readConfigState as readConfigStateRaw,
   userSetPaths,
   validateConfigText,
 } from "./config-editor.ts"
+
+const CLIENT_ID = "test-client"
+
+/** Every test file uses one explicit client id; the loader requires it. */
+function readConfigState(env: NodeJS.ProcessEnv) {
+  return readConfigStateRaw(env, { clientId: CLIENT_ID })
+}
 
 let dir: string
 let configPath: string
@@ -137,6 +144,7 @@ describe("planChange + applyChange", () => {
   test("unknown keys and bad values are refused", async () => {
     const state = await readConfigState(env)
     expect(planChange(state, { kind: "set", key: "bogus_key", value: "1" }).errors[0]).toContain("未知配置项")
+    // No host modelValidator: the OpenCode-style provider/model shape is mandatory.
     expect(planChange(state, { kind: "set", key: "code_engineer_junior_model", value: "no-provider" }).errors[0]).toContain("provider/model")
     expect(planChange(state, { kind: "set", key: "team_caps.round_cap", value: "1.5" }).errors[0]).toContain("整数")
   })
@@ -205,3 +213,72 @@ describe("effective values", () => {
     expect(userSetPaths(raw)).toEqual([["code_engineer_junior_model"], ["mode_models", "doc", "author-writer-senior"], ["model_prompts", "glm53"]])
   })
 })
+
+describe("per-client state options", () => {
+  test("surfaces the legacy fail-closed diagnostic in state.errors", async () => {
+    const root = await mkdtemp(join(tmpdir(), "janus-config-legacy-state-"))
+    const configHome = join(root, "xdg")
+    const dir = join(configHome, "janus-agent")
+    await Bun.write(join(dir, "config.jsonc"), "{}")
+    try {
+      const state = await readConfigStateRaw({ XDG_CONFIG_HOME: configHome }, { clientId: CLIENT_ID })
+      expect(state.errors).toHaveLength(1)
+      expect(state.errors[0]).toContain(join(dir, "config.jsonc"))
+      expect(state.errors[0]).toContain(join(dir, `${CLIENT_ID}.jsonc`))
+      expect(state.exists).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("applies a host modelValidator to model fields", async () => {
+    const state = await readConfigStateRaw(env, {
+      clientId: CLIENT_ID,
+      modelValidator: (modelId) => (modelId.startsWith("acme/") ? undefined : `unsupported model ${modelId}`),
+    })
+    const plan = planChange(state, { kind: "set", key: "code_engineer_junior_model", value: "other/model" })
+    expect(plan.errors.join("\n")).toContain("unsupported model other/model")
+    const ok = planChange(state, { kind: "set", key: "code_engineer_junior_model", value: "acme/model" })
+    expect(ok.errors).toEqual([])
+  })
+
+  test("a host modelValidator owns model-id validity: a bare id skips the provider/model shape check", async () => {
+    const state = await readConfigStateRaw(env, {
+      clientId: CLIENT_ID,
+      modelValidator: (modelId) => (modelId.includes("/") ? `no slashed ids: ${modelId}` : undefined),
+    })
+    const bare = planChange(state, { kind: "set", key: "code_engineer_junior_model", value: "glm-5.3" })
+    expect(bare.errors).toEqual([])
+    expect(bare.changes[0]?.after).toBe("glm-5.3")
+    // The validator is still the gate: it can refuse what it does not serve.
+    const slashed = planChange(state, { kind: "set", key: "code_engineer_junior_model", value: "acme/model" })
+    expect(slashed.errors.join("\n")).toContain("no slashed ids: acme/model")
+    // Quoted values and other field types are unaffected by the relaxed shape check.
+    const quoted = planChange(state, { kind: "set", key: "code_engineer_junior_model", value: '"glm-5.3"' })
+    expect(quoted.changes[0]?.after).toBe("glm-5.3")
+    expect(planChange(state, { kind: "set", key: "team_caps.round_cap", value: "1.5" }).errors[0]).toContain("整数")
+  })
+
+  test("without a host modelValidator a bare id is still refused", async () => {
+    const state = await readConfigStateRaw(env, { clientId: CLIENT_ID })
+    expect(planChange(state, { kind: "set", key: "code_engineer_junior_model", value: "glm-5.3" }).errors[0]).toContain("provider/model")
+  })
+
+  test("uses host-supplied defaultModels in effective values", async () => {
+    const state = await readConfigStateRaw(env, {
+      clientId: CLIENT_ID,
+      defaultModels: { "code-engineer-junior": "acme/junior-default" },
+    })
+    expect(effectiveValue(state, ["code_engineer_junior_model"])).toEqual({
+      value: "acme/junior-default",
+      source: "default",
+    })
+  })
+
+  test("throws on a present-but-unreadable config instead of reporting a clean missing file", async () => {
+    const path = join(dir, "unreadable.jsonc")
+    mkdirSync(path)
+    await expect(readConfigStateRaw({ JANUS_CONFIG: path }, { clientId: CLIENT_ID })).rejects.toThrow("cannot read")
+  })
+})
+

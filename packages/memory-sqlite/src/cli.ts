@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// janus-memory CLI. Maintenance: export | import | migrate | check | reindex.
+// janus-memory CLI. Maintenance: export | import | migrate | check | reindex | consolidate-namespaces.
 // Browsing the consultation record: list | show <id> | search <q> | delete <id> | forget <id>.
 // Minimal argv parsing, no external dependency. Opens the store from
 // JANUS_* env vars (falling back to XDG defaults).
@@ -7,11 +7,12 @@
 import { readFile, writeFile } from "node:fs/promises"
 import { openMemoryStore, type OpenStoreOptions } from "./store.ts"
 import { exportMemory, importMemory } from "./export-import.ts"
+import { consolidateLegacyNamespaces } from "./namespace-consolidation.ts"
 
 type Row = Record<string, unknown>
 type Store = Awaited<ReturnType<typeof openMemoryStore>>
 
-const USAGE = "usage: janus-memory <export [--out f] | import --in f | migrate | check | reindex | list [--limit N] [--namespace NS] | show <id> | search <q> [--limit N] | delete <id> | forget <id>> [--json]\n"
+const USAGE = "usage: janus-memory <export [--out f] | import --in f | migrate | check | reindex | consolidate-namespaces | list [--limit N] [--namespace NS] | show <id> | search <q> [--limit N] | delete <id> | forget <id>> [--json]\n"
 
 export async function runCli(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const [command, ...rest] = argv
@@ -33,6 +34,8 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv): Promise<nu
         return await runCheck(store)
       case "reindex":
         return await runReindex(store)
+      case "consolidate-namespaces":
+        return runConsolidateNamespaces(store)
       case "list":
         return runList(store, rest)
       case "show":
@@ -94,6 +97,12 @@ async function runCheck(store: Store): Promise<number> {
 async function runReindex(store: Store): Promise<number> {
   store.reindexFts()
   process.stdout.write("reindexed\n")
+  return 0
+}
+
+function runConsolidateNamespaces(store: Store): number {
+  const outcome = consolidateLegacyNamespaces(store.db, { mode: "cli", dbPath: store.dbPath })
+  process.stdout.write(`${JSON.stringify(outcome)}\n`)
   return 0
 }
 

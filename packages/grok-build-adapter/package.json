@@ -1,0 +1,11 @@
+{
+  "name": "@janus-agent/grok-build-adapter",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Thin Grok Build (Cursor desktop) adapter that binds the host-neutral agent runtime to Grok Build: strict per-client config schema, the verified native model catalog with 19 role defaults, and the Two-Way tool map feeding evaluateRoleCapability.",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@janus-agent/agent-runtime": "workspace:*",
+    "zod": "^3.25.76"
+  }
+}

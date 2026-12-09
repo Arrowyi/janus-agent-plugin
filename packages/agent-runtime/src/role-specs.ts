@@ -205,6 +205,16 @@ export const CODE_ENGINEER_BASH_DENY_RULES: Record<string, "deny"> = {
   "sudo *": "deny",
   "janus-keys*": "deny",
   "*/janus-keys*": "deny",
+  "janus-config*": "deny",
+  "*/janus-config*": "deny",
+  "janus-grok*": "deny",
+  "*/janus-grok*": "deny",
+  "janus-uninstall*": "deny",
+  "*/janus-uninstall*": "deny",
+  "bun run install:local*": "deny",
+  "bun *install-local*": "deny",
+  "bun run uninstall*": "deny",
+  "bun *uninstall-local*": "deny",
 }
 
 /**
@@ -328,6 +338,27 @@ export function isAuthorWriterRole(role: AgentRoleKey): boolean {
 
 export function isAuthorReviewerRole(role: AgentRoleKey): boolean {
   return role === "author-reviewer-junior" || role === "author-reviewer-senior"
+}
+
+/** The two seniority seats every split role family carries. */
+export type RoleSeniority = "junior" | "senior"
+
+/**
+ * The single owner of the junior/senior split-role vocabulary. A role is
+ * "junior" only when it is one of the four junior seats; every other role is
+ * "senior" for the review-floor comparison the dispatch guards run. Replaces
+ * the ad-hoc `endsWith("-junior")` sniffing so the seat set is source-of-truth
+ * data, not string heuristics.
+ */
+const JUNIOR_ROLE_KEYS: ReadonlySet<string> = new Set([
+  "code-engineer-junior",
+  "code-reviewer-junior",
+  "author-writer-junior",
+  "author-reviewer-junior",
+])
+
+export function getRoleSeniority(role: string): RoleSeniority {
+  return JUNIOR_ROLE_KEYS.has(role) ? "junior" : "senior"
 }
 
 /**

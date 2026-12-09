@@ -19,6 +19,7 @@ import {
   DISPATCH_STAGES,
   PERMISSION_REPLY_DECISIONS,
   PERMISSION_REPLY_TOOL_NAME,
+  MODEL_DEFAULTS,
   runCancelHandler,
   runConfigAction,
   runContinueHandler,
@@ -41,6 +42,7 @@ import {
   type Clock,
 } from "@janus-agent/agent-runtime"
 
+import { loadOpencodeModelIdentityResolver } from "./model-aliases.ts"
 import {
   applyKeysPlan,
   loadKeysState,
@@ -67,6 +69,9 @@ import type { V2SessionDomain } from "./session-adapter.ts"
 /** Canonical names of the config and provider-key tools. */
 export const CONFIG_TOOL_NAME = "janus_config"
 export const PROVIDER_KEYS_TOOL_NAME = "janus_provider_keys"
+
+/** This adapter serves the OpenCode client; its per-client config is `<id>.jsonc`. */
+export const OPENCODE_CLIENT_ID = "opencode"
 
 /** The five dispatch/permission tool names. */
 export const DISPATCH_TOOL_NAMES = {
@@ -135,6 +140,8 @@ export interface JanusToolDeps {
   readonly mutex: KeyedMutex
   /** Config/service environment (hermetic in tests). */
   readonly env: NodeJS.ProcessEnv
+  /** The host client that owns the per-client config file. */
+  readonly clientId: string
   /** Optional pre-loaded config; handlers otherwise load `env` per call. */
   readonly config?: DispatchHandlerDeps["config"]
   /** Provider-key CLI/startup context. */
@@ -180,6 +187,43 @@ async function resolveDirectory(
   }
 }
 
+/**
+ * The model validator wired into the `janus_config` handler: a model value the
+ * host cannot serve is refused at plan time. Providers come from the
+ * models.dev cache plus OpenCode's auth and custom providers, so the shipped
+ * defaults always pass. Without the cache there is no trustworthy serving
+ * inventory, so only the provider check fails open; the `provider/model` shape
+ * is enforced either way.
+ */
+export async function createOpencodeModelValidator(
+  env: NodeJS.ProcessEnv,
+): Promise<(modelId: string) => string | undefined> {
+  const state = await loadKeysState(env)
+  // The host-neutral editor leaves model-id validity to the validator, and OpenCode
+  // model ids are always `provider/model`: reject anything else, catalog or not.
+  // The persisted string is the validated string, so outer whitespace decoded
+  // from a quoted value is rejected, never trimmed away before the check.
+  const shapeError = (modelId: string): string | undefined =>
+    /^[^\s/]+\/\S+$/.test(modelId)
+      ? undefined
+      : `${modelId}: OpenCode 的模型格式应为 provider/model，例如 opencode-go/glm-5.3`
+  if (Object.keys(state.catalog).length === 0) return shapeError
+  const known = new Set<string>(
+    [
+      ...Object.keys(state.catalog),
+      ...Object.keys(state.auth),
+      ...Object.values(MODEL_DEFAULTS).map((id) => id.split("/")[0] ?? ""),
+    ].filter((id) => id.length > 0),
+  )
+  return (modelId) => {
+    const malformed = shapeError(modelId)
+    if (malformed !== undefined) return malformed
+    const provider = modelId.split("/")[0] ?? ""
+    if (known.has(provider)) return undefined
+    return `OpenCode 未配置 provider "${provider}"（已知: ${[...known].sort().join("、")}）；先在 OpenCode 配置该 provider，再选它的模型`
+  }
+}
+
 function handlerDeps(deps: JanusToolDeps): DispatchHandlerDeps {
   return {
     sessionPort: deps.sessionPort,
@@ -190,6 +234,7 @@ function handlerDeps(deps: JanusToolDeps): DispatchHandlerDeps {
     lifecycle: deps.lifecycle,
     cancel: deps.cancel,
     mutex: deps.mutex,
+    clientId: deps.clientId,
     env: deps.env,
     ...(deps.config !== undefined ? { config: deps.config } : {}),
   }
@@ -360,7 +405,7 @@ export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[
   const config: ToolDefinition = {
     name: CONFIG_TOOL_NAME,
     description:
-      "Read and edit the janus-agent plugin config (config.jsonc) for /janus-config. Actions: catalog (no key = overview + groups; key = group number/id → field table), describe (key → type, default, current value, choices), get (no key = all customized entries; key = effective value), validate, and set/unset/reset. set/unset/reset return a preview diff and write nothing unless apply is true; only pass apply: true after the user explicitly confirms that exact preview. Keys are dotted paths, e.g. code_engineer_junior_model, team_caps.round_cap, mode_models.design.code-reviewer-senior.",
+      `Read and edit the janus-agent plugin config (${OPENCODE_CLIENT_ID}.jsonc) for /janus-config. Actions: catalog (no key = overview + groups; key = group number/id → field table), describe (key → type, default, current value, choices, prompt-key/family identity for model fields), get (no key = all customized entries; key = effective value), pick (key = a model field → 3-tier progressive model picker: tier 1 ships up to 8 role-tailored recommendations annotated current/default, prompt-block match, and same/cross-family vs the current value; mode "providers" + models = candidate ids from \`opencode models\` → provider groups; mode "search" + query = filtered list, 10/page via page), validate, and set/unset/reset. set/unset/reset return a preview diff and write nothing unless apply is true; only pass apply: true after the user explicitly confirms that exact preview. A picked model whose prompt block is missing gets a model_aliases borrow offer (prompt key only, never the vendor family). Keys are dotted paths, e.g. code_engineer_junior_model, team_caps.round_cap, mode_models.design.code-reviewer-senior.`,
     input: {
       type: "object",
       properties: {
@@ -368,6 +413,10 @@ export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[
         key: { type: "string" },
         value: { type: "string" },
         apply: { type: "boolean" },
+        mode: { type: "string", enum: ["recommend", "providers", "search"] },
+        query: { type: "string" },
+        page: { type: "number" },
+        models: { type: "array", items: { type: "string" } },
       },
       required: ["action"],
     },
@@ -378,8 +427,24 @@ export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[
         ...(asString(input.key) !== undefined ? { key: asString(input.key) } : {}),
         ...(asString(input.value) !== undefined ? { value: asString(input.value) } : {}),
         ...(asBoolean(input.apply) !== undefined ? { apply: asBoolean(input.apply) } : {}),
+        ...(asString(input.mode) !== undefined
+          ? { mode: asString(input.mode) as "recommend" | "providers" | "search" }
+          : {}),
+        ...(asString(input.query) !== undefined ? { query: asString(input.query) } : {}),
+        ...(asNumber(input.page) !== undefined ? { page: asNumber(input.page) } : {}),
+        ...(asStringArray(input.models) !== undefined ? { models: asStringArray(input.models) } : {}),
       }
-      return result(await runConfigAction(args, deps.env))
+      const [resolver, modelValidator] = await Promise.all([
+        loadOpencodeModelIdentityResolver(deps.env, deps.clientId),
+        createOpencodeModelValidator(deps.env),
+      ])
+      return result(
+        await runConfigAction(args, deps.env, {
+          clientId: deps.clientId,
+          modelIdentityResolver: resolver,
+          modelValidator,
+        }),
+      )
     },
   }
 

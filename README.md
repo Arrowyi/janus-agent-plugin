@@ -1,7 +1,7 @@
 <!-- eng-doc-guard:managed -->
 # janus-agent-plugin
 
-Janus is a daily-driver agent family for [OpenCode](https://opencode.ai). It brings three teams into one plugin: a consultation team for evidence and decisions, an R&D team for design and coding, and a documentation team for durable documents. `janus` is the default front desk, `simple` answers quick questions at low cost, and all three teams share one local memory. The table below lists every agent, its default model, and the seats each team uses.
+Janus is a daily-driver agent family built as one shared local core with thin adapters (small host-specific layers) for two clients: [OpenCode](https://opencode.ai) and Grok Build (the agent runtime in the Cursor desktop app). Both clients get the same 19-agent family and the same global local memory. It brings three teams into one plugin: a consultation team for evidence and decisions, an R&D team for design and coding, and a documentation team for durable documents. `janus` is the default front desk, `simple` answers quick questions at low cost, and all three teams share one local memory. The table below lists every agent, its default model, and the seats each team uses.
 
 ## What you get
 
@@ -15,7 +15,7 @@ Janus is a daily-driver agent family for [OpenCode](https://opencode.ai). It bri
 | `code-engineer-junior` (subagent) | `opencode-go/glm-5.3-flash` | Junior execution leaf. `tech-lead` dispatches it for `L0`, `L1`, and `L2` milestones (`L0` is a micro-change or one-off probe, `L1` a focused single-file change, `L2` a multi-file planned change). It writes spec-complete modules, CRUD/schema/glue code, and unit tests from a scenario checklist. The other primary hubs (`janus`, `architect`, `consultant`, `author`) may dispatch only this seat directly, and only for zero-persistent-change probes; any other direct coding dispatch from them is rejected. Each coding seat has a `subagent_steps` cap (default 200). Workspace edits allowed; project-native build/test commands allowed with VCS-write/destructive guardrails; stops and reports up on ambiguity |
 | `code-engineer-senior` (subagent) | `opencode-go/deepseek-v4.1-flash` | Senior execution leaf for `L3` milestones: high-risk core logic (irreversible or wide-blast-radius changes such as concurrency, transactions, auth, or migrations) and its red-green tests (tests proven to fail before the implementation and pass afterward). Dispatched by `tech-lead` only; a direct dispatch from `janus`, `architect`, `consultant`, or `author` is rejected. Same workspace and shell guardrails as the junior seat; stops and reports up when the spec conflicts with reality |
 | `author` (primary) | `opencode-go/gemini-4-argon` | Documentation-team entry. Owns doc profiles, the outline gate, the author brief, verification, and publishing; dispatches `author-writer-junior`/`author-writer-senior` for prose, `author-reviewer-junior`/`author-reviewer-senior` for staged independent reviews scaled by document level (`D0`–`D3`, from a micro-fix to a large document set), `common-explorer` for research, `code-engineer-junior` for `L0` executable verification, `consultant-critic`, and `simple`. Dispatchable for substantive documentation from top-level entries (`janus_dispatch` with `role="author"`), but not from a session that was itself dispatched |
-| `author-writer-junior` (subagent) | `opencode-go/claude-haiku-5-5` | Documentation-team's junior author of reader-facing prose, for `D0` micro-fixes (typo, punctuation, broken link) and ordinary `D1` editorial edits. A `D1` edit that touches a load-bearing claim or an `architecture` document goes to `author-writer-senior` instead. Writes directly under `writer_docs_roots` (default `userdoc`); for an approved path outside the roots (such as `README.md` or `docs/**`), or when the roots are `[]`, it returns prose or a patch in read-only mode and `author` applies it. Never writes source, config, build files, or `AGENTS.md` |
+| `author-writer-junior` (subagent) | `opencode-go/claude-haiku-5-5` | Documentation-team's junior author of reader-facing prose, for `D0` micro-fixes (typo, punctuation, broken link) and ordinary `D1` editorial edits. A `D1` edit that touches a load-bearing claim (a factual statement the document's correctness depends on) or an `architecture` document goes to `author-writer-senior` instead. Writes directly under `writer_docs_roots` (default `userdoc`); for an approved path outside the roots (such as `README.md` or `docs/**`), or when the roots are `[]`, it returns prose or a patch in read-only mode and `author` applies it. Never writes source, config, build files, or `AGENTS.md` |
 | `author-writer-senior` (subagent) | `opencode/claude-sonnet-5-5` | Documentation-team's senior author of reader-facing prose: pre-approval blueprints, `D2`/`D3` drafts, `D1` edits that touch a load-bearing claim or an `architecture` document, and coherence and editorial passes. Same write rules as the junior seat: scoped writes under `writer_docs_roots`, a read-only patch for paths outside them, never source, config, build files, or `AGENTS.md` |
 | `author-reviewer-junior` (subagent) | `opencode-go/deepseek-v4.1-flash` | Documentation-team's independent reader: runs the `reader` stage, a cold read that checks whether a newcomer can follow the text and which terms arrive unexplained. Read-only (no edit, shell, or dispatch). It cannot review `author-writer-senior` work at any other stage |
 | `author-reviewer-senior` (subagent) | `opencode-go/kimi-k3.1-pro` | Documentation-team's independent reviewer for the `outline`, `unit`, and `final` stages: checks facts and sources against the source ledger, alignment with the brief, and readability. Read-only (no edit, shell, or dispatch) with budgeted `webfetch`/`websearch` lookups per stage; `D0` micro-fixes are not reviewed |
@@ -30,7 +30,7 @@ Janus is a daily-driver agent family for [OpenCode](https://opencode.ai). It bri
 | `janus-models` (command) | — | Model-rotation entry: inventory the 19 agents, evaluate model/prompt fit, and apply approved model or routing changes to the user-level Janus config |
 | `janus-config` (command) | — | Guided editor for the plugin config file: browse every setting by group, see its current value, default, and choices, then set, clear, reset, or validate it with a preview and confirmation |
 
-That is 19 agents: 6 primary entries (`janus`, `simple`, `consultant`, `architect`, `tech-lead`, `author`) and 13 subagents. Seventeen are dispatchable; only `janus` and `architect` are not. Dispatched sub-sessions can never dispatch the three coordinating roles (`consultant`, `tech-lead`, `author`). Every role ships with exactly one default model, shown above.
+That is 19 agents: 6 primary entries (`janus`, `simple`, `consultant`, `architect`, `tech-lead`, `author`) and 13 subagents. Seventeen are dispatchable; only `janus` and `architect` are not. Dispatched sub-sessions can never dispatch the three coordinating roles (`consultant`, `tech-lead`, `author`). Every role ships with exactly one default model. The models shown above are the OpenCode defaults; on Grok Build each role is pinned to a native Grok Build model, which `bin/janus-grok models` lists (see Grok Build below).
 
 ### Which agent should I use?
 
@@ -50,10 +50,10 @@ Every agent's model is configurable (`*_model` fields), and every prompt layers 
 
 ## Prerequisites
 
-- [OpenCode](https://opencode.ai) (the agent harness)
+- A host client: [OpenCode](https://opencode.ai) (the agent harness), Grok Build (the agent runtime in the Cursor desktop app), or both
 - [Bun](https://bun.sh) >= 1.1 (runs the local memory MCP server and the installer)
 - [Node.js](https://nodejs.org) >= 22.5 (runtime engine baseline required by the package manifest)
-- The shipped model defaults assume an **OpenCode Go (Go Plus) subscription**: 16 of the 19 roles default to `opencode-go/*` models. The other three roles — `consultant-critic`, `solution-reviewer`, and `author-writer-senior` — default to `opencode/claude-sonnet-5-5`, which needs the `opencode` provider (Zen pay-per-use). Without these, set every `*_model` to a provider configured on your machine in `~/.config/janus-agent/config.jsonc` (JSONC is JSON that allows comments), for example:
+- The shipped OpenCode model defaults assume an **OpenCode Go (Go Plus) subscription**: 16 of the 19 roles default to `opencode-go/*` models. The other three roles — `consultant-critic`, `solution-reviewer`, and `author-writer-senior` — default to `opencode/claude-sonnet-5-5`, which needs the `opencode` provider (Zen pay-per-use). Without these, set every `*_model` to a provider configured on your machine in `~/.config/janus-agent/opencode.jsonc` (JSONC is JSON that allows comments), for example:
 
   ```jsonc
   {
@@ -79,7 +79,7 @@ Every agent's model is configurable (`*_model` fields), and every prompt layers 
   }
   ```
 
-  Reviewer seats must not share a model or model family with the work they review, so pick reviewer models from a different family than the matching engineer and writer models. Each role also has an `<role>_agent` field (for example `code_engineer_junior_agent` and `code_reviewer_senior_agent`) that overrides the agent name OpenCode shows. Dispatch failures print a remediation hint naming the exact config field.
+  Each client reads its own config file at `$XDG_CONFIG_HOME/janus-agent/<clientId>.jsonc` (`XDG_CONFIG_HOME` is the standard per-user config-folder variable on Linux and macOS): `~/.config/janus-agent/opencode.jsonc` for OpenCode and `~/.config/janus-agent/grok-build.jsonc` for Grok Build. Reviewer seats must not share a model or model family with the work they review, so pick reviewer models from a different family than the matching engineer and writer models. Each role also has an `<role>_agent` field (for example `code_engineer_junior_agent` and `code_reviewer_senior_agent`) that overrides the agent name OpenCode shows. Dispatch failures print a remediation hint naming the exact config field.
 
 ## Install
 
@@ -88,11 +88,25 @@ git clone https://github.com/Arrowyi/janus-agent-plugin.git
 cd janus-agent-plugin
 bun install
 
-# Build and install the packaged bundle into ~/.local/share/janus-agent-plugin
-bun run install:local
+# Build and install the packaged bundle into ~/.local/share/janus-agent-plugin,
+# then sync the clients you choose (default: auto)
+bun run install:local [--client auto|opencode|grok-build|all|none]
 ```
 
-The install directory is a V2 *directory plugin*: OpenCode loads the whole folder and finds its entry point through the `exports["."]` field of the staged `package.json`, rather than through a path to a single script file. Register the install directory (not a file inside it) in `~/.config/opencode/opencode.json` (create if missing); the installer prints your exact absolute `"plugins"` line:
+`install:local` builds eight self-contained bundles into `dist/` (no `node_modules` is needed at runtime) and stages them with `assets/`, `package.json`, and five `bin/*` launchers into `~/.local/share/janus-agent-plugin`. `$XDG_DATA_HOME/janus-agent-plugin` or `$JANUS_INSTALL_DIR` override that location. Re-running it is safe. The installer hashes the managed tree (`assets/`, `bin/`, `dist/`, `package.json`) on disk, so an unchanged install writes nothing and triggers no OpenCode hot reload. When something changed, it swaps only the changed files, each atomically (written to a temporary file, then renamed). It never removes the install folder or touches files outside those managed entries, and it refuses a non-empty install directory that carries no recognizable Janus marker.
+
+`--client` chooses what to sync after the core install:
+
+- `auto` (default): detects the OpenCode config directory and `~/.cursor`. If `JANUS_INSTALL_DIR` is set, the default becomes `none` unless you pass `--client`.
+- `opencode`: writes the three slash commands.
+- `grok-build`: runs the installed `bin/janus-grok install`, which exports agents, commands, skills, `mcp.json`, and `hooks.json` into `~/.cursor`.
+- `all`: both clients. `none`: core install only.
+
+Synced clients are recorded outside the install tree in `$XDG_STATE_HOME/janus-agent/installed-clients.json`.
+
+### OpenCode
+
+The install directory is a V2 *directory plugin*: OpenCode loads the whole folder and finds its entry point through the `exports["."]` field of the staged `package.json` (it resolves to `./dist/index.js`), rather than through a path to a single script file. Register the install directory (not a file inside it, and never the repo source) in `~/.config/opencode/opencode.json` (create if missing); the installer prints your exact absolute `"plugins"` line:
 
 ```json
 {
@@ -101,7 +115,34 @@ The install directory is a V2 *directory plugin*: OpenCode loads the whole folde
 }
 ```
 
-Restart OpenCode. The plugin registers the 19 agents, the memory MCP, the three skills (`consultation`, `consultation-design`, `consultation-doc`), the three commands (`/janus-memory`, `/janus-models`, `/janus-config`), and the seven tools (`janus_dispatch`, `janus_dispatch_wait`, `janus_dispatch_cancel`, `janus_dispatch_continue`, `janus_permission_reply`, `janus_config`, `janus_provider_keys`) automatically, and prunes generated skills and command files this plugin has retired (user-modified and foreign files are kept). The install also stages the `bin/janus-keys` terminal tool, the only place a provider key value is entered.
+Restart OpenCode. The plugin registers the 19 agents, the memory MCP, the three skills (`consultation`, `consultation-design`, `consultation-doc`), the three commands (`/janus-memory`, `/janus-models`, `/janus-config`), and the seven tools (`janus_dispatch`, `janus_dispatch_wait`, `janus_dispatch_cancel`, `janus_dispatch_continue`, `janus_permission_reply`, `janus_config`, `janus_provider_keys`) automatically, and prunes generated skills and command files this plugin has retired (user-modified and foreign files are kept).
+
+### Grok Build (Cursor desktop)
+
+Grok Build has no plugin entry point, so Janus reaches it by export: `bin/janus-grok install` (or `sync`) writes Janus into `~/.cursor/`. The export contains:
+
+- the `janus-*` agents and `janus*` commands;
+- the three skills (`consultation`, `consultation-design`, `consultation-doc`);
+- a `mcp.json` that merges in the `janus-memory` server (MCP: the local tool-server interface) and a `hooks.json` that adds Janus's guard hooks (small scripts Grok Build runs at agent events). Both are merged into your existing files, so other entries stay;
+- `grok-tool-map.json`, the two-way map between Grok Build and Janus tool names. It is seeded under `~/.config/janus-agent/` rather than `~/.cursor/`. On `sync`, Janus regenerates the entries from its current defaults and preserves only the entries you have marked `userModified: true`; unmarked edits and unmarked entries you added are not kept.
+
+`bin/janus-grok` has five subcommands:
+
+- `install`: export Janus into `~/.cursor/`.
+- `sync`: re-export idempotently (running it again changes nothing that is already current).
+- `uninstall`: remove only Janus-owned files and entries.
+- `models`: list Grok Build's native models and each role's effective model.
+- `validate`: check the install (see Verify your install).
+
+### Terminal CLIs
+
+The install stages five commands under `<installRoot>/bin/` (by default `~/.local/share/janus-agent-plugin/bin/`). Each is a *shim*, a tiny shell script that runs one bundled `dist/*.js` file:
+
+- `janus-keys`: manage OpenCode provider API keys; the only place a key value is ever entered, with hidden input.
+- `janus-config`: edit the plugin config from a terminal (`janus-config --client <opencode|grok-build> <action> …`).
+- `janus-context`: read-only lookup of a workspace's design records, author briefs, candidate ledgers (the consultation team's records of the options it is evaluating), and Grok Build dispatch records; it never writes.
+- `janus-grok`: the Grok Build operator described above.
+- `janus-uninstall`: the standalone uninstaller (see Uninstall).
 
 ## Usage
 
@@ -121,7 +162,7 @@ Answers are terminal-first: a full answer opens with `结论 / 理由 / 下一�
 
 **Daily questions go to `simple`.** Select the `simple` agent for quick lookups and explanations at a fraction of the cost; it escalates to `consultant` (one line, with a reason) when a question needs multi-source adversarial verification or is high-stakes, to `architect` for design, and to `author` for documents. **Coding goes to `tech-lead`**, which plans the lightest process that fits: a single `code-engineer-junior` milestone for a one-line change, a brief plan for a small feature, and a design gate plus quality gate (Stage-1/Stage-2 reviews) for multi-file or correctness-critical work. Every persistent code change lands in an isolated engineer session with a per-milestone patch review. `L0`, `L1`, and `L2` milestones use `code-engineer-junior` and `code-reviewer-junior`. `L3` milestones use `code-engineer-senior` and `code-reviewer-senior`. A seniority floor rejects a `code-reviewer-junior` review of `code-engineer-senior` work. Multi-file (`L2`) and correctness-critical (`L3`) work also runs the `solution-reviewer` Stage-1 plan and Stage-2 final gates. Outside `tech-lead`, the other hubs (`janus`, `architect`, `consultant`, `author`) may dispatch only `code-engineer-junior`, and only for zero-persistent-change probes; `code-engineer-senior` is rejected.
 
-**Memory.** Consultations auto-save (question + conclusion summaries — never transcripts). Browse and manage them with the `/janus-memory` command or the `janus-memory` CLI. Prior experience and preferences surface in later consultations, with an outcome-feedback loop.
+**Memory.** Consultations auto-save (question + conclusion summaries — never transcripts). Browse and manage them with the `/janus-memory` command or the `janus-memory` CLI. Prior experience and preferences surface in later consultations, with an outcome-feedback loop. Every client shares one global memory namespace, `"default"` (`JANUS_NAMESPACE` overrides it only for isolated runs and tests), so what you save from OpenCode is available from Grok Build. `janus-memory consolidate-namespaces` merges any existing `oc-*` namespaces into `"default"`.
 
 **Models.** Run `/janus-models` for an explicit, interactive model-rotation workflow. With no arguments it inventories every suite agent's effective model and prompt source, then offers a menu: model evaluation, `model_prompt` evaluation, a combined recommendation, or execution. Model and prompt changes are written only to the user-level Janus config; the command shows an exact diff and waits for confirmation before writing. `/janus-models 帮助` lists the argument forms.
 
@@ -139,9 +180,9 @@ A seniority floor rejects `author-reviewer-junior` on `author-writer-senior` wor
 
 **Design.** A structural decision goes to `architect` (architecture, module boundaries, interfaces), not to `select` or a doc-mode architecture write-up. The architect loads `consultation-design` and works layer by layer: each decision brings at least two real options, a recommendation, what would change it, and a one-way/two-way reversibility label; one-way doors are approved individually and get a `solution-reviewer` pre-mortem, two-way doors get a default and one batch approval per layer. The result is a self-contained `design.md` at `~/.local/share/janus-agent/design/<projectId>/<designId>/design.md` — the architect is its sole writer, the `tech-lead` treats it as 100% read-only, writes its `plan.md` beside it, gets a Stage-1 plan review, then schedules isolated `code-engineer-junior` and `code-engineer-senior` sessions milestone by milestone with per-milestone `code-reviewer-junior` and `code-reviewer-senior` patch reviews, and deletes the landed temporary `plan.md` without confirmation. Both roles have pre-approved access to that directory only; nothing is written into your project tree.
 
-**Team state, outside your project tree.** Each team keeps its session state in its own directory under `~/.local/share/janus-agent/`, and nothing is written into your project tree. The R&D team holds `design.md` (the architect's decision record) and the tech-lead's `plan.md` beside it under `design/`; `plan.md` doubles as a checkpoint, so a long coding task resumes in a fresh `tech-lead` session and stops for you when it is blocked or needs a decision. The documentation team keeps one `brief.md` per document under `author/`; the consultation team keeps its per-project candidate ledgers under `ledger/`. Startup installs prune generated skills and commands this plugin has retired by fingerprint — user-modified and foreign files are always kept.
+**Team state, outside your project tree.** Each team keeps its session state in its own directory under `~/.local/share/janus-agent/`, and nothing is written into your project tree. The R&D team holds `design.md` (the architect's decision record) and the tech-lead's `plan.md` beside it under `design/`; `plan.md` doubles as a checkpoint, so a long coding task resumes in a fresh `tech-lead` session and stops for you when it is blocked or needs a decision. The documentation team keeps one `brief.md` per document under `author/`; the consultation team keeps its per-project candidate ledgers under `ledger/`. Startup installs prune generated skills and commands this plugin has retired by fingerprint (a generated-file signature Janus embeds so it can tell its own files from yours) — user-modified and foreign files are always kept.
 
-**Configuration.** Optional JSONC config at `~/.config/janus-agent/config.jsonc` (or the path in `$JANUS_CONFIG`, or under `$XDG_CONFIG_HOME`, the standard per-user config-folder variable on Linux and macOS):
+**Configuration.** Each client reads its own optional JSONC config at `$XDG_CONFIG_HOME/janus-agent/<clientId>.jsonc`: `~/.config/janus-agent/opencode.jsonc` for OpenCode and `~/.config/janus-agent/grok-build.jsonc` for Grok Build. `$JANUS_CONFIG` overrides the path. A standalone `config.jsonc` is not read as a fallback: if `config.jsonc` exists but the client's own `<clientId>.jsonc` does not, the installer prints a prominent diagnostic and skips syncing that client, while the core install still completes. The bullets below describe `opencode.jsonc`:
 
 - **Per-role settings.** All 19 roles have a `<role>_agent` name and a `<role>_model`, and every role except `consultant` has a `<role>_enabled` switch. The four seat pairs carry the seat in the key: `code_engineer_junior_*`, `code_engineer_senior_*`, `code_reviewer_junior_*`, `code_reviewer_senior_*`, `author_writer_junior_*`, `author_writer_senior_*`, `author_reviewer_junior_*`, and `author_reviewer_senior_*`.
 - **Model routing.** A role's model resolves in this order: `mode_models` (per consultation mode) > `tier_models` (per `fast`/`standard`/`deep` dispatch depth) > `<role>_model` > the role's single shipped default. There is no shipped per-tier default layer, so a `tier_models` entry always beats a plain `<role>_model` for that dispatch. One exception to the scalar step: when `architect_model` or `author_model` is unset, that role falls back to an explicitly configured `consultant_model` before using its shipped default. `mode_models` and `tier_models`, including `tier_models.deep`, accept all 19 roles.
@@ -155,29 +196,44 @@ A seniority floor rejects `author-reviewer-junior` on `author-writer-senior` wor
 bun run integration
 ```
 
-`bun run integration` runs an isolated 14-gate proof against the pinned OpenCode V2 host (`@opencode/cli@2.4.3`). It checks that the installed directory plugin loads through `exports["."]` and registers the 19 agents, the 19-role permission matrix, the off-session dispatch journal, the memory MCP, the skills, and the commands, all without touching your real config or data. To point it at a specific installed directory or `dist/index.js`, set `JANUS_PLUGIN_ENTRY`, for example:
+`bun run integration` (OpenCode) runs an isolated 14-gate proof against the pinned OpenCode V2 host (`@opencode/cli@2.4.3`). It checks that the installed directory plugin loads through `exports["."]` and registers the 19 agents, the 19-role permission matrix, the off-session dispatch journal, the memory MCP, the skills, and the commands, all without touching your real config or data. To point it at a specific installed directory or `dist/index.js`, set `JANUS_PLUGIN_ENTRY`, for example:
 
 ```bash
 JANUS_PLUGIN_ENTRY=~/.local/share/janus-agent-plugin bun run integration
 ```
 
-**Uninstall.** Remove the plugin entry and the bundle, then clean up whatever else you want gone:
-- Delete the "/home/you/.local/share/janus-agent-plugin" entry from "plugins" in ~/.config/opencode/opencode.json.
-- Remove the installed bundle: `rm -rf ~/.local/share/janus-agent-plugin` (or `$XDG_DATA_HOME/janus-agent-plugin`, or your `$JANUS_INSTALL_DIR` if you set one).
-- Optional: the three installed skills under `~/.config/opencode/skills/` (`consultation`, `consultation-design`, `consultation-doc`).
-- Optional: the three command files under `~/.config/opencode/commands/` (`janus-memory.md`, `janus-models.md`, `janus-config.md`).
-- Optional: the plugin config at `~/.config/janus-agent/config.jsonc` (or `$XDG_CONFIG_HOME/janus-agent/config.jsonc`, or the file `$JANUS_CONFIG` points to).
-- Optional, deletes all saved experience: `rm -rf ~/.local/share/janus-agent ~/.local/state/janus-agent ~/.cache/janus-agent`.
-- `JANUS_DATA_DIR`, `JANUS_STATE_DIR`, and `JANUS_CACHE_DIR` override those three locations, and `simple`'s workspace `~/.local/share/janus-agent/lite` sits inside the data directory.
+For Grok Build, run the installed validator:
+
+```bash
+~/.local/share/janus-agent-plugin/bin/janus-grok validate
+```
+
+It reports install drift (the exported files in `~/.cursor/` no longer matching the installed bundle), the health of `grok-tool-map.json`, and hook liveness (whether the guard hooks are actually firing). Without recent Janus activity its verdict is `unknown`, because it cannot tell "never used" from "hooks not firing". Only `bin/janus-grok validate --expect-active`, run right after a Janus dispatch, may report `hooks inert`.
+
+**Uninstall.** Run `bun run uninstall:local [--client opencode|grok-build|all] [--purge-data] [--force]` from the checkout, or `~/.local/share/janus-agent-plugin/bin/janus-uninstall` with the same options, which needs only the installed artifacts and no repo checkout.
+
+- `--client all` (default) is the full uninstall: both client surfaces, then the install root and the sync state.
+- `--client opencode` removes only the fingerprinted OpenCode commands and skills. It drops `opencode` from `installed-clients.json`, leaves Grok Build untouched, and keeps the shared install root.
+- `--client grok-build` runs the Grok exporter's own uninstall, drops `grok-build` from `installed-clients.json`, leaves OpenCode untouched, and keeps the shared install root. `installed-clients.json` is deleted when its last entry is removed.
+
+Safety guards for the full uninstall:
+
+- It refuses while `opencode.json(c)` (in the OpenCode config dir or `$OPENCODE_CONFIG`) still references the install root, so delete the `"plugins"` entry first, or pass `--force`.
+- It refuses a non-empty install root that carries no recognizable Janus marker.
+- It deletes only Janus-owned, fingerprinted files, and aborts before removing the install root if the Grok cleanup fails.
+- It keeps foreign files, foreign MCP servers, foreign skills, and all your data.
+
+`--purge-data` is for the full uninstall only; combining it with a single-client `--client` is a usage error (exit code 2), because your data is global. It requires an interactive TTY (a real terminal session, not a pipe or script), the typed phrase `PURGE JANUS DATA`, and a backup that is re-read and byte-verified before anything is deleted. It then removes the data, state, cache, and config directories: by default `~/.local/share/janus-agent`, `~/.local/state/janus-agent`, `~/.cache/janus-agent`, and `~/.config/janus-agent`. `JANUS_DATA_DIR`, `JANUS_STATE_DIR`, and `JANUS_CACHE_DIR` override the data, state, and cache locations, and `simple`'s workspace `~/.local/share/janus-agent/lite` sits inside the data directory.
 
 ## Development
 
 ```bash
 bun test                     # all unit tests
 bun run typecheck            # tsc --noEmit
-bun run build                # regenerate the skills, then bundle adapter + memory MCP into dist/
+bun run build                # regenerate the skills, then bundle the eight self-contained dist/ bundles
 bun run gen:skill            # regenerate the three skills from skill-src/
-bun run install:local        # build + install the bundle (replaces the installed one)
+bun run install:local        # build + install the bundle, then sync clients (--client auto|opencode|grok-build|all|none)
+bun run uninstall:local      # remove client surfaces and/or the install (--client, --purge-data, --force)
 bun run integration          # isolated OpenCode integration proof
 bun run evals/run-evals.ts   # print the evaluation checklist
 ```

@@ -279,6 +279,14 @@ describe("legacy journal read normalization (QS2)", () => {
     const canonical = assertOk(parseJournalRecord(makeJobSpec({ role: "code-engineer-junior", tier: "standard" })))
     if (canonical.kind === "job-spec") expect(canonical.role).toBe("code-engineer-junior")
   })
+
+  it("never resolves a prototype-key role through Object.prototype", () => {
+    // `Object.hasOwn` is the guard: a crafted `"constructor"`/`"__proto__"`
+    // role must not read a prototype value and be rewritten into a seat.
+    for (const role of ["constructor", "__proto__", "toString", "hasOwnProperty"] as const) {
+      assertError(parseJournalRecord(makeJobSpec({ role })))
+    }
+  })
 })
 
 describe("loosened message id schema", () => {

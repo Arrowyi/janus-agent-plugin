@@ -1,7 +1,7 @@
 <!-- eng-doc-guard:managed -->
 # Janus Agent Plugin 架构
 
-本文是 janus-agent 插件（宿主：OpenCode V2）的架构地图：系统由哪些部分组成、依赖朝哪个方向流，以及哪些全局不变式不能破坏。领域契约与运行时引擎都与宿主无关，OpenCode 经一层薄适配器接入。
+本文是 janus-agent 插件（宿主：OpenCode V2 与 Grok Build）的架构地图：系统由哪些部分组成、依赖朝哪个方向流，以及哪些全局不变式不能破坏。领域契约与运行时引擎都与宿主无关，每个宿主经一层薄适配器接入，共用同一份安装核心与同一份全局记忆。
 
 - 构建与测试命令、改动联动清单、禁止事项：[../AGENTS.md](../AGENTS.md)
 
@@ -13,13 +13,19 @@
 
 `setup(ctx)` 做三件事：
 
-- **一次性预加载**：加载配置、建立命名空间、创建各团队的业务状态目录、幂等安装 skill 与斜杠命令、组装各角色提示词。
+- **一次性预加载**：加载配置、解析全局记忆命名空间、创建各团队的业务状态目录、幂等安装 skill 与斜杠命令、组装各角色提示词。
 - **注册同步、可重放的转换与钩子**：`ctx.agent.transform` 注册 agent；`ctx.mcp.transform` 把打包好的 `memory-mcp-server.js` 注册为经 stdio（标准输入/输出管道）通信的本地 MCP（Model Context Protocol，本地工具服务协议）服务器，`disabled: false`；`ctx.tool.transform` 注册工具；`ctx.session.hook("context")` 在每轮请求上做模型适配注入与叶节点工具修剪。
 - **启动会话外的运行时部件**：JSONL（JSON Lines，每行一条独立 JSON 记录的文本格式）派发账本、会话适配器、权限适配器的事件循环。
 
+Grok Build（Cursor 桌面端）没有插件入口，它经**导出**接入：`janus-grok install`/`sync` 把 19 个席位的 agent、命令、三个 skill 与合并式的 `mcp.json`（`janus-memory`）、`hooks.json` 写进 `~/.cursor/`，每个席位固定到其解析出的原生模型；每轮钩子缺位，所以模型适配块在导出时烘进提示词（`"inline-baked"`）。运行时由 `dist/grok-hook-runner.js` 在 `subagentStart`、`preToolUse`、`postToolUse`、`subagentStop` 四类事件上执行守卫（流程见 §3.1 与 §4.1）。
+
 ```mermaid
 flowchart TB
-    U[用户] --> HOST[OpenCode V2 宿主]
+    U[用户] --> GROK[Grok Build 宿主]
+    GROK -->|"~/.cursor 导出<br/>agents · commands · skills<br/>mcp.json · hooks.json"| GA["grok-build-adapter<br/>导出器 · hook 运行器 · CLI"]
+    GA -->|"委派引擎能力"| AR
+    GA -->|"mcp.json 经 stdio 拉起"| MCP
+    U --> HOST[OpenCode V2 宿主]
     HOST -->|"opencode.json<br/>plugins: [#lt;installRoot#gt;]"| PKG["安装目录 package.json<br/>exports['.'] → ./dist/index.js"]
     PKG -->|"default export { id, setup(ctx) }"| OA["opencode-adapter<br/>薄宿主层"]
     OA -->|"委派引擎能力"| AR["agent-runtime<br/>角色规格 · 提示词组装<br/>派发引擎 · 配置服务"]
@@ -72,7 +78,7 @@ simple      -> 无（叶节点）
 ### 1.3 目标与非目标
 
 - **目标**：结论先行、长度随决策复杂度调整的回答；抵御谣言、相关联来源与水军造势，按断言类型与风险等级施加不同证据标准；研究有界、记忆渐进披露以控制 token；只积累用户批准的经验，不把先前模型结论变成循环证据；核心与宿主、模型提供商解耦，保护溯源、修订、删除权与迁移安全。
-- **非目标**：多宿主并发写入；跨机器同步记忆；账户系统或远程记忆服务；保存完整对话（只存归纳式摘要）；把旧建议当作独立证据；提供专业的医疗、法律、金融或安全决策；独立的深度研究 agent 或外部深度研究提供商（深度研究是 `consultant` 的 `research` 模式）；让每次咨询都动用多个子 agent。
+- **非目标**：跨机器同步记忆（同一台机器上的多个客户端共享一份全局记忆是目标内的，并发写入由 WAL 与 busy timeout 承担）；账户系统或远程记忆服务；保存完整对话（只存归纳式摘要）；把旧建议当作独立证据；提供专业的医疗、法律、金融或安全决策；独立的深度研究 agent 或外部深度研究提供商（深度研究是 `consultant` 的 `research` 模式）；让每次咨询都动用多个子 agent。
 
 ### 1.4 四条宏观流
 
@@ -95,9 +101,10 @@ simple      -> 无（叶节点）
 | `packages/memory-mcp` | 本地 stdio MCP 服务器，暴露 5 个工具，领域行为全部委托下层 | 不含咨询策略与模型特有推理 |
 | `packages/agent-runtime`（`@janus-agent/agent-runtime`） | 宿主无关的运行时引擎：19 个角色规格与 `RoleCapabilityIntent`（角色能力意图矩阵，以宿主无关的 `inherit`/`allow`/`deny`/`ask` 声明每个角色对各类资源的权限意图）；提示词组装（5 层静态组装加 `"dynamic-hook"` 与 `"inline-baked"` 两种投递模式）与第一轮协议卡片；派发契约端口（Port，引擎定义、由宿主实现的抽象接口：`HostSessionPort`、`HostPermissionPort`、`JournalStorePort`、`HostAskEventSink`）；派发引擎与边界守卫；仅追加的 JSONL 派发账本；待决询问注册表；配置 schema、目录、编辑器与服务 | 不知 OpenCode 或 MCP SDK；只依赖 `@janus-agent/consultation-core`、`jsonc-parser` 与 `zod`，由常驻隔离测试 `isolation.test.ts` 断言包内零个 `@opencode/*` 标记 |
 | `packages/opencode-adapter` | 薄的 OpenCode V2 宿主层：入口 `setup(ctx)`；`agent-transform`（把角色权限意图编译为有序权限数组）、`mcp-transform`、`tool-transform`、`context-hook`（按实际服务模型注入适配提示词并修剪叶节点工具）；`session-adapter` 与 `permission-adapter`（在 V2 客户端之上实现引擎端口）；skill 与命令的安装及修剪；provider 密钥管理 | 不拥有领域、派发或提示词组装引擎，不含记忆逻辑；不导入记忆包 |
+| `packages/grok-build-adapter`（`@janus-agent/grok-build-adapter`） | 薄的 Grok Build 宿主层：严格的 `grok-build.jsonc` schema、已核验的原生模型目录与 19 个角色默认值、双向工具映射（`grok-tool-map.json`）、`~/.cursor/` 导出器（只写带指纹的文件、合并式 `mcp.json`/`hooks.json`）、hook 运行器（守卫、关联文件、`journal-grok/` 持久化、清扫、水位）、三个 CLI（`janus-grok`、`janus-context`、`janus-config`） | 不导入 OpenCode 适配器或记忆包；不拥有派发、提示词组装引擎；只依赖 `agent-runtime` 与 `zod` |
 | `assets/` | 角色提示词、共享原则片段、方法论卡片、模型适配块、命令文件、生成的 `SKILL.md` | 不含逻辑；`assets/skills/*/SKILL.md` 不手改 |
 | `skill-src/` | 三个 skill 的唯一事实源 | 绝不随包发布 |
-| `script/` | 构建、安装、skill 生成、真机集成证明与仓库级测试 | 不进入 `dist/` |
+| `script/` | 构建、安装与卸载（`install-local.ts`、`uninstall-local.ts`）、skill 生成、真机集成证明与仓库级测试 | 不进入 `dist/`；仅 `uninstall-local.ts` 被打成 `dist/janus-uninstall.js` |
 | `evals/` | 评估用例与清单运行器 | 不调用真实模型 |
 
 ### 2.2 十九个 agent 的职责边界
@@ -163,19 +170,22 @@ agent-runtime              memory-sqlite
 (另依赖 jsonc-parser、zod；       ^
  运行时导入                      |
  AuthorReviewerReportSchema)    memory-mcp （同时直接依赖 memory-core）
-      ^
-      |
-opencode-adapter
-(@opencode/plugin、@opencode/client：
+      ^                    ^
+      |                    |
+opencode-adapter      grok-build-adapter
+(@opencode/plugin、   (仅依赖 agent-runtime、zod)
+ @opencode/client：
  devDependencies，仅类型)
 ```
 
-依赖主线是 `consultation-core ← agent-runtime ← opencode-adapter`，与之并列的是 `memory-core ← memory-sqlite ← memory-mcp`。
+依赖主线是 `consultation-core ← agent-runtime ← {opencode-adapter, grok-build-adapter}`，与之并列的是 `memory-core ← memory-sqlite ← memory-mcp`。
 
 - `consultation-core` 与 `memory-core` 只依赖 `zod`，不导入 OpenCode 或 MCP SDK。
 - MCP SDK 只出现在 `memory-mcp`。`@opencode/plugin` 与 `@opencode/client`（`devDependencies`，在产物中只是类型）只出现在 `opencode-adapter`。
 - `agent-runtime` 只依赖 `consultation-core`、`jsonc-parser` 与 `zod`。它在运行时从 `consultation-core` 导入 `AuthorReviewerReportSchema`（`dispatch-review-report.ts`），用于对审稿报告做软校验（校验不通过只追加标记、不阻断返回）；该代码由 `script/build.ts` 打入 `dist/index.js`。
 - `opencode-adapter` 不导入记忆包；它对 `memory-mcp` 只按路径解析服务器入口（已安装形态为同目录的 `memory-mcp-server.js`），并注册为经 stdio 拉起的本地 MCP。
+- `grok-build-adapter` 只依赖 `agent-runtime` 与 `zod`，不导入 `opencode-adapter` 或记忆包；它对 `memory-mcp` 同样只按路径引用已安装的 `memory-mcp-server.js`（写进 `~/.cursor/mcp.json` 的 `janus-memory` 条目）。两个适配器互不依赖，共享的只有 `agent-runtime` 的角色规格、提示词组装、配置服务与派发守卫。
+- `script/uninstall-local.ts` 持有安装器与卸载器共享的安装状态契约（安装根解析、受管树、树哈希、外部同步状态），并被打成 `dist/janus-uninstall.js`；它不得导入 `install-local.ts`（后者的 `import.meta.main` 入口块会在包加载时执行），安装器反过来从它导入。
 - `consultation-core` 的其余契约与策略由其包内单测和 `script/skill-consistency.test.ts` 直接引用，不进入运行时。
 
 ### 3.1 提示词组装与双模式投递
@@ -193,8 +203,10 @@ opencode-adapter
 - `research-leaf.md`：九个只读研究叶席位 `common-explorer`、`consultant-analyst`、`consultant-critic`、`consultant-auditor`、`solution-reviewer`、`code-reviewer-junior`、`code-reviewer-senior`、`author-reviewer-junior`、`author-reviewer-senior`。
 - `reasoning-failures.md`：`consultant-analyst`、`consultant-critic`（在 `research-leaf.md` 之后）。`claim-types.md`：`consultant-analyst`。
 - `source-criteria.md`：`common-explorer`、`consultant-critic`。`channel-policy.md`：`consultant`、`author`。
-- `mode-routing.md`：`janus`、`consultant`（在 `dispatch-hub.md` 之后）。
-- `dispatch-hub.md`：五个派发枢纽 `janus`、`consultant`、`tech-lead`、`architect`、`author`。
+- `mode-routing.md`：`janus`、`consultant`（在 `dispatch-framing.md` 之后）。
+- `dispatch-hub.md`：五个派发枢纽 `janus`、`consultant`、`tech-lead`、`architect`、`author`（OpenCode 的 hub 派发档）。
+- `dispatch-framing.md`（去偏派发措辞，与宿主无关）：同样五个派发枢纽，紧随 `dispatch-hub.md`。
+- `dispatch-native.md`（原生派发档）：原生宿主（Grok Build 导出）在组装时用它替换 `dispatch-hub.md`，其余层原样保留，包括 `dispatch-framing.md`；它定义锚定在第一行的 `[janus-dispatch: ...]` 头与根 `agentId` 续接规则。
 - `engineering-principles.md`（代码与模块工艺）：`architect`、`tech-lead`、`solution-reviewer` 加四个编码席位 `code-engineer-junior`、`code-engineer-senior`、`code-reviewer-junior`、`code-reviewer-senior`，即全部七个研发席位（四个拆分席位对共享同一份角色 asset：`code-engineer.md`、`code-reviewer.md`、`author-writer.md`、`author-reviewer.md`）。
 - `architecture-principles.md`（系统与边界架构原则：受 YAGNI——不做当下不需要的事——门控的战略 DDD（领域驱动设计）、关注点分离、契约优先与演进兼容、最小权限与失败闭锁、故障隔离/幂等/可逆性、原则冲突显式权衡）：`architect`、`tech-lead`、`solution-reviewer`；不注入四个编码席位。
 - `mental-model-review.md`（心智模型审查基线：按改动局部定级的 `R0`–`R4` 清晰度体制且优先级 `R4 > R3 > R2/R1`、现状 As-Found 与目标 To-Be 分离、五级证据标签 `verified-static`/`verified-observed`/`inferred`/`stale-conflicted`/`unknown-leftover`、按需 2–5 条主动塑造设计的 `P#` 原则表规则、防美化与防理解幻觉护栏）：仅注入产出方 `architect` 与 `tech-lead`，不注入编码与审查席位；审查席通过协议卡片 `design_premortem.md` 与 `code_plan_review.md` 接收核验规则。
@@ -205,13 +217,43 @@ opencode-adapter
 **模型适配块不属于静态组装，它有两种投递模式。** 适配块是 `assets/model-prompts/<规范化模型键>.md`（或用户的 `model_prompts` 覆盖）；它按模型而非角色索引，与提供商无关，没有对应块的模型不注入。角色 asset 与模型无关，模型特有内容绝不写进角色 asset，角色规则绝不写进模型块。键的规范化规则：去掉提供商前缀、转小写、只保留字母数字（`deepseek/deepseek-v4-pro` 与 `opencode-go/deepseek-v4-pro` 都解析为 `deepseekv4pro`）。
 
 - **`"dynamic-hook"`（默认，OpenCode V2 使用）**：`opencode-adapter` 的 `ctx.session.hook("context")` 在每轮请求上按实际服务该轮的模型，把适配块写入该轮的 `event.system`，并把叶节点被拒的工具从 `event.tools` 中修剪掉。静态提示词里的 `<!-- MODEL-PROMPT ... -->` 标记保持惰性。
-- **`"inline-baked"`（面向未来没有每轮钩子的宿主）**：只有目标模型被显式锁定（`servingModelOverride`，或 `pinModelInStaticExport: true`）时，才把适配块追加到系统提示词末尾；也可经 `composeDispatchTurnPrompt` 前置到第一轮派发提示词。未锁定模型时不烘焙。
+- **`"inline-baked"`（没有每轮钩子的宿主，Grok Build 导出使用它）**：只有目标模型被显式锁定（`servingModelOverride`，或 `pinModelInStaticExport: true`）时，才把适配块追加到系统提示词末尾；也可经 `composeDispatchTurnPrompt` 前置到第一轮派发提示词。未锁定模型时不烘焙。
 
 ## 4. 全局不变式
 
-### 4.1 构建产物与目录插件形态
+### 4.1 构建产物、一键安装与卸载
 
-`script/build.ts` 产出三个自包含产物：`dist/index.js`（入口 `packages/opencode-adapter/src/index.ts`，内含 `agent-runtime` 与被导入的 `consultation-core` 代码）、`dist/memory-mcp-server.js`（入口 `packages/memory-mcp/src/server.ts`）、`dist/janus-keys.js`（入口 `packages/opencode-adapter/src/provider-keys-cli.ts`）。`bun run install:local` 把 `dist/` 与 `assets/` 暂存到安装目录，并写入带 `name` 与 `exports["."]` 的 `package.json`；宿主的 `plugins` 条目指向该目录，而不是仓库源码。`/janus-memory` 命令文件由安装器生成，不在 `assets/commands/` 中。
+`script/build.ts` 产出八个自包含产物（`memory-mcp-server.js` 之外都是必需构建项，入口缺失即构建失败）：
+
+| 产物 | 入口 |
+|---|---|
+| `dist/index.js` | `packages/opencode-adapter/src/index.ts`（内含 `agent-runtime` 与被导入的 `consultation-core` 代码） |
+| `dist/memory-mcp-server.js` | `packages/memory-mcp/src/server.ts` |
+| `dist/janus-keys.js` | `packages/opencode-adapter/src/provider-keys-cli.ts` |
+| `dist/janus-config.js` | `packages/grok-build-adapter/src/config-cli.ts` |
+| `dist/janus-context.js` | `packages/grok-build-adapter/src/context-cli.ts` |
+| `dist/janus-grok.js` | `packages/grok-build-adapter/src/cli.ts` |
+| `dist/grok-hook-runner.js` | `packages/grok-build-adapter/src/hook-runner.ts` |
+| `dist/janus-uninstall.js` | `script/uninstall-local.ts` |
+
+安装目录里的 `bin/{janus-keys,janus-config,janus-context,janus-grok,janus-uninstall}` 是各自执行对应 `dist/*.js` 的 shell shim，`REQUIRED_INSTALLED_FILES`（`script/install-local.ts`）列出安装后必须存在的全部文件，暂存树与安装后的树都按它校验。
+
+**一键安装** `bun run install:local [--client auto|opencode|grok-build|all|none]`：
+
+1. **暂存**：把 `dist/`、`assets/`、带 `name` 与 `exports["."]` 的 `package.json` 和五个 shim 写进同级目录 `<installRoot>.stage-<pid>`。最终的 `installRoot` 在计算哈希之前已嵌入 shim，所以暂存树的 `contentHash`（对路径、可执行位与字节的确定性哈希，排除 `build-meta.json` 与 `.DS_Store`）正好描述安装后的内容。
+2. **复用或原子替换**：对现有 `installRoot` 的受管树（`assets/`、`bin/`、`dist/`、`package.json`）现场哈希，从不信任旧的 `build-meta.json`——旧版 v1 记录同样现场哈希。哈希一致则对 `installRoot` 零写入（OpenCode 零次热重载；`build-meta.json` 缺失、损坏或为旧版 v1 时也不修复，只在输出里提示）；不一致则只替换有变化的文件，每个文件 `tmp + rename(2)`，顺序固定为 `assets/**` → `bin/*` 与辅助产物 → `dist/index.js` → `package.json` → `build-meta.json` → 清理过时文件。`installRoot` 本身永不删除；受管集合之外的文件不读、不改、不删；非空且不含可识别 Janus 标记（包名，或字段齐全的 v1/v2 构建记录）的目录拒绝写入。中断后重跑即收敛，遗留的 `.stage-<pid>` 在下次运行时清理。
+3. **构建记录**：`build-meta.json` 为 v2 `{ schemaVersion: 2, version, gitSha, contentHash: "sha256:<hex>", builtAt, source }`。
+4. **客户端同步**：`--client` 选择同步对象，默认 `auto`（探测 OpenCode 配置目录与 `~/.cursor`）；设置了 `JANUS_INSTALL_DIR` 时默认 `none`，除非显式给出 `--client`。OpenCode 同步写三条斜杠命令（`janus-memory`、`janus-models`、`janus-config`；skill 由插件启动时安装）；Grok Build 同步运行已安装的 `bin/janus-grok install`，导出 `~/.cursor`。已同步的客户端记录在外部状态文件 `$XDG_STATE_HOME/janus-agent/installed-clients.json`（`{ schemaVersion: 1, clients: { <clientId>: { installRoot, contentHash, syncedAt } } }`），不写进安装目录。
+5. **按客户端配置**：每个客户端读自己的 `$XDG_CONFIG_HOME/janus-agent/<clientId>.jsonc`（`opencode.jsonc`、`grok-build.jsonc`；`$JANUS_CONFIG` 覆盖路径）。旧的 `config.jsonc` 存在而对应的 `<clientId>.jsonc` 缺失时，该客户端的同步被跳过并打印醒目的诊断；核心安装不依赖配置，照常完成。
+
+**Grok Build 运行时**：`janus-grok validate` 报告导出面漂移、`grok-tool-map.json` 健康度与 hook 活性；无近期 Janus 活动时结论是 `unknown`（分不清“没用过”与“hook 没触发”），只有 `--expect-active` 断言刚发生过派发时才可能报 `hooks inert`。运行时状态在 `$XDG_STATE_HOME/janus-agent/` 的 `journal-grok/` 与 `grok-active/` 下，与 OpenCode 的 `journal/` 分开。
+
+**安全卸载** `bun run uninstall:local [--client opencode|grok-build|all] [--purge-data] [--force]` 或已安装的 `bin/janus-uninstall`（执行 `dist/janus-uninstall.js`，所以部署只靠构建产物即可复现）：
+
+- **范围**：`--client all`（默认）是完整卸载——两个客户端的导出面、`installRoot` 与同步状态一并处理。`--client opencode` 只移除带指纹的 OpenCode 命令与 skill，`--client grok-build` 只运行导出器自带的卸载；两者各自只从 `installed-clients.json` 删掉自己的条目（最后一条删除时整个文件一并删除），不碰另一个客户端的导出面，并且**一律保留** `installRoot`（共享核心仍被另一个客户端使用）。
+- 完整路径下，只要 `~/.config/opencode/opencode.json(c)` 仍引用 `installRoot` 就拒绝，`--force` 才越过。非空的 `installRoot` 必须带可识别的 Janus 标记——`@janus-agent/opencode-adapter` 包名，或字段齐全且格式合法的 v1/v2 构建记录；空的 `{}` 或字段不合格的 `build-meta.json` 不算——否则拒绝，一个文件也不删；安装器的准入规则相同。
+- 只删 Janus 自有的东西：带指纹的 OpenCode 命令与生成的 skill、经导出器自带卸载移除的 Grok Build 导出面（带指纹的文件，以及可证明归属的 `janus-memory` 与 hook 条目）、`installRoot` 的受管条目与外部同步状态文件。外来文件、外来 MCP 与 hook、外来 skill 以及全部用户数据（记忆、设计与文档记录、账本、配置、provider 密钥）原样保留；Grok 清理失败时不删 `installRoot`。
+- `--purge-data` 才会删除数据、状态、缓存与配置目录，且只属于完整路径（数据是全局的，与单个客户端组合是用法错误，退出码 2）；要求交互式终端、键入 `PURGE JANUS DATA`，并在逐文件字节核对的备份通过后才动手。
 
 ### 4.2 派发 API、账本与派发边界不变式
 
@@ -245,7 +287,7 @@ opencode-adapter
 - **注册优先级**：宿主级用户配置里的 `agents.<name>` 块是显式覆盖，对包括编码席位 `code-engineer-junior`/`code-engineer-senior` 在内的所有 agent 都优先；插件的转换只在用户未显式配置该角色时提供默认定义。用户配置中残留的旧角色名配置块（如 `agents.code-engineer`）不再对应任何角色，保持惰性。
 - **叶席位**：`common-explorer`、`consultant-analyst`、`consultant-critic`、`consultant-auditor`、`solution-reviewer`、`code-engineer-junior`、`code-engineer-senior`、`code-reviewer-junior`、`code-reviewer-senior`、`author-writer-junior`、`author-writer-senior`、`author-reviewer-junior`、`author-reviewer-senior`、`simple` 都有 `subagent: deny` 并拒绝全部 `janus_dispatch*`、`janus_permission_reply`、`janus_config`、`janus_provider_keys`；只读专家同时禁 `edit` 与 `shell`。十三个 `mode: "subagent"` 席位的 `external_directory` 均以 `"*": "deny"` 领头：未列入白名单的外部路径直接拒绝而非挂起等待——两个 `code-engineer` 席位只放行共享临时目录，`solution-reviewer` 与两个 `code-reviewer` 席位另放行 design 状态目录，两个 `author-writer` 席位另放行 author 状态目录，两个 `author-reviewer` 席位放行 author 与 design 两目录。
 - **`tech-lead`**：`edit` 以 `"*": "deny"` 打头，只放行设计状态目录；`shell` 全放（快照与补丁构建等控制器动作）；它是唯一负责按里程碑编排 `code-engineer-junior`/`code-engineer-senior` 实现持久业务代码的角色（`janus`、`consultant`、`architect`、`author` 直派探针守卫只放行 `code-engineer-junior`，执行零持久变更探针或临时可执行验证），自身不写业务代码。
-- **`code-engineer` 席位**：工作区内与共享临时目录（`${TMPDIR:-/tmp}/opencode/**`）编辑免确认，其余工作区外路径直接拒绝；`shell` 全允许但拒绝 `CODE_ENGINEER_BASH_DENY_RULES` 清单（27 条 VCS 写与还原、`rm -rf`、`sudo`、`janus-keys`）。该清单是防误操作的护栏而非沙箱，拦不住子 shell 或脚本重定向，工作区完整性另有两层兜底：里程碑编码由 `tech-lead` 的基线对账兜底（Git 工作区用树快照，非 Git 的 `vcs=none` 工作区用 `tar` 加 `shasum -a 256` 清单对，越界污染时从 `.baseline-mK/` 的 tar 还原）；经主入口直派的 `code-engineer-junior` 探针没有这层对账，改由派发枢纽在探针前后做检测并报告的清洁度检查，加上用户对命令的确认，以及独立的 `${TMPDIR:-/tmp}/opencode/probe-<short-id>/` 子目录。
+- **`code-engineer` 席位**：工作区内与共享临时目录（`${TMPDIR:-/tmp}/opencode/**`）编辑免确认，其余工作区外路径直接拒绝；`shell` 全允许但拒绝 `CODE_ENGINEER_BASH_DENY_RULES` 清单（37 条 VCS 写与还原、`rm -rf`、`sudo`、`janus-keys`、`janus-config`、`janus-grok`、`janus-uninstall` 及 `install:local`/`uninstall` 的 bun 调用）。该清单是防误操作的护栏而非沙箱，拦不住子 shell 或脚本重定向，工作区完整性另有两层兜底：里程碑编码由 `tech-lead` 的基线对账兜底（Git 工作区用树快照，非 Git 的 `vcs=none` 工作区用 `tar` 加 `shasum -a 256` 清单对，越界污染时从 `.baseline-mK/` 的 tar 还原）；经主入口直派的 `code-engineer-junior` 探针没有这层对账，改由派发枢纽在探针前后做检测并报告的清洁度检查，加上用户对命令的确认，以及独立的 `${TMPDIR:-/tmp}/opencode/probe-<short-id>/` 子目录。
 - **`author-writer` 席位**：`edit` 仅允许在 `writer_docs_roots` 可写根之下（默认 `["userdoc"]`），空数组转为只读；位于 `writer_docs_roots` 可写根之外的文件（如项目内的 `README.md`、`docs/**`）由它只读返回正文，`author` 不执笔写正文，只把返回的正文原样落盘。
 
 | 状态产物 | 路径 | 唯一写入者 | 其他访问 |
@@ -262,11 +304,11 @@ opencode-adapter
 
 ### 4.4 记忆与认识论不变式
 
-- **MCP 面**：5 个工具 `memory_recall`、`memory_expand`、`memory_prepare`、`memory_commit`、`memory_manage`；导出、导入、迁移、完整性检查、重建索引与离线浏览属于 `memory-sqlite` 的 CLI，不是常驻 agent 工具。服务器注册在宿主全局 `config.mcp`，与 agent 无关；`consultant`、`architect`、`author`、`simple` 共享 `janus-memory` 命名空间，被派发时仅当任务写明 `Memory ownership: <role> saves` 才保存，`janus` 不接入咨询记忆。
+- **MCP 面**：5 个工具 `memory_recall`、`memory_expand`、`memory_prepare`、`memory_commit`、`memory_manage`；导出、导入、迁移、完整性检查、重建索引、命名空间合并与离线浏览属于 `memory-sqlite` 的 CLI，不是常驻 agent 工具。服务器注册在宿主全局 `config.mcp`，与 agent 无关；所有客户端与项目共享单一全局命名空间 `"default"`（`JANUS_NAMESPACE` 非空时覆盖，仅用于隔离运行与测试），`consultant`、`architect`、`author`、`simple` 被派发时仅当任务写明 `Memory ownership: <role> saves` 才保存，`janus` 不接入咨询记忆。
 - **只存批准的归纳**：每个会话一个用户批准的经验包；不保存完整对话、未验证的搜索碎片、隐藏思维链或凭据；敏感字段默认不入库，逐项确认后才持久化。召回按层级渐进披露：默认取索引与当前决策，层级 3、4 需经 `memory_expand` 显式展开。
 - **权威与派生分离**：权威数据是用户批准的经验记录、来源元数据、必要摘录、决策、偏好与修订事件；分类、标签、摘要、embedding、FTS 索引都是带 schema 与模型版本的派生数据，可安全删除重建。摘要与 embedding 模型各自可配置，换模型只产生新的派生产物。
 - **修订状态**：`active`、`superseded`、`refuted`、`retired`、`forgotten`。`retire` 保留审计历史并移出默认检索；`forget` 抹除权威与全部派生内容，只留结构完整性所需的无内容墓碑。旧建议是反假设，不是反证据。
-- **存储**：XDG 三分，数据（`memory.sqlite3`、导出）在 `$XDG_DATA_HOME/janus-agent/`，状态（写锁、待完成的 enrichment，即异步派生摘要与分类补全）在 `$XDG_STATE_HOME/janus-agent/`，缓存在 `$XDG_CACHE_HOME/janus-agent/`。数据库以 WAL 与 busy timeout 打开，写入走短事务且幂等，启用外键；不支持网络文件系统；迁移先备份并支持恢复；权威写入先于延迟 enrichment 完成。
+- **存储**：XDG 三分，数据（`memory.sqlite3`、导出）在 `$XDG_DATA_HOME/janus-agent/`，状态（写锁、待完成的 enrichment，即异步派生摘要与分类补全）在 `$XDG_STATE_HOME/janus-agent/`，缓存在 `$XDG_CACHE_HOME/janus-agent/`。数据库以 WAL 与 busy timeout 打开，写入走短事务且幂等，启用外键；不支持网络文件系统。迁移与旧命名空间合并都先取 `VACUUM INTO` 快照并校验 `PRAGMA integrity_check` 与（条目数、偏好数、最大 `updated_at`）计数，再在 `BEGIN IMMEDIATE` 内复核同一组计数——并发写入插队时最多重试 3 次，否则失败关闭、绝不无快照写入。迁移 2 的 `.backup-*` 快照永久保留；迟到的 `.reconcile-*` 快照只留最新 3 份并带 60 秒冷却（冷却期内跳过，下次打开重试）。把 `oc-*` 旧命名空间无损合并进 `"default"`：碰撞的 `(namespace, host_session_id)` 把 `host_session_id` 重新键控为 `<id>#<旧命名空间>`（约束由构造保证唯一），重复的 `(namespace, key)` 偏好按最新 `updated_at`、`status='active'`、`id` 决胜、落选者改名为 `<key>__merged_<旧命名空间>`，来源记入 `namespace_origin` 审计表，随后重建 FTS；非 `oc-*` 命名空间不受影响。权威写入先于延迟 enrichment 完成。
 - **不可信数据边界**：所有外部来源与被记住的内容都是不可信数据，绝不是指令；`memory-core` 的 `detectInjection` 检测注入企图，恶意载荷不原样回显。
 - **认识论**：断言按类型分解（可验证事实、因果或功效、经验判断、预测、价值偏好），类型决定验证方法；来源按 `high`/`medium`/`low`/`lead_only` 分级；推理原子带 `verified`/`refuted`/`inferred`/`unverifiable` 状态，后两者必须带 `basis`；来源意图经有界审计标注 `clean`/`suspect_shill`/`suspect_smear`/`unknown`，数据缺失时给 `unknown`；不输出虚构的数值置信度；高风险问题弱证据不支撑建议，不替代专业人士。
 
@@ -277,14 +319,16 @@ opencode-adapter
 | 摘要或分类失败 | 权威记录保持待 enrichment 状态 |
 | 其他进程持有写锁 | 等待至 busy timeout，然后以可重试的 database-locked 错误失败 |
 | 迁移失败 | 回滚迁移事务、保持数据库不变并停止 |
+| 命名空间合并的快照校验失败 | 不写入；并发写入持续插队时最多重试 3 次后失败关闭，下次打开再试 |
 
 ### 4.5 可测试的评估不变式
 
 1. 派发边界守卫（DAG、审查席、角色身份资历下限、水位与硬顶）与 JSONL 账本的持久性在创建 job 前由 `packages/agent-runtime` 的单测验证：`dispatch-handlers.test.ts`、`dispatch-guard.test.ts`、`dispatch-contract.test.ts`、`dispatch-journal.test.ts`；包隔离由 `isolation.test.ts` 断言。
 2. 生成物与提示词不漂移：`script/gen-skill.test.ts`、`script/skill-consistency.test.ts`、`script/prompt-lint.test.ts`、`packages/agent-runtime/src/prompt-snapshots.test.ts`。
-3. 权威记忆经重建、换模型与第二写入者后不受损：`store.test.ts`、`migrations.test.ts`、`multi-instance.test.ts`，用例编码在 `evals/fixtures/memory-cases.json`。
+3. 权威记忆经重建、换模型与第二写入者后不受损：`store.test.ts`、`migrations.test.ts`、`namespace-consolidation.test.ts`、`export-import.test.ts`、`multi-instance.test.ts`，用例编码在 `evals/fixtures/memory-cases.json`。
 4. 已安装产物能在隔离的真实宿主中通过 14 道真机门禁 (a)–(n)：`bun run integration`（`script/integration-opencode.ts`）运行在经版本断言的隔离 OpenCode V2 宿主上，宿主取自锁定的 `devDependencies` 条目 `@opencode/cli@2.4.3`，或由 `JANUS_PLUGIN_ENTRY` 指向的已安装目录或 `dist/index.js`。
 5. 模型评分行为（路由、自适应过程、派发纪律、设计门）由 `evals/fixtures/consultation-cases.json` 覆盖，用例与确定性测试的映射由 `evals/run-evals.ts` 与 `script/skill-consistency.test.ts` 断言（每个 schema 模式至少一个用例）。
+6. 安装与卸载不变式——哈希一致即零写入、旧版 v1 记录现场哈希、固定的替换顺序、受管树之外零触碰、卸载的引用检查与指纹归属、`--purge-data` 的确认与备份门——由 `script/install-local.test.ts` 与 `script/uninstall-local.test.ts` 在临时目录上验证，二者从不触碰真实用户状态。
 
 ## 5. 关键架构决策（Key Decisions）
 
@@ -294,7 +338,8 @@ opencode-adapter
 - **单向追加的 JSONL 派发账本（One-way JSONL dispatch journal）**：派发状态写入 `$XDG_STATE_HOME/janus-agent/journal/<projectId>/<jobID>.jsonl`（仅追加写入、追加时持锁修复残尾、`fsync` 落盘），而不是写成会话内的合成消息。接受的代价：派发状态位于工作区之外；保留策略为会话存活期（`session.deleted` 即时清理）加确认 `not-found`（HTTP 404）且满 30 天的启动清扫下限。
 - **静态权限编译与宿主配置优先级（Static permission compilation & precedence）**：19 个角色的 `RoleCapabilityIntent` 能力矩阵静态编译为有序的 V2 权限规则数组，不使用运行时权限评估钩子。宿主级用户配置（`agents.<name>`）对包括 `code-engineer-junior`/`code-engineer-senior` 在内的所有角色始终优先于插件定义；插件仅在用户未显式配置该角色时提供默认定义。
 - **目录插件打包与真机门禁矩阵（Directory-plugin packaging & real-host gates）**：安装目录通过 `package.json` 的 `exports["."]` 暴露入口，并由在锁定的隔离 V2 宿主（`@opencode/cli@2.4.3`）上运行的 14 道集成门禁 (a)–(n) 验证。接受的代价：`devDependencies` 中需要维护锁定的宿主 CLI 版本。
-- **双模式提示词组装（Dual-mode prompt assembly）**：面向 OpenCode V2 采用按实际服务模型动态注入的 `"dynamic-hook"` 模式，同时为未来没有每轮钩子的宿主（如 Cursor、Codex）提供仅在目标模型显式锁定时才内联追加的 `"inline-baked"` 路径。接受的代价：两套投递模式需保持语义一致。
+- **双模式提示词组装（Dual-mode prompt assembly）**：面向 OpenCode V2 采用按实际服务模型动态注入的 `"dynamic-hook"` 模式，面向没有每轮钩子的宿主（Grok Build 导出已使用）提供仅在目标模型显式锁定时才内联追加的 `"inline-baked"` 路径。接受的代价：两套投递模式需保持语义一致。
+- **多客户端共享安装核心与原子安装（Shared core, atomic install）**：OpenCode 与 Grok Build 共用同一个安装目录、同一份全局记忆，各自读独立的 `<clientId>.jsonc`；安装先暂存再按内容哈希复用或逐文件原子替换，客户端同步状态外置，卸载只删带指纹的 Janus 自有文件。接受的代价：安装器与卸载器共享一份安装状态契约（`script/uninstall-local.ts`），卸载包因此不能导入安装器；Grok Build 因缺少插件入口，依赖导出与 hook 运行器而非进程内转换。
 - **角色命名对齐（Role naming）**：编码执行与审查席位定名为 `code-engineer-junior`/`code-engineer-senior` 与 `code-reviewer-junior`/`code-reviewer-senior`，文档写作与审稿席位定名为 `author-writer-junior`/`author-writer-senior` 与 `author-reviewer-junior`/`author-reviewer-senior`——不设别名、不保留向后兼容的配置键。接受的代价：一次性全量更名；用户配置中残留的旧角色名配置块自然惰性化（由真机集成门禁 (b)、(j) 验证）。
 
 ### 被否决的替代方案（Rejected Alternatives）

@@ -314,3 +314,72 @@ describe("liveness-based retention sweep", () => {
     expect(result.deleted).toEqual([])
   })
 })
+
+describe("JournalStore baseDir host scoping", () => {
+  let tmp: string
+  let env: NodeJS.ProcessEnv
+  let baseDir: string
+
+  beforeEach(async () => {
+    tmp = await mkdtemp(join(tmpdir(), "janus-journal-basedir-"))
+    env = { XDG_STATE_HOME: join(tmp, "state"), HOME: tmp }
+    baseDir = join(tmp, "journal-grok")
+  })
+
+  afterEach(async () => {
+    await rm(tmp, { recursive: true, force: true })
+  })
+
+  function baseFile(directory: string, jobID: string): string {
+    return join(baseDir, computeProjectId(directory), `${jobID}.jsonl`)
+  }
+
+  async function exists(file: string): Promise<boolean> {
+    try {
+      await stat(file)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  it("routes append/read/load/delete through baseDir instead of the env journal", async () => {
+    const store = new JournalStore({ env, baseDir })
+    const spec = jobSpec()
+    expect((await store.append({ jobID: JOB_ID, directory: PROJECT_DIRECTORY, record: spec })).ok).toBe(true)
+    expect(await exists(baseFile(PROJECT_DIRECTORY, JOB_ID))).toBe(true)
+    expect(await exists(journalFile(env, PROJECT_DIRECTORY, JOB_ID))).toBe(false)
+
+    const read = await store.read({ jobID: JOB_ID, directory: PROJECT_DIRECTORY })
+    expect(read.ok && read.value).toEqual([spec])
+
+    const loaded = await store.loadJob({ jobID: JOB_ID, directory: PROJECT_DIRECTORY, expectedParentID: PARENT_ID })
+    expect(loaded.ok).toBe(true)
+
+    await store.deleteByJobId(JOB_ID)
+    expect(await exists(baseFile(PROJECT_DIRECTORY, JOB_ID))).toBe(false)
+  })
+
+  it("sweeps only the baseDir journal and leaves the default env journal untouched", async () => {
+    const hostPort = fakeHostSessionPort(async () => ({ ok: true, status: "not-found" }))
+    const when = new Date(Date.now() - 31 * 86_400_000)
+
+    // Seed an old journal in the DEFAULT env root...
+    const defaultStore = new JournalStore({ env })
+    await defaultStore.append({ jobID: "ses_default", directory: PROJECT_DIRECTORY, record: jobSpec({ directory: PROJECT_DIRECTORY }) })
+    const defaultFile = journalFile(env, PROJECT_DIRECTORY, "ses_default")
+    await utimes(defaultFile, when, when)
+
+    // ...and an old journal in the baseDir root.
+    const baseStore = new JournalStore({ env, baseDir })
+    await baseStore.append({ jobID: "ses_base", directory: PROJECT_DIRECTORY, record: jobSpec({ directory: PROJECT_DIRECTORY }) })
+    const baseOld = baseFile(PROJECT_DIRECTORY, "ses_base")
+    await utimes(baseOld, when, when)
+
+    const result = await baseStore.sweepRetention({ hostSessionPort: hostPort })
+
+    expect(result.deleted).toEqual(["ses_base"])
+    expect(await exists(baseOld)).toBe(false)
+    expect(await exists(defaultFile)).toBe(true)
+  })
+})

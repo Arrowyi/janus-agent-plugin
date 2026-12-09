@@ -11,6 +11,7 @@
     "build": "bun run script/build.ts",
     "gen:skill": "bun run script/gen-skill.ts",
     "install:local": "bun run script/install-local.ts",
+    "uninstall:local": "bun run script/uninstall-local.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "integration": "bun run script/integration-opencode.ts"

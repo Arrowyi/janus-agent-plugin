@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { applyEdits, modify, type FormattingOptions } from "jsonc-parser"
+import { z } from "zod"
 
 import {
   fieldDefault,
@@ -8,17 +9,21 @@ import {
   roleFieldPrefix,
   splitKey,
   type ConfigField,
+  type ConfigGroupId,
   type ResolvedField,
 } from "./config-catalog.ts"
 import { stripJsonc } from "./jsonc.ts"
+import { type ModelIdentityResolver } from "./model-identity.ts"
 import {
   CONFIG_ROLES,
   JanusPluginConfigSchema,
+  isMissingFileError,
+  legacyConfigError,
   normalizeWriterDocsRoots,
   parsePluginConfig,
+  resolveClientConfigPath,
   resolveContextWatermarkConfig,
   resolveCostGuardUsd,
-  resolvePluginConfigPath,
   resolveRoleModel,
   resolveTeamCaps,
   resolveTierRoleCaps,
@@ -37,10 +42,37 @@ export interface ValidationResult {
   readonly errors: readonly string[]
 }
 
+export interface ConfigStateOptions {
+  /** Host-specific schema; defaults to `JanusPluginConfigSchema`. */
+  readonly schema?: z.ZodTypeAny
+  /** Host-supplied shipped model defaults. */
+  readonly defaultModels?: Partial<Record<ModelRole, string>>
+  /** Config groups the host hides from the catalog surface. */
+  readonly hiddenGroups?: readonly ConfigGroupId[]
+  /** Catalog field keys the host hides from the config surface. */
+  readonly hiddenFields?: readonly string[]
+  /** Reject a model value the host cannot serve; returns an error message. */
+  readonly modelValidator?: (modelId: string) => string | undefined
+  /** Resolve a model's prompt key / family for the describe surface. */
+  readonly modelIdentityResolver?: ModelIdentityResolver
+}
+
+export interface ReadConfigStateOptions extends ConfigStateOptions {
+  /** The host client that owns the `<clientId>.jsonc` file. Strictly required. */
+  readonly clientId: string
+}
+
 export interface ConfigState extends ValidationResult {
   readonly path: string
   readonly exists: boolean
   readonly text: string
+  readonly clientId: string
+  readonly options: ConfigStateOptions
+  /**
+   * True when the per-client file is blocked by an unmigrated legacy
+   * `config.jsonc`; every mutation must be refused until the user migrates.
+   */
+  readonly legacyBlocked: boolean
 }
 
 export type ConfigOp =
@@ -89,7 +121,10 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-export function validateConfigText(text: string): ValidationResult {
+export function validateConfigText(
+  text: string,
+  schema: z.ZodTypeAny = JanusPluginConfigSchema,
+): ValidationResult {
   let parsed: unknown
   try {
     parsed = JSON.parse(stripJsonc(text))
@@ -99,7 +134,7 @@ export function validateConfigText(text: string): ValidationResult {
   if (!isRecord(parsed)) {
     return { raw: undefined, config: undefined, errors: ["配置文件顶层必须是一个对象 {…}"] }
   }
-  const result = parsePluginConfig(parsed)
+  const result = parsePluginConfig(parsed, schema)
   if (!result.ok) {
     return { raw: parsed, config: undefined, errors: [`schema 校验失败:\n${result.errors.join("\n")}`] }
   }
@@ -111,22 +146,77 @@ export function validateConfigText(text: string): ValidationResult {
   return { raw: parsed, config: result.config, errors: [] }
 }
 
-export async function readConfigState(env: NodeJS.ProcessEnv): Promise<ConfigState> {
-  const path = resolvePluginConfigPath(env)
+export async function readConfigState(
+  env: NodeJS.ProcessEnv,
+  options: ReadConfigStateOptions,
+): Promise<ConfigState> {
+  const { clientId, ...stateOptions } = options
+  const schema = stateOptions.schema ?? JanusPluginConfigSchema
+  const path = resolveClientConfigPath(env, clientId)
   if (path === undefined) {
-    throw new Error("无法确定配置文件路径：JANUS_CONFIG、XDG_CONFIG_HOME、HOME 都未设置")
+    throw new Error(
+      `无法确定 ${clientId}.jsonc 的路径：JANUS_CONFIG、XDG_CONFIG_HOME、HOME 都未设置`,
+    )
+  }
+  const legacyError = await legacyConfigError(env, clientId)
+  if (legacyError !== undefined) {
+    return {
+      path,
+      exists: false,
+      text: "",
+      clientId,
+      options: stateOptions,
+      legacyBlocked: true,
+      raw: {},
+      config: schema.parse({}),
+      errors: [legacyError],
+    }
   }
   let text: string
   try {
     text = await readFile(path, "utf8")
-  } catch {
-    return { path, exists: false, text: "", raw: {}, config: JanusPluginConfigSchema.parse({}), errors: [] }
+  } catch (e) {
+    if (!isMissingFileError(e)) {
+      const detail = e instanceof Error ? e.message : String(e)
+      throw new Error(`janus-agent config: cannot read ${path}: ${detail}`)
+    }
+    return {
+      path,
+      exists: false,
+      text: "",
+      clientId,
+      options: stateOptions,
+      legacyBlocked: false,
+      raw: {},
+      config: schema.parse({}),
+      errors: [],
+    }
   }
-  return { path, exists: true, text, ...validateConfigText(text) }
+  return {
+    path,
+    exists: true,
+    text,
+    clientId,
+    options: stateOptions,
+    legacyBlocked: false,
+    ...validateConfigText(text, schema),
+  }
+}
+
+export interface CoerceValueOptions {
+  /**
+   * The host supplied a `modelValidator`, so it owns model-id validity: the
+   * OpenCode-style `provider/model` shape check is skipped for model fields.
+   */
+  readonly hostValidatesModels?: boolean
 }
 
 /** Convert a user-typed value into the field's JSON value. */
-export function coerceValue(field: ConfigField, input: string): { ok: true; value: unknown } | { ok: false; error: string } {
+export function coerceValue(
+  field: ConfigField,
+  input: string,
+  options: CoerceValueOptions = {},
+): { ok: true; value: unknown } | { ok: false; error: string } {
   const text = input.trim()
   const fail = (error: string) => ({ ok: false as const, error })
   switch (field.type) {
@@ -176,10 +266,10 @@ export function coerceValue(field: ConfigField, input: string): { ok: true; valu
           return fail(`${field.key} 的引号不匹配`)
         }
       }
-      if (field.type === "model" && !/^[^\s/]+\/\S+$/.test(value)) {
+      if (field.type === "model" && options.hostValidatesModels !== true && !/^[^\s/]+\/\S+$/.test(value)) {
         return fail(`${field.key} 的模型格式应为 provider/model，例如 ${field.example ?? "opencode-go/glm-5.3"}`)
       }
-      if (field.type === "string" && value.length === 0 && field.key !== "model_prompts.<model_key>") {
+      if (field.type === "string" && value.length === 0 && field.key !== "model_prompts.<model_key>" && field.key !== "model_aliases.<model_key>") {
         return fail(`${field.key} 不能为空；想恢复默认请用 unset`)
       }
       return { ok: true, value }
@@ -231,7 +321,7 @@ function finishPlan(
   const noop =
     after === state.text ||
     (!textChangeOnly && changes.every((change) => deepEqual(change.before, change.after)))
-  const validation = validateConfigText(after)
+  const validation = validateConfigText(after, state.options.schema)
   return {
     path: state.path,
     exists: state.exists,
@@ -249,11 +339,15 @@ function errorPlan(state: ConfigState, error: string): ChangePlan {
 }
 
 /** Remove now-empty parent objects left behind by a deletion. */
-function pruneEmptyParents(text: string, path: readonly string[]): string {
+function pruneEmptyParents(
+  text: string,
+  path: readonly string[],
+  schema: z.ZodTypeAny = JanusPluginConfigSchema,
+): string {
   let current = text
   for (let depth = path.length - 1; depth > 0; depth--) {
     const parent = path.slice(0, depth)
-    const value = getAtPath(validateConfigText(current).raw, parent)
+    const value = getAtPath(validateConfigText(current, schema).raw, parent)
     if (!isRecord(value) || Object.keys(value).length > 0) break
     current = edit(current, parent, undefined)
   }
@@ -261,8 +355,14 @@ function pruneEmptyParents(text: string, path: readonly string[]): string {
 }
 
 function planSet(state: ConfigState, resolved: ResolvedField, input: string): ChangePlan {
-  const coerced = coerceValue(resolved.field, input)
+  const coerced = coerceValue(resolved.field, input, {
+    hostValidatesModels: state.options.modelValidator !== undefined,
+  })
   if (!coerced.ok) return errorPlan(state, coerced.error)
+  if (resolved.field.type === "model" && state.options.modelValidator !== undefined) {
+    const message = state.options.modelValidator(String(coerced.value))
+    if (message !== undefined) return errorPlan(state, message)
+  }
   const key = resolved.path.join(".")
   const before = effectiveValue(state, resolved.path).value
   let text = state.text
@@ -289,12 +389,12 @@ function planUnset(state: ConfigState, key: string): ChangePlan {
     const restored = fieldDefault(resolved)
     let text = edit(state.text, path, restored)
     const seedPath = splitKey(seed.key)
-    if (deepEqual(getAtPath(validateConfigText(text).raw, seedPath), seed.value)) {
+    if (deepEqual(getAtPath(validateConfigText(text, state.options.schema).raw, seedPath), seed.value)) {
       text = edit(text, seedPath, undefined)
     }
     return finishPlan(state, text, [{ key: path.join("."), before, after: restored }], [], true)
   }
-  const text = pruneEmptyParents(edit(state.text, path, undefined), path)
+  const text = pruneEmptyParents(edit(state.text, path, undefined), path, state.options.schema)
   const restored = resolved === undefined ? undefined : fieldDefault(resolved)
   return finishPlan(state, text, [{ key: path.join("."), before, after: restored }], [], true)
 }
@@ -305,6 +405,12 @@ function planUnset(state: ConfigState, key: string): ChangePlan {
  * touches disk.
  */
 export function planChange(state: ConfigState, op: ConfigOp): ChangePlan {
+  if (state.legacyBlocked) {
+    // A legacy config without the per-client file must be migrated first:
+    // writing here would create a partial client file and strand the legacy
+    // safety/privacy settings.
+    return errorPlan(state, state.errors.join("\n"))
+  }
   if (op.kind === "reset") {
     const isEmpty = state.raw !== undefined && Object.keys(state.raw).length === 0
     if (isEmpty && state.text.trim() === "{}") return { ...finishPlan(state, state.text, []), noop: true }
@@ -348,14 +454,14 @@ function modelRoleFor(key: string): ModelRole | undefined {
 
 /** The value the plugin actually runs with for a path, and where it comes from. */
 export function effectiveValue(state: ConfigState, path: readonly string[]): EffectiveValue {
-  const config = state.config ?? JanusPluginConfigSchema.parse({})
+  const config = state.config ?? (state.options.schema ?? JanusPluginConfigSchema).parse({})
   const userValue = getAtPath(state.raw, path)
   if (userValue !== undefined) return { value: userValue, source: "user" }
 
   const top = path[0] ?? ""
   const role = path.length === 1 ? modelRoleFor(top) : undefined
   if (role !== undefined) {
-    const value = resolveRoleModel(config, role)
+    const value = resolveRoleModel(config, role, { defaultModels: state.options.defaultModels })
     const inherited = (role === "architect" || role === "author") && config.consultant_model !== undefined
     return { value, source: inherited ? "inherited" : "default" }
   }

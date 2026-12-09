@@ -18,7 +18,8 @@ export const MODELS_COMMAND_PREFIX = "janus-models"
 
 /**
  * The guided plugin-config command: list, view, set, clear, reset, and
- * validate `config.jsonc` through the `janus_config` tool.
+ * validate the janus per-client config (`<clientId>.jsonc`, i.e.
+ * `opencode.jsonc`) through the `janus_config` tool.
  */
 export const CONFIG_COMMAND_PREFIX = "janus-config"
 
@@ -70,7 +71,7 @@ Help the user browse and manage their saved consultations using the janus-memory
 
 4. For any delete/forget/keep command (especially a batch), FIRST show the user exactly which consultations will be affected (their numbers and titles) plus the total count, and ask them to confirm. Only after they confirm, call \`memory_manage\` once per target \`itemId\`, then report the result (e.g., "已删除 5 条：<titles>"). If a position is out of range, say so and do nothing until they give valid ones.
 
-This lists consultations for the current project (memory is per-project). For a cross-project global list, run the janus-memory CLI when OpenCode is not running.
+This lists your saved consultations from the global user memory shared across every project and client. For maintenance (export, import, re-index, namespace consolidation), run the janus-memory CLI when OpenCode is not running.
 `
 }
 

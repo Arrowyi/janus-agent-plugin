@@ -1,5 +1,14 @@
 // Build OpenStoreOptions from JANUS_* env vars and open a MemoryStore.
 // Embedding provider is created ONLY when all 4 embedding env vars are set.
+//
+// The legacy-namespace re-consolidation is enabled exactly when this store runs
+// on the global default namespace. The flag is derived inline (not from
+// `resolveNamespace`) to keep this module free of a cycle: `mcp-server.ts`
+// already imports `openStoreFromEnv` from here. The `?? "default"` arm is
+// load-bearing: production always injects an explicit `JANUS_NAMESPACE`
+// (`"default"`), so an unset-only test would silently disable re-consolidation
+// in every real configuration. `script/memory-namespace-parity.test.ts` pins
+// the equivalence to `resolveNamespace` from outside production code.
 
 import type { MemoryStore } from "@janus-agent/memory-core"
 import {
@@ -19,6 +28,7 @@ export function storeOptionsFromEnv(env: NodeJS.ProcessEnv): OpenStoreOptions {
     ...(stateDir === undefined ? {} : { stateDir }),
     ...(cacheDir === undefined ? {} : { cacheDir }),
     ...(embedding === undefined ? {} : { embedding }),
+    consolidateLegacyOnOpen: (nonEmpty(env.JANUS_NAMESPACE) ?? "default") === "default",
   }
 }
 

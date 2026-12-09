@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { computeNamespace, computeProjectId, resolveJournalStateDir } from "@janus-agent/agent-runtime"
+import { DEFAULT_MEMORY_NAMESPACE, computeProjectId, resolveJournalStateDir } from "@janus-agent/agent-runtime"
 
 import janusAgentPlugin, { janusAgentPlugin as namedPlugin, runSetup, type JanusSetupContext } from "./plugin.ts"
 import type { AgentEditorPort, AgentTransformTarget } from "./agent-transform.ts"
@@ -270,13 +270,21 @@ describe("runSetup", () => {
     expect(f.disposed).toBe(1)
   })
 
-  it("builds the namespace into the runtime bindings", async () => {
+  it("builds the global memory namespace into the runtime bindings", async () => {
     const directory = join(sandbox, "proj")
     const f = makeContext(directory, "proj-id")
     const cleanup = await runSetup(f.ctx, env)
     f.apply()
-    const namespace = computeNamespace("proj-id", directory)
-    expect(f.editor.get("consultant")?.system).toContain(namespace)
+    expect(f.editor.get("consultant")?.system).toContain(DEFAULT_MEMORY_NAMESPACE)
+    await cleanup?.()
+  })
+
+  it("honors a JANUS_NAMESPACE override in the runtime bindings", async () => {
+    const directory = join(sandbox, "proj")
+    const f = makeContext(directory, "proj-id")
+    const cleanup = await runSetup(f.ctx, { ...env, JANUS_NAMESPACE: "namespace-override" })
+    f.apply()
+    expect(f.editor.get("consultant")?.system).toContain("namespace-override")
     await cleanup?.()
   })
 
@@ -290,7 +298,7 @@ describe("runSetup", () => {
     expect(server?.type).toBe("local")
     expect(server?.disabled).toBe(false)
     expect(server?.command.length).toBe(2)
-    expect(server?.environment.JANUS_NAMESPACE).toBe(computeNamespace("proj-id", join(sandbox, "proj")))
+    expect(server?.environment.JANUS_NAMESPACE).toBe(DEFAULT_MEMORY_NAMESPACE)
     await cleanup?.()
   })
 
@@ -412,5 +420,18 @@ describe("runSetup", () => {
 
     expect(getCalls).toContain(jobID)
     expect(existsSync(journalFile)).toBe(false)
+  })
+
+  it("fails closed at setup when a legacy config exists without the per-client file", async () => {
+    const f = makeContext(join(sandbox, "proj"), "proj-id")
+    const legacyDir = join(env.XDG_CONFIG_HOME as string, "janus-agent")
+    mkdirSync(legacyDir, { recursive: true })
+    const legacyPath = join(legacyDir, "config.jsonc")
+    const clientPath = join(legacyDir, "opencode.jsonc")
+    writeFileSync(legacyPath, "{}")
+    const { JANUS_CONFIG: _omit, ...envWithoutOverride } = env
+
+    await expect(runSetup(f.ctx, envWithoutOverride)).rejects.toThrow(legacyPath)
+    await expect(runSetup(f.ctx, envWithoutOverride)).rejects.toThrow(clientPath)
   })
 })

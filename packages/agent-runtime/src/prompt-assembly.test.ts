@@ -4,7 +4,11 @@ import { readFile } from "node:fs/promises"
 import { resolveAsset } from "./asset-paths.ts"
 import {
   ARCHITECTURE_PRINCIPLES_ASSET,
+  DISPATCH_FRAMING_ASSET,
+  DISPATCH_HUB_ASSET,
+  DISPATCH_NATIVE_ASSET,
   MENTAL_MODEL_REVIEW_ASSET,
+  OPENCODE_CAPABILITY_PROFILE,
   RESEARCH_LEAF_ASSET,
   ROLE_PROMPT_SPECS,
   USER_FACING_STYLE_ASSET,
@@ -23,6 +27,7 @@ import {
   loadCommonWrite,
   normalizeModelKey,
   resolveModelPrompt,
+  selectRoleFragments,
 } from "./prompt-assembly.ts"
 import { AGENT_ROLES, type AgentRoleKey } from "./role-specs.ts"
 import type { JanusPluginConfig } from "./plugin-config.ts"
@@ -711,6 +716,12 @@ describe("normalizeModelKey", () => {
     expect(normalizeModelKey("opencode-go/claude-haiku-5-5")).toBe("claudehaiku55")
     expect(normalizeModelKey("DeepSeek-V4-Pro")).toBe("deepseekv4pro")
   })
+
+  it("re-exports the model-identity normalizer (bracket-first, allowlisted suffixes)", () => {
+    expect(normalizeModelKey("claude-sonnet-5-5[effort=high]")).toBe("claudesonnet55")
+    expect(normalizeModelKey("openrouter/meta/llama-3-70b:free")).toBe("llama370b")
+    expect(normalizeModelKey("ollama/llama3:8b")).toBe("llama38b")
+  })
 })
 
 describe("resolveModelPrompt", () => {
@@ -1147,6 +1158,28 @@ describe("composeRolePrompt simple workspace env", () => {
       if (savedXdgDataHome === undefined) delete process.env.XDG_DATA_HOME
       else process.env.XDG_DATA_HOME = savedXdgDataHome
     }
+  })
+})
+
+describe("HostCapabilityProfile fragment selection", () => {
+  it("keeps the OpenCode hub fragment set under the default profile", () => {
+    const fragments = ROLE_PROMPT_SPECS.janus.fragments
+    expect(fragments).toContain(DISPATCH_HUB_ASSET)
+    expect(fragments).toContain(DISPATCH_FRAMING_ASSET)
+    expect(selectRoleFragments(fragments, OPENCODE_CAPABILITY_PROFILE)).toEqual(fragments)
+  })
+
+  it("swaps the hub fragment for the native fragment while keeping the framing", () => {
+    const native = selectRoleFragments(ROLE_PROMPT_SPECS.janus.fragments, { dispatchFraming: "native" })
+    expect(native).toContain(DISPATCH_NATIVE_ASSET)
+    expect(native).not.toContain(DISPATCH_HUB_ASSET)
+    expect(native).toContain(DISPATCH_FRAMING_ASSET)
+  })
+
+  it("composes a native-profile prompt from the native fragment", async () => {
+    const prompt = await compose({ role: "janus", capabilityProfile: { dispatchFraming: "native" } })
+    expect(prompt).toContain("Native Dispatch Framing")
+    expect(prompt).not.toContain("## Dispatch Lifecycle (shared)")
   })
 })
 

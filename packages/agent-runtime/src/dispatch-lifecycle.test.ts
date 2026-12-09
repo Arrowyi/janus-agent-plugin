@@ -775,7 +775,7 @@ describe("synchronous provider-shaped launch failure", () => {
     expect(result).toContain("code-engineer-junior dispatch failed")
     expect(result).toContain("promptAsync failed: UnknownError: 404")
     expect(result).toContain('set "code_engineer_junior_model"')
-    expect(result).toContain("~/.config/janus-agent/config.jsonc")
+    expect(result).toContain("~/.config/janus-agent/<clientId>.jsonc")
     expect(result).toMatch(/job_id=ses_fake_\d+/)
     expect(promptAsyncCount(fake)).toBe(1)
     expect(abortCount(fake)).toBe(0)

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises"
+import { mkdtemp, readdir, rm, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openMemoryStore } from "./index.ts"
@@ -132,6 +132,45 @@ describe("janus-memory CLI", () => {
     // then
     expect(code).toBe(0)
     expect(names.length).toBeGreaterThanOrEqual(1)
+  })
+
+  test("consolidate-namespaces folds late oc-* writes into default behind a snapshot", async () => {
+    // given — a migrated store plus a stale old-bundle write
+    const dir = await tempDir()
+    await seed(dir)
+    const store = await openMemoryStore({ dataDir: dir, stateDir: dir, cacheDir: dir, embedding: null })
+    const now = "2026-08-16T00:00:00.000Z"
+    store.db
+      .prepare(
+        "INSERT INTO session_experiences (id, namespace, host_session_id, title, status, preview_token, created_at, updated_at) VALUES ('s-late', 'oc-5fb3dc5eae0f', 'host-late', 'Late', 'active', 'token', ?, ?)",
+      )
+      .run(now, now)
+    store.db
+      .prepare(
+        "INSERT INTO experience_items (id, session_experience_id, namespace, topic_key, title, one_line_summary, applicability, status, sensitive_fields, created_at, updated_at) VALUES ('i-late', 's-late', 'oc-5fb3dc5eae0f', 'late', 'Late item', 'Saffron risotto', '{}', 'active', '[]', ?, ?)",
+      )
+      .run(now, now)
+    await store.close()
+
+    // when
+    const { code, out } = await captureStdout(() => runCli(["consolidate-namespaces"], envFor(dir)))
+    const outcome = JSON.parse(out) as { consolidated: boolean; reason: string; counts: { sessions: number } }
+    const check = await openMemoryStore({ dataDir: dir, stateDir: dir, cacheDir: dir, embedding: null })
+    const remaining = check.db.prepare("SELECT count(*) AS c FROM session_experiences WHERE namespace >= 'oc-' AND namespace < 'oc.'").get() as { c: number }
+    const snapshots = (await readdir(dir)).filter((name) => name.includes(".reconcile-"))
+    await check.close()
+
+    // then
+    expect(code).toBe(0)
+    expect(outcome.consolidated).toBe(true)
+    expect(outcome.counts.sessions).toBe(1)
+    expect(remaining.c).toBe(0)
+    expect(snapshots).toHaveLength(1)
+
+    // when — a second run has nothing left to do
+    const second = await captureStdout(() => runCli(["consolidate-namespaces"], envFor(dir)))
+    // then
+    expect((JSON.parse(second.out) as { reason: string }).reason).toBe("no-legacy-namespaces")
   })
 })
 

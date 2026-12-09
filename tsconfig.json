@@ -20,7 +20,8 @@
       "@janus-agent/consultation-core": ["packages/consultation-core/src/index.ts"],
       "@janus-agent/memory-core": ["packages/memory-core/src/index.ts"],
       "@janus-agent/memory-sqlite": ["packages/memory-sqlite/src/index.ts"],
-      "@janus-agent/memory-mcp": ["packages/memory-mcp/src/index.ts"]
+      "@janus-agent/memory-mcp": ["packages/memory-mcp/src/index.ts"],
+      "@janus-agent/grok-build-adapter": ["packages/grok-build-adapter/src/index.ts"]
     }
   },
   "include": ["packages/*/src/**/*.ts", "packages/*/package.json", "evals/**/*.ts", "script/**/*.ts"]

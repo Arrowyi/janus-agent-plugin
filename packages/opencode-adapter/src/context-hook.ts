@@ -45,6 +45,8 @@ export interface ContextHookDeps {
    * config when no `env` is given (unit tests).
    */
   readonly pluginConfig: JanusPluginConfig
+  /** The host client that owns the per-client config file. */
+  readonly clientId: string
   /**
    * When set, the model-prompt block is resolved against a config re-read on
    * each request, so a hot-reloaded `model_prompts` edit applies on the next
@@ -104,7 +106,7 @@ export function createContextHook(
 ): (event: ContextHookEvent) => Promise<void> {
   const agentRoles = deps.agentRoles ?? resolveAgentRoleMap(deps.pluginConfig)
   return async (event) => {
-    const pluginConfig = deps.env === undefined ? deps.pluginConfig : await loadPluginConfig(deps.env)
+    const pluginConfig = deps.env === undefined ? deps.pluginConfig : await loadPluginConfig(deps.env, { clientId: deps.clientId })
     await injectModelPrompt(pluginConfig, event)
     pruneRoleTools(agentRoles.get(event.agent), event.tools)
   }

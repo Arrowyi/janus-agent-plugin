@@ -4,7 +4,7 @@
  * Everything exported here must stay free of host coupling; the package
  * isolation test (`src/isolation.test.ts`) enforces the fitness function.
  */
-export { computeNamespace } from "./namespace.ts"
+export { DEFAULT_MEMORY_NAMESPACE, resolveMemoryNamespace } from "./namespace.ts"
 export { resolveAsset, resolveAssetFromUrl, resolveAssetPath } from "./asset-paths.ts"
 export { stripJsonc } from "./jsonc.ts"
 export * from "./plugin-config.ts"
@@ -12,6 +12,8 @@ export * from "./config-catalog.ts"
 export * from "./config-editor.ts"
 export { CONFIG_ACTIONS, runConfigAction, type ConfigAction } from "./config-service.ts"
 export * from "./role-specs.ts"
+export * from "./capability-evaluator.ts"
+export * from "./model-identity.ts"
 export * from "./prompt-assembly.ts"
 export * from "./dispatch-contract.ts"
 export * from "./dispatch-errors.ts"

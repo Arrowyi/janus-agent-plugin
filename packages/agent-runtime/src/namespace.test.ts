@@ -1,71 +1,61 @@
 import { describe, expect, it } from "bun:test"
-import { createHash } from "node:crypto"
-import { computeNamespace } from "./namespace.ts"
+import { DEFAULT_MEMORY_NAMESPACE, resolveMemoryNamespace } from "./namespace.ts"
 
-describe("computeNamespace", () => {
-  it("returns oc- prefix plus first 12 hex chars of sha256 of project.id when present", () => {
+describe("resolveMemoryNamespace", () => {
+  it("defaults to the global user namespace when JANUS_NAMESPACE is unset", () => {
     // given
-    const projectId = "proj-abc-123"
-    const directory = "/tmp/irrelevant"
-    const expected = "oc-" + createHash("sha256").update(projectId).digest("hex").slice(0, 12)
+    const env: NodeJS.ProcessEnv = {}
 
     // when
-    const ns = computeNamespace(projectId, directory)
+    const namespace = resolveMemoryNamespace(env)
 
     // then
-    expect(ns).toBe(expected)
-    expect(ns.startsWith("oc-")).toBe(true)
-    expect(ns.length).toBe(15)
+    expect(namespace).toBe("default")
+    expect(namespace).toBe(DEFAULT_MEMORY_NAMESPACE)
   })
 
-  it("falls back to directory when project.id is undefined", () => {
+  it("uses a non-empty JANUS_NAMESPACE override", () => {
     // given
-    const projectId = undefined
-    const directory = "/home/user/my-project"
-    const expected = "oc-" + createHash("sha256").update(directory).digest("hex").slice(0, 12)
+    const env = { JANUS_NAMESPACE: "isolated-acme" }
 
     // when
-    const ns = computeNamespace(projectId, directory)
+    const namespace = resolveMemoryNamespace(env)
 
     // then
-    expect(ns).toBe(expected)
+    expect(namespace).toBe("isolated-acme")
   })
 
-  it("uses an empty project.id because it is distinct from an absent id", () => {
+  it("treats an explicit 'default' as the global namespace", () => {
     // given
-    const projectId = ""
-    const directory = "/home/user/empty-id-project"
-    const expected = "oc-" + createHash("sha256").update(projectId).digest("hex").slice(0, 12)
+    const env = { JANUS_NAMESPACE: "default" }
 
     // when
-    const ns = computeNamespace(projectId, directory)
+    const namespace = resolveMemoryNamespace(env)
 
     // then
-    expect(ns).toBe(expected)
+    expect(namespace).toBe(DEFAULT_MEMORY_NAMESPACE)
   })
 
-  it("produces deterministic output for the same inputs", () => {
+  it("treats an empty JANUS_NAMESPACE as unset", () => {
     // given
-    const projectId = "stable-id"
-    const directory = "/tmp/dir"
+    const env = { JANUS_NAMESPACE: "" }
 
     // when
-    const a = computeNamespace(projectId, directory)
-    const b = computeNamespace(projectId, directory)
+    const namespace = resolveMemoryNamespace(env)
 
     // then
-    expect(a).toBe(b)
+    expect(namespace).toBe(DEFAULT_MEMORY_NAMESPACE)
   })
 
-  it("produces different namespaces for different project ids", () => {
+  it("is deterministic for the same environment", () => {
     // given
-    const directory = "/tmp/same-dir"
+    const env = { JANUS_NAMESPACE: "stable" }
 
     // when
-    const a = computeNamespace("id-one", directory)
-    const b = computeNamespace("id-two", directory)
+    const first = resolveMemoryNamespace(env)
+    const second = resolveMemoryNamespace(env)
 
     // then
-    expect(a).not.toBe(b)
+    expect(first).toBe(second)
   })
 })

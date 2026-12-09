@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -21,6 +21,7 @@ import {
   PROVIDER_KEYS_TOOL_NAME,
   applyToolDefinitions,
   createJanusToolDefinitions,
+  createOpencodeModelValidator,
   runKeysAction,
   type JanusToolDeps,
   type ToolDefinition,
@@ -92,6 +93,7 @@ function harness(overrides: Partial<JanusToolDeps> = {}): Harness {
     },
     mutex: { withLock: async (_key, fn) => fn() },
     env: { JANUS_CONFIG: "/tmp/does-not-exist.jsonc" },
+    clientId: "opencode",
     config: JanusPluginConfigSchema.parse({}),
     keysCliCommand: () => "janus-keys",
     ...overrides,
@@ -168,6 +170,10 @@ describe("createJanusToolDefinitions", () => {
       "key",
       "value",
       "apply",
+      "mode",
+      "query",
+      "page",
+      "models",
     ])
     // The provider-key tool must never accept a key value as an argument.
     const keysProperties = (schemas.get(PROVIDER_KEYS_TOOL_NAME)?.properties as Record<string, unknown>) ?? {}
@@ -348,6 +354,161 @@ describe("tool execute: workspace directory via ctx.session.get", () => {
       CONTEXT,
     )
     expect(output.content).toContain("memory_enabled = true（默认）")
+  })
+
+  it("janus_config annotates model fields through the wired OpenCode identity resolver", async () => {
+    const h = harness({ env })
+    const output = await definitionOf(h.deps, CONFIG_TOOL_NAME).execute(
+      { action: "describe", key: "code_engineer_junior_model" },
+      CONTEXT,
+    )
+    expect(output.content).toContain("提示块键: glm53flash")
+    expect(output.content).toContain("厂商家族: glm")
+  })
+
+  it("janus_config renders the 3-tier picker through the wired resolver", async () => {
+    const h = harness({ env })
+    const output = await definitionOf(h.deps, CONFIG_TOOL_NAME).execute(
+      { action: "pick", key: "code_engineer_junior_model" },
+      CONTEXT,
+    )
+    expect(output.content).toContain("模型选择: code_engineer_junior_model（角色 code-engineer-junior）")
+    expect(output.content).toContain("1. opencode-go/glm-5.3-flash")
+    expect(output.content).toContain("块:glm53flash")
+  })
+
+  it("janus_config refuses a model the host cannot serve through the wired validator", async () => {
+    const root = mkdtempSync(join(tmpdir(), "janus-tool-validator-"))
+    try {
+      const cache = join(root, "cache")
+      mkdirSync(join(cache, "opencode"), { recursive: true })
+      writeFileSync(join(cache, "opencode", "models.json"), JSON.stringify({ "opencode-go": { name: "Go" } }), "utf8")
+      const h = harness({ env: { JANUS_CONFIG: join(root, "c.jsonc"), XDG_CACHE_HOME: cache } })
+      const output = await definitionOf(h.deps, CONFIG_TOOL_NAME).execute(
+        { action: "set", key: "code_engineer_junior_model", value: "unknown/gpt-x" },
+        CONTEXT,
+      )
+      expect(output.content).toContain(`未配置 provider "unknown"`)
+      const ok = await definitionOf(h.deps, CONFIG_TOOL_NAME).execute(
+        { action: "set", key: "code_engineer_junior_model", value: "opencode-go/deepseek-v4.1-flash" },
+        CONTEXT,
+      )
+      expect(ok.content).toContain("尚未写入")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("the OpenCode validator rejects a slashless model id with and without a provider catalog", async () => {
+    const root = mkdtempSync(join(tmpdir(), "janus-tool-validator-shape-"))
+    try {
+      const emptyEnv: NodeJS.ProcessEnv = {
+        HOME: join(root, "empty"),
+        XDG_DATA_HOME: join(root, "empty", "data"),
+        XDG_CACHE_HOME: join(root, "empty", "cache"),
+        XDG_CONFIG_HOME: join(root, "empty", "config"),
+      }
+      const emptyValidator = await createOpencodeModelValidator(emptyEnv)
+      // Catalog-less: provider checks are skipped, but the host still needs provider/model.
+      expect(emptyValidator("glm-5.3")).toContain("provider/model")
+      expect(emptyValidator("opencode-go/")).toContain("provider/model")
+      expect(emptyValidator("/glm-5.3")).toContain("provider/model")
+      expect(emptyValidator("opencode-go/glm-5.3")).toBeUndefined()
+
+      const cache = join(root, "withcatalog", "cache")
+      mkdirSync(join(cache, "opencode"), { recursive: true })
+      writeFileSync(join(cache, "opencode", "models.json"), JSON.stringify({ "opencode-go": { name: "Go" } }), "utf8")
+      const catalogValidator = await createOpencodeModelValidator({
+        HOME: join(root, "withcatalog"),
+        XDG_DATA_HOME: join(root, "withcatalog", "data"),
+        XDG_CACHE_HOME: cache,
+        XDG_CONFIG_HOME: join(root, "withcatalog", "config"),
+      })
+      expect(catalogValidator("glm-5.3")).toContain("provider/model")
+      expect(catalogValidator("/glm-5.3")).toContain("provider/model")
+      // Unchanged with a catalog: unknown provider rejected, known provider accepted.
+      expect(catalogValidator("unknown/gpt-x")).toContain(`未配置 provider "unknown"`)
+      expect(catalogValidator("opencode-go/glm-5.3")).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("janus_config refuses a slashless model on a catalog-less machine", async () => {
+    const root = mkdtempSync(join(tmpdir(), "janus-tool-validator-bare-"))
+    try {
+      const h = harness({
+        env: {
+          JANUS_CONFIG: join(root, "c.jsonc"),
+          HOME: root,
+          XDG_DATA_HOME: join(root, "data"),
+          XDG_CACHE_HOME: join(root, "cache"),
+          XDG_CONFIG_HOME: join(root, "config"),
+        },
+      })
+      const bare = await definitionOf(h.deps, CONFIG_TOOL_NAME).execute(
+        { action: "set", key: "code_engineer_junior_model", value: "glm-5.3" },
+        CONTEXT,
+      )
+      expect(bare.content).toContain("provider/model")
+      expect(bare.content).not.toContain("尚未写入")
+      const ok = await definitionOf(h.deps, CONFIG_TOOL_NAME).execute(
+        { action: "set", key: "code_engineer_junior_model", value: "opencode-go/glm-5.3" },
+        CONTEXT,
+      )
+      expect(ok.content).toContain("尚未写入")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects outer whitespace in the decoded model string, catalog or not, and never persists it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "janus-tool-validator-ws-"))
+    try {
+      const emptyValidator = await createOpencodeModelValidator({
+        HOME: join(root, "empty"),
+        XDG_DATA_HOME: join(root, "empty", "data"),
+        XDG_CACHE_HOME: join(root, "empty", "cache"),
+        XDG_CONFIG_HOME: join(root, "empty", "config"),
+      })
+      const cache = join(root, "withcatalog", "cache")
+      mkdirSync(join(cache, "opencode"), { recursive: true })
+      writeFileSync(join(cache, "opencode", "models.json"), JSON.stringify({ "opencode-go": { name: "Go" } }), "utf8")
+      const catalogValidator = await createOpencodeModelValidator({
+        HOME: join(root, "withcatalog"),
+        XDG_DATA_HOME: join(root, "withcatalog", "data"),
+        XDG_CACHE_HOME: cache,
+        XDG_CONFIG_HOME: join(root, "withcatalog", "config"),
+      })
+      for (const validator of [emptyValidator, catalogValidator]) {
+        for (const padded of [" opencode-go/glm-5.3 ", " opencode-go/glm-5.3", "opencode-go/glm-5.3 ", "\topencode-go/glm-5.3"]) {
+          expect(validator(padded)).toContain("provider/model")
+        }
+        expect(validator("opencode-go/glm-5.3")).toBeUndefined()
+      }
+
+      const configPath = join(root, "c.jsonc")
+      const h = harness({
+        env: {
+          JANUS_CONFIG: configPath,
+          HOME: root,
+          XDG_DATA_HOME: join(root, "data"),
+          XDG_CACHE_HOME: join(root, "cache"),
+          XDG_CONFIG_HOME: join(root, "config"),
+        },
+      })
+      for (const apply of [false, true]) {
+        const padded = await definitionOf(h.deps, CONFIG_TOOL_NAME).execute(
+          { action: "set", key: "code_engineer_junior_model", value: '" opencode-go/glm-5.3 "', apply },
+          CONTEXT,
+        )
+        expect(padded.content).toContain("provider/model")
+        expect(padded.content).not.toContain("尚未写入")
+      }
+      expect(() => readFileSync(configPath, "utf8")).toThrow()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it("janus_provider_keys delegates to the provider-key action router", async () => {

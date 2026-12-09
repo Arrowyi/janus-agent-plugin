@@ -1,0 +1,113 @@
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { describe, expect, it } from "bun:test"
+
+import {
+  countLiveJanusCorrelations,
+  findCorrelationBySubagentId,
+  listCorrelations,
+  parseCorrelation,
+  readCorrelation,
+  removeCorrelation,
+  writeCorrelation,
+  correlationPath,
+  type CorrelationRecord,
+} from "./hook-correlation.ts"
+import { GROK_ACTIVE_MAX_AGE_MS, sha256Hex } from "./hook-paths.ts"
+
+const record = (overrides: Partial<CorrelationRecord> = {}): CorrelationRecord => ({
+  v: 1,
+  kind: "janus",
+  tool_use_id: "tu-with\nnewline",
+  subagent_type: "janus-tech-lead",
+  project_id: "demo-project-00000000",
+  workspace: "/tmp/workspace",
+  created_at: 1_700_000_000_000,
+  role: "tech-lead",
+  subagent_id: "sa-1",
+  caller: "depth-0-user",
+  caller_model: "glm-5.3",
+  model: "glm-5.3",
+  ...overrides,
+})
+
+function tempRoot(): string {
+  return mkdtempSync(join(tmpdir(), "grok-correlation-"))
+}
+
+describe("correlation files", () => {
+  it("names files by sha256 so newline-bearing ids are safe", async () => {
+    const root = tempRoot()
+    try {
+      const project = "demo-project-00000000"
+      expect(correlationPath(root, project, "a\nb")).toBe(
+        join(root, project, `${sha256Hex("a\nb")}.json`),
+      )
+      expect(correlationPath(root, project, "a\nb")).not.toContain("\n")
+
+      await writeCorrelation(root, project, record())
+      const loaded = await readCorrelation(root, project, "tu-with\nnewline")
+      expect(loaded?.role).toBe("tech-lead")
+      expect(loaded?.dispatch).toBeUndefined()
+
+      await removeCorrelation(root, project, "tu-with\nnewline")
+      expect(await readCorrelation(root, project, "tu-with\nnewline")).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("round-trips the dispatch header and resume fields", () => {
+    const parsed = parseCorrelation(JSON.parse(JSON.stringify(record({
+      resume_agent_id: "agent-root",
+      dispatch: { protocol: "code_plan_review", reviewsJobIDs: ["ce-1"] },
+      transcript_path: null,
+      core_hash: "deadbeef",
+    }))))
+    expect(parsed?.resume_agent_id).toBe("agent-root")
+    expect(parsed?.dispatch).toEqual({ protocol: "code_plan_review", reviewsJobIDs: ["ce-1"] })
+    expect(parsed?.core_hash).toBe("deadbeef")
+    expect(parseCorrelation({ v: 2 })).toBeUndefined()
+    expect(parseCorrelation({ ...record(), kind: "other" })).toBeUndefined()
+  })
+
+  it("counts only live janus correlations (24h mtime, foreign excluded)", async () => {
+    const root = tempRoot()
+    const project = "demo-project-00000000"
+    const now = Date.now()
+    try {
+      mkdirSync(join(root, project), { recursive: true })
+      await writeCorrelation(root, project, record({ tool_use_id: "live-janus", subagent_id: "sa-live" }))
+      await writeCorrelation(root, project, record({ tool_use_id: "stale-janus", subagent_id: "sa-stale" }))
+      await writeCorrelation(
+        root,
+        project,
+        record({ tool_use_id: "live-foreign", kind: "foreign", subagent_id: "sa-foreign" }),
+      )
+      const stale = join(root, project, `${sha256Hex("stale-janus")}.json`)
+      const old = new Date(now - GROK_ACTIVE_MAX_AGE_MS - 60_000)
+      utimesSync(stale, old, old)
+
+      expect(await countLiveJanusCorrelations(root, project, now)).toBe(1)
+      expect((await listCorrelations(root, project)).length).toBe(3)
+      expect((await findCorrelationBySubagentId(root, project, "sa-live"))?.tool_use_id).toBe("live-janus")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it("treats a corrupt correlation as absent", async () => {
+    const root = tempRoot()
+    const project = "demo-project-00000000"
+    try {
+      mkdirSync(join(root, project), { recursive: true })
+      writeFileSync(correlationPath(root, project, "broken"), "{ not json", "utf8")
+      expect(await readCorrelation(root, project, "broken")).toBeUndefined()
+      expect(await countLiveJanusCorrelations(root, project, Date.now())).toBe(0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

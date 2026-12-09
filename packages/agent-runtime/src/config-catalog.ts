@@ -170,6 +170,21 @@ function roleFields(): ConfigField[] {
 export const CONFIG_FIELDS: readonly ConfigField[] = [
   ...roleFields(),
   {
+    key: "model_aliases",
+    group: "models",
+    type: "record",
+    summary: "按规范化模型键把某个模型的适配提示块借给另一个模型；只改提示块键，不改厂商家族",
+    hotReload: true,
+  },
+  {
+    key: "model_aliases.<model_key>",
+    group: "models",
+    type: "string",
+    summary: "某模型借用的提示块键；值 = 目标模型的规范化键。只影响提示块匹配，不改变厂商家族，也不改变跨家族审查",
+    example: 'model_aliases.llama370b = "glm53"',
+    hotReload: true,
+  },
+  {
     key: "mode_models",
     group: "routing",
     type: "object",
@@ -408,7 +423,8 @@ function matchPattern(pattern: string, path: readonly string[]): boolean {
 
 /**
  * Resolve a user-supplied key to its catalog field. The top-level segment
- * accepts `-` for `_` (`author-writer_model` → `author_writer_model`).
+ * accepts `-` for `_` (`code-engineer-junior_model` →
+ * `code_engineer_junior_model`).
  */
 export function resolveField(key: string): ResolvedField | undefined {
   const path = splitKey(key.trim())

@@ -1,5 +1,7 @@
 // Export dumps every canonical table into a MemoryExport; import validates and
 // idempotently uperts every row by primary key. Both are namespace-agnostic.
+// An import may carry retired per-project `oc-*` namespaces, so it finishes by
+// re-consolidating them into the global namespace behind a verified snapshot.
 
 import { MemoryExportSchema } from "@janus-agent/memory-core"
 import type {
@@ -18,6 +20,7 @@ import type {
 } from "@janus-agent/memory-core"
 import type { SqliteDatabase } from "./driver.ts"
 import { runInTransaction } from "./driver.ts"
+import { consolidateLegacyNamespaces, hasLegacyOcNamespaces } from "./namespace-consolidation.ts"
 
 type Row = Record<string, unknown>
 
@@ -97,6 +100,10 @@ export function importMemory(db: SqliteDatabase, raw: unknown): void {
       db.prepare("INSERT OR REPLACE INTO tag_memberships (id, target_kind, target_id, taxonomy_node_id) VALUES (?, ?, ?, ?)").run(tag.id, tag.targetKind, tag.targetId, tag.taxonomyNodeId)
     }
   })
+  // An old export can carry retired `oc-*` namespaces; fold them into the
+  // global namespace so the next recall sees them. Runs outside the import
+  // transaction: the consolidation takes its own verified snapshot first.
+  if (hasLegacyOcNamespaces(db)) consolidateLegacyNamespaces(db, { mode: "import" })
 }
 
 function mapRows<T>(db: SqliteDatabase, sql: string, map: (row: Row) => T): T[] {

@@ -14,6 +14,7 @@ import {
   isAuthorWriterRole,
   isCodeEngineerRole,
   isCodeReviewerRole,
+  getRoleSeniority,
   resolveAgentRoleMap,
   resolveAuthorStateDir,
   resolveCapabilityDirPatterns,
@@ -291,6 +292,16 @@ const DENY_KEYS = [
   "sudo *",
   "janus-keys*",
   "*/janus-keys*",
+  "janus-config*",
+  "*/janus-config*",
+  "janus-grok*",
+  "*/janus-grok*",
+  "janus-uninstall*",
+  "*/janus-uninstall*",
+  "bun run install:local*",
+  "bun *install-local*",
+  "bun run uninstall*",
+  "bun *uninstall-local*",
 ] as const
 
 describe("shared rule constants", () => {
@@ -311,9 +322,9 @@ describe("shared rule constants", () => {
     for (const value of Object.values(LEAF_DISPATCH_DENY)) expect(value).toBe("deny")
   })
 
-  it("CODE_ENGINEER_BASH_DENY_RULES pins the 27 denied shell patterns", () => {
+  it("CODE_ENGINEER_BASH_DENY_RULES pins the 37 denied shell patterns", () => {
     expect(Object.keys(CODE_ENGINEER_BASH_DENY_RULES)).toEqual([...DENY_KEYS])
-    expect(Object.keys(CODE_ENGINEER_BASH_DENY_RULES)).toHaveLength(27)
+    expect(Object.keys(CODE_ENGINEER_BASH_DENY_RULES)).toHaveLength(37)
     for (const value of Object.values(CODE_ENGINEER_BASH_DENY_RULES)) expect(value).toBe("deny")
   })
 
@@ -323,6 +334,15 @@ describe("shared rule constants", () => {
     expect(READONLY_BASH_RULES["git status"]).toBe("allow")
     expect(READONLY_BASH_RULES["rm *"]).toBeUndefined()
     expect(READONLY_BASH_RULES["git commit"]).toBeUndefined()
+  })
+
+  it("getRoleSeniority owns the junior/senior split-role vocabulary", () => {
+    for (const role of ["code-engineer-junior", "code-reviewer-junior", "author-writer-junior", "author-reviewer-junior"] as const) {
+      expect(getRoleSeniority(role)).toBe("junior")
+    }
+    for (const role of ["code-engineer-senior", "code-reviewer-senior", "author-writer-senior", "author-reviewer-senior", "tech-lead", "solution-reviewer"] as const) {
+      expect(getRoleSeniority(role)).toBe("senior")
+    }
   })
 })
 

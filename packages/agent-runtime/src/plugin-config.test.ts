@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
@@ -15,6 +15,7 @@ import {
   loadPluginConfig,
   normalizeWriterDocsRoots,
   parsePluginConfig,
+  resolveClientConfigPath,
   resolveContextWatermarkConfig,
   resolveCostGuardUsd,
   resolveRoleModel,
@@ -148,8 +149,8 @@ describe("context watermark configuration", () => {
 
     try {
       // when // then
-      await expect(loadPluginConfig({ JANUS_CONFIG: configPath })).rejects.toThrow(configPath)
-      await expect(loadPluginConfig({ JANUS_CONFIG: configPath })).rejects.toThrow(
+      await expect(loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })).rejects.toThrow(configPath)
+      await expect(loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })).rejects.toThrow(
         "warn_tokens must be less than hard_ceiling_tokens",
       )
     } finally {
@@ -351,10 +352,10 @@ describe("loadPluginConfig validates writer_docs_roots", () => {
 
     try {
       // when // then
-      await expect(loadPluginConfig({ JANUS_CONFIG: configPath })).rejects.toThrow(
+      await expect(loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })).rejects.toThrow(
         `janus-agent config: invalid writer_docs_roots root "/abs/docs"`,
       )
-      await expect(loadPluginConfig({ JANUS_CONFIG: configPath })).rejects.toThrow(configPath)
+      await expect(loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })).rejects.toThrow(configPath)
     } finally {
       rmSync(tmpConfigDir, { recursive: true, force: true })
     }
@@ -368,7 +369,7 @@ describe("loadPluginConfig validates writer_docs_roots", () => {
 
     try {
       // when
-      const cfg = await loadPluginConfig({ JANUS_CONFIG: configPath })
+      const cfg = await loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })
 
       // then
       expect(cfg.writer_docs_roots).toEqual([])
@@ -568,6 +569,16 @@ describe("resolveRoleModel precedence", () => {
     expect(resolveRoleModel(cfg, "code-engineer-senior", { tier: "fast" })).toBe("opencode-go/deepseek-v4.1-flash")
     expect(resolveRoleModel(cfg, "code-engineer-junior", { tier: "deep" })).toBe("scalar/junior")
   })
+
+  it("uses host-supplied defaultModels below a user scalar", () => {
+    const cfg = config({ code_engineer_junior_model: "scalar/junior" })
+    expect(
+      resolveRoleModel(cfg, "code-engineer-senior", { defaultModels: { "code-engineer-senior": "host/senior" } }),
+    ).toBe("host/senior")
+    expect(
+      resolveRoleModel(cfg, "code-engineer-junior", { defaultModels: { "code-engineer-junior": "host/junior" } }),
+    ).toBe("scalar/junior")
+  })
 })
 
 describe("architect and author team entries", () => {
@@ -747,10 +758,124 @@ describe("fail-closed legacy role-key migration (QS1)", () => {
 
     try {
       // when // then
-      await expect(loadPluginConfig({ JANUS_CONFIG: configPath })).rejects.toThrow(configPath)
-      await expect(loadPluginConfig({ JANUS_CONFIG: configPath })).rejects.toThrow("author_reviewer_senior_model")
+      await expect(loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })).rejects.toThrow(configPath)
+      await expect(loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })).rejects.toThrow("author_reviewer_senior_model")
     } finally {
       rmSync(tmpConfigDir, { recursive: true, force: true })
     }
   })
 })
+
+describe("resolveClientConfigPath", () => {
+  it("derives an independent <clientId>.jsonc per client", () => {
+    expect(resolveClientConfigPath({ XDG_CONFIG_HOME: "/xdg" }, "alpha")).toBe("/xdg/janus-agent/alpha.jsonc")
+    expect(resolveClientConfigPath({ HOME: "/home/u" }, "beta")).toBe("/home/u/.config/janus-agent/beta.jsonc")
+    expect(
+      resolveClientConfigPath({ JANUS_CONFIG: "/custom/x.jsonc", XDG_CONFIG_HOME: "/xdg" }, "alpha"),
+    ).toBe("/custom/x.jsonc")
+    expect(resolveClientConfigPath({}, "alpha")).toBeUndefined()
+  })
+})
+
+describe("legacy config fail-closed", () => {
+  function legacyLayout(): { root: string; configHome: string; clientPath: string; legacyPath: string } {
+    const root = mkdtempSync(join(tmpdir(), "cfg-legacy-layout-"))
+    const configHome = join(root, "xdg")
+    const dir = join(configHome, "janus-agent")
+    mkdirSync(dir, { recursive: true })
+    return {
+      root,
+      configHome,
+      clientPath: join(dir, "test-client.jsonc"),
+      legacyPath: join(dir, "config.jsonc"),
+    }
+  }
+
+  it("fails closed naming both files, templating the clientId", async () => {
+    const layout = legacyLayout()
+    writeFileSync(layout.legacyPath, '{"memory_enabled": false}')
+    try {
+      const env = { XDG_CONFIG_HOME: layout.configHome }
+      await expect(loadPluginConfig(env, { clientId: "test-client" })).rejects.toThrow(layout.legacyPath)
+      await expect(loadPluginConfig(env, { clientId: "test-client" })).rejects.toThrow(layout.clientPath)
+      await expect(loadPluginConfig(env, { clientId: "test-client" })).rejects.toThrow('"test-client"')
+    } finally {
+      rmSync(layout.root, { recursive: true, force: true })
+    }
+  })
+
+  it("loads the client file when both the legacy and the per-client file exist", async () => {
+    const layout = legacyLayout()
+    writeFileSync(layout.legacyPath, '{"memory_enabled": false}')
+    writeFileSync(layout.clientPath, '{"memory_enabled": true}')
+    try {
+      const cfg = await loadPluginConfig({ XDG_CONFIG_HOME: layout.configHome }, { clientId: "test-client" })
+      expect(cfg.memory_enabled).toBe(true)
+    } finally {
+      rmSync(layout.root, { recursive: true, force: true })
+    }
+  })
+
+  it("tolerates neither file being present (schema defaults)", async () => {
+    const layout = legacyLayout()
+    try {
+      const cfg = await loadPluginConfig({ XDG_CONFIG_HOME: layout.configHome }, { clientId: "test-client" })
+      expect(cfg.janus_enabled).toBe(true)
+      expect(cfg.memory_enabled).toBe(true)
+    } finally {
+      rmSync(layout.root, { recursive: true, force: true })
+    }
+  })
+
+  it("lets $JANUS_CONFIG override the legacy layout entirely", async () => {
+    const layout = legacyLayout()
+    writeFileSync(layout.legacyPath, '{"memory_enabled": false}')
+    const override = join(layout.root, "override.jsonc")
+    writeFileSync(override, '{"subagent_steps": 7}')
+    try {
+      const cfg = await loadPluginConfig(
+        { JANUS_CONFIG: override, XDG_CONFIG_HOME: layout.configHome },
+        { clientId: "test-client" },
+      )
+      expect(cfg.subagent_steps).toBe(7)
+      expect(cfg.memory_enabled).toBe(true)
+    } finally {
+      rmSync(layout.root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("model_aliases", () => {
+  it("round-trips through config load", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cfg-model-aliases-"))
+    const configPath = join(dir, "config.jsonc")
+    writeFileSync(configPath, '{\n  "model_aliases": { "llama370b": "glm53" }\n}')
+    try {
+      const cfg = await loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })
+      expect(cfg.model_aliases).toEqual({ llama370b: "glm53" })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("config read failures are fail-closed", () => {
+  it("throws on a present-but-unreadable config instead of defaulting", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cfg-read-failure-"))
+    // A directory at the config path makes readFile fail with EISDIR: present,
+    // but not a readable config file.
+    const configPath = join(dir, "config.jsonc")
+    mkdirSync(configPath)
+    try {
+      await expect(loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })).rejects.toThrow(
+        configPath,
+      )
+      await expect(loadPluginConfig({ JANUS_CONFIG: configPath }, { clientId: "test-client" })).rejects.toThrow(
+        "cannot read",
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+

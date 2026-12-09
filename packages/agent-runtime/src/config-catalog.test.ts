@@ -107,6 +107,16 @@ describe("config catalog", () => {
     }
   })
 
+  test("model_aliases is catalogued in the models group with a placeholder child", () => {
+    const record = resolveField("model_aliases")
+    expect(record?.field.group).toBe("models")
+    expect(record?.field.type).toBe("record")
+    const child = resolveField("model_aliases.llama370b")
+    expect(child?.field.group).toBe("models")
+    expect(child?.field.type).toBe("string")
+    expect(child?.field.hotReload).toBe(true)
+  })
+
   test("agent-name catalog defaults are the schema-resolved defaults", () => {
     const resolved = JanusPluginConfigSchema.parse({}) as Record<string, unknown>
     const roles = [...CONFIG_ROLES]

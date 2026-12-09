@@ -29,6 +29,14 @@
         "zod": "^3.25.76",
       },
     },
+    "packages/grok-build-adapter": {
+      "name": "@janus-agent/grok-build-adapter",
+      "version": "0.1.0",
+      "dependencies": {
+        "@janus-agent/agent-runtime": "workspace:*",
+        "zod": "^3.25.76",
+      },
+    },
     "packages/memory-core": {
       "name": "@janus-agent/memory-core",
       "version": "0.1.0",
@@ -148,6 +156,8 @@
     "@janus-agent/agent-runtime": ["@janus-agent/agent-runtime@workspace:packages/agent-runtime"],
 
     "@janus-agent/consultation-core": ["@janus-agent/consultation-core@workspace:packages/consultation-core"],
+
+    "@janus-agent/grok-build-adapter": ["@janus-agent/grok-build-adapter@workspace:packages/grok-build-adapter"],
 
     "@janus-agent/memory-core": ["@janus-agent/memory-core@workspace:packages/memory-core"],
 

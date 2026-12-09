@@ -2,28 +2,74 @@
 /**
  * Install a packaged (bundled) build into a stable prefix.
  *
- * Builds `dist/`, stages `dist/` + `assets/` into
- * `$JANUS_INSTALL_DIR` or `$XDG_DATA_HOME/janus-agent-plugin`
- * (default `~/.local/share/janus-agent-plugin`), and verifies the
- * result. The installed bundle is self-contained: it needs neither the repo
- * source nor node_modules at runtime.
+ * Builds `dist/`, stages `dist/` + `assets/` + the manifest + the `bin/` shims
+ * into the sibling `<installRoot>.stage-<pid>`, and verifies the staged tree.
+ * The installed bundle is self-contained: it needs neither the repo source nor
+ * node_modules at runtime.
  *
- * Run from the repo root:  bun run install:local
+ *  - The final `installRoot` is embedded in the shims BEFORE the staged tree is
+ *    hashed, so the `contentHash` describes exactly what the install will hold.
+ *  - The managed tree of the live `installRoot` is hashed on disk (the stored
+ *    `build-meta.json` is never trusted, so a legacy v1 meta with a stale
+ *    `gitSha` is handled the same way). A match writes nothing to `installRoot`
+ *    (no OpenCode hot reload); a mismatch swaps changed files one by one with
+ *    `tmp + rename(2)` in dependency order — `assets/**`, then `bin/*` and the
+ *    auxiliary bundles, then `dist/index.js` (the plugin entry), then
+ *    `package.json`, then `build-meta.json` — and finally prunes obsolete
+ *    files. `installRoot` itself is never removed.
+ *  - `--client auto|opencode|grok-build|all|none` then syncs the selected
+ *    clients and records them in
+ *    `$XDG_STATE_HOME/janus-agent/installed-clients.json`.
+ *
+ * Run from the repo root:  bun run install:local [--client auto|opencode|grok-build|all|none]
  */
 
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { createHash } from "node:crypto"
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from "node:fs"
+import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { legacyConfigError, loadPluginConfig } from "@janus-agent/agent-runtime"
+
+import { resolveGrokCursorDir } from "../packages/grok-build-adapter/src/hook-paths.ts"
 import {
   installConfigCommand,
   installMemoryCommands,
   installModelsCommand,
   pruneRetiredCommands,
 } from "../packages/opencode-adapter/src/command-installer.ts"
-import { loadPluginConfig } from "@janus-agent/agent-runtime"
 import { resolveOpencodeConfigDir } from "../packages/opencode-adapter/src/skill-installer.ts"
+import {
+  BUILD_META_FILE,
+  CLIENT_IDS,
+  INSTALL_MANAGED_ENTRIES,
+  INSTALL_PACKAGE_NAME,
+  classifyBuildRecord,
+  collectTree,
+  isJanusInstallRoot,
+  readInstalledClients,
+  readJsonObject,
+  resolveInstallRoot,
+  writeFileAtomic,
+  writeInstalledClients,
+  type ClientId,
+  type TreeEntry,
+} from "./uninstall-local.ts"
+
+export { resolveInstallRoot }
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, "..")
@@ -35,7 +81,16 @@ export const REQUIRED_INSTALLED_FILES = [
   "dist/index.js",
   "dist/memory-mcp-server.js",
   "dist/janus-keys.js",
+  "dist/janus-config.js",
+  "dist/janus-context.js",
+  "dist/janus-grok.js",
+  "dist/grok-hook-runner.js",
+  "dist/janus-uninstall.js",
   "bin/janus-keys",
+  "bin/janus-config",
+  "bin/janus-context",
+  "bin/janus-grok",
+  "bin/janus-uninstall",
   "assets/agents/janus.md",
   "assets/agents/simple.md",
   "assets/agents/consultant.md",
@@ -67,6 +122,8 @@ export const REQUIRED_INSTALLED_FILES = [
   "assets/principles/common-write.md",
   "assets/principles/research-leaf.md",
   "assets/principles/dispatch-hub.md",
+  "assets/principles/dispatch-framing.md",
+  "assets/principles/dispatch-native.md",
   "assets/principles/reasoning-failures.md",
   "assets/principles/mode-routing.md",
   "assets/principles/claim-types.md",
@@ -88,16 +145,11 @@ export const REQUIRED_INSTALLED_FILES = [
   "assets/skills/consultation-doc/SKILL.md",
 ]
 
-export function resolveInstallRoot(env: NodeJS.ProcessEnv): string {
-  if (env.JANUS_INSTALL_DIR && env.JANUS_INSTALL_DIR.length > 0) {
-    return env.JANUS_INSTALL_DIR
+export class InstallError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "InstallError"
   }
-  const home = env.HOME && env.HOME.length > 0 ? env.HOME : homedir()
-  const dataHome =
-    env.XDG_DATA_HOME && env.XDG_DATA_HOME.length > 0
-      ? env.XDG_DATA_HOME
-      : join(home, ".local", "share")
-  return join(dataHome, "janus-agent-plugin")
 }
 
 async function runBuild(): Promise<void> {
@@ -125,14 +177,6 @@ function gitSha(): string {
   return proc.stdout.toString().trim() || "unknown"
 }
 
-function stage(installRoot: string): void {
-  rmSync(join(installRoot, "dist"), { recursive: true, force: true })
-  rmSync(join(installRoot, "assets"), { recursive: true, force: true })
-  mkdirSync(installRoot, { recursive: true })
-  cpSync(DIST_DIR, join(installRoot, "dist"), { recursive: true })
-  cpSync(ASSETS_DIR, join(installRoot, "assets"), { recursive: true })
-}
-
 /**
  * The staged install-root manifest. V2 loads a local plugin only from a
  * directory whose `package.json` carries `exports["."]` resolving to the
@@ -151,7 +195,7 @@ export const PLUGIN_ENTRY = "./dist/index.js"
 
 export function installPackageManifest(version: string): InstallPackageManifest {
   return {
-    name: "@janus-agent/opencode-adapter",
+    name: INSTALL_PACKAGE_NAME,
     version,
     type: "module",
     main: "dist/index.js",
@@ -160,75 +204,46 @@ export function installPackageManifest(version: string): InstallPackageManifest 
   }
 }
 
-function writeManifests(installRoot: string): void {
-  const version = readPackageVersion()
-  writeFileSync(
-    join(installRoot, "package.json"),
-    `${JSON.stringify(installPackageManifest(version), null, 2)}\n`,
-  )
-  writeFileSync(
-    join(installRoot, "build-meta.json"),
-    `${JSON.stringify(
-      { version, gitSha: gitSha(), builtAt: new Date().toISOString(), source: repoRoot },
-      null,
-      2,
-    )}\n`,
-  )
+/** The installed build record. */
+export interface BuildMetaV2 {
+  readonly schemaVersion: 2
+  readonly version: string
+  readonly gitSha: string
+  readonly contentHash: string
+  readonly builtAt: string
+  readonly source: string
+}
+
+/** The launchers under `bin/`: each a shell shim over one bundled CLI. */
+export const INSTALLED_SHIMS = [
+  { name: "janus-keys", bundle: "janus-keys.js" },
+  { name: "janus-config", bundle: "janus-config.js" },
+  { name: "janus-context", bundle: "janus-context.js" },
+  { name: "janus-grok", bundle: "janus-grok.js" },
+  { name: "janus-uninstall", bundle: "janus-uninstall.js" },
+] as const
+
+/** A shim execs its bundle by the FINAL install root, never the staging directory. */
+export function shimContent(installRoot: string, bundle: string): string {
+  return `#!/bin/sh\nexec bun "${join(installRoot, "dist", bundle)}" "$@"\n`
 }
 
 /** The `janus-keys` launcher: a shell shim over the bundled CLI. */
 export function keysShimContent(installRoot: string): string {
-  return `#!/bin/sh\nexec bun "${join(installRoot, "dist", "janus-keys.js")}" "$@"\n`
-}
-
-function writeKeysShim(installRoot: string): string {
-  const shim = join(installRoot, "bin", "janus-keys")
-  mkdirSync(dirname(shim), { recursive: true })
-  writeFileSync(shim, keysShimContent(installRoot))
-  chmodSync(shim, 0o755)
-  return shim
+  return shimContent(installRoot, "janus-keys.js")
 }
 
 /**
- * Write the slash-command files now so they exist before OpenCode's next
- * startup scans its commands directory; the plugin's config hook only writes
- * them during startup, which is too late for that same startup. Honors
- * `install_commands` and the `<!-- user-modified -->` marker;
- * `JANUS_SKIP_COMMAND_SYNC=1` skips it (throwaway installs such as the
- * integration run must not touch the real OpenCode config).
+ * Verify the install is complete and V2-loadable: every required file exists,
+ * and the `package.json` carries both `main` and the `exports["."]` the
+ * directory loader resolves. Returns one problem per line; empty means sound.
  */
-async function syncCommands(): Promise<void> {
-  if (process.env.JANUS_SKIP_COMMAND_SYNC === "1") {
-    console.log("commands not synced: JANUS_SKIP_COMMAND_SYNC=1")
-    return
-  }
-  let installCommands = true
-  try {
-    installCommands = (await loadPluginConfig(process.env)).install_commands
-  } catch (error) {
-    console.warn(`WARNING: plugin config unreadable, commands not synced: ${error instanceof Error ? error.message : String(error)}`)
-    return
-  }
-  if (!installCommands) {
-    console.log("commands not synced: install_commands is false")
-    return
-  }
-  await installMemoryCommands(process.env)
-  await installModelsCommand(process.env)
-  await installConfigCommand(process.env)
-  await pruneRetiredCommands(process.env)
-  console.log(`synced commands into ${join(resolveOpencodeConfigDir(process.env), "commands")}`)
-}
-
-/**
- * Verify the staged install is complete and V2-loadable: every required file
- * exists, and the staged `package.json` carries both `main` and the
- * `exports["."]` the directory loader resolves. Returns one problem per line;
- * empty means the manifest is sound.
- */
-export function verifyInstalledManifest(installRoot: string): string[] {
+export function verifyInstalledManifest(
+  installRoot: string,
+  required: readonly string[] = REQUIRED_INSTALLED_FILES,
+): string[] {
   const problems: string[] = []
-  for (const rel of REQUIRED_INSTALLED_FILES) {
+  for (const rel of required) {
     if (!existsSync(join(installRoot, rel))) problems.push(`missing: ${rel}`)
   }
 
@@ -259,25 +274,495 @@ export function pluginsConfigHint(installRoot: string): string {
   return `  "plugins": ${JSON.stringify([installRoot])}`
 }
 
-async function main(): Promise<void> {
+/* ------------------------------------------------------------------------- *
+ * Core staging, hashing and atomic swap
+ * ------------------------------------------------------------------------- */
+
+/** Deterministic hash of a managed tree: path, execute bit and bytes of every file. */
+export function contentHashOf(entries: readonly TreeEntry[]): string {
+  const hash = createHash("sha256")
+  for (const entry of entries) hash.update(`${entry.rel}\0${entry.exec ? "x" : "-"}\0${entry.hash}\n`)
+  return `sha256:${hash.digest("hex")}`
+}
+
+/**
+ * Swap order: assets first (the entry reads them), then the shims and
+ * auxiliary bundles, then the plugin entry `dist/index.js`, then the manifest.
+ */
+function swapRank(rel: string): number {
+  if (rel.startsWith("assets/")) return 0
+  if (rel === "dist/index.js") return 2
+  if (rel === "package.json") return 3
+  return 1
+}
+
+function stageDirFor(installRoot: string, pid: number): string {
+  return `${installRoot}.stage-${pid}`
+}
+
+function populateStage(
+  stageDir: string,
+  input: { readonly distDir: string; readonly assetsDir: string; readonly installRoot: string; readonly version: string },
+): void {
+  rmSync(stageDir, { recursive: true, force: true })
+  mkdirSync(stageDir, { recursive: true })
+  const copyOptions = {
+    recursive: true,
+    dereference: true,
+    filter: (source: string) => basename(source) !== ".DS_Store",
+  }
+  cpSync(input.distDir, join(stageDir, "dist"), copyOptions)
+  cpSync(input.assetsDir, join(stageDir, "assets"), copyOptions)
+  writeFileSync(
+    join(stageDir, "package.json"),
+    `${JSON.stringify(installPackageManifest(input.version), null, 2)}\n`,
+  )
+  for (const shim of INSTALLED_SHIMS) {
+    const path = join(stageDir, "bin", shim.name)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, shimContent(input.installRoot, shim.bundle))
+    chmodSync(path, 0o755)
+  }
+  // The hash covers only the execute bit, so write modes the same everywhere.
+  for (const entry of collectTree(stageDir)) chmodSync(entry.abs, entry.exec ? 0o755 : 0o644)
+}
+
+function clearObstructions(installRoot: string, rel: string): void {
+  const parts = rel.split("/")
+  let current = installRoot
+  for (const part of parts.slice(0, -1)) {
+    current = join(current, part)
+    try {
+      if (!lstatSync(current).isDirectory()) rmSync(current, { force: true })
+    } catch {
+      return
+    }
+  }
+  const destination = join(installRoot, rel)
+  try {
+    const info = lstatSync(destination)
+    if (info.isDirectory() || info.isSymbolicLink()) rmSync(destination, { recursive: true, force: true })
+  } catch {
+    // Nothing at the destination.
+  }
+}
+
+function copyFileAtomic(source: string, destination: string, exec: boolean): void {
+  mkdirSync(dirname(destination), { recursive: true })
+  const tmp = `${destination}.${process.pid}.${crypto.randomUUID()}.tmp`
+  try {
+    copyFileSync(source, tmp)
+    chmodSync(tmp, exec ? 0o755 : 0o644)
+    renameSync(tmp, destination)
+  } catch (error) {
+    rmSync(tmp, { force: true })
+    throw error
+  }
+}
+
+function pruneEmptyParents(installRoot: string, rel: string): void {
+  let directory = dirname(join(installRoot, rel))
+  while (directory !== installRoot && directory.startsWith(`${installRoot}/`)) {
+    try {
+      rmdirSync(directory)
+    } catch {
+      return
+    }
+    directory = dirname(directory)
+  }
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
+/** Remove `<installRoot>.stage-<pid>` siblings left by an interrupted run whose process is gone. */
+export function removeStaleStageDirs(
+  installRoot: string,
+  isAlive: (pid: number) => boolean = pidAlive,
+): string[] {
+  const parent = dirname(installRoot)
+  const prefix = `${basename(installRoot)}.stage-`
+  const removed: string[] = []
+  let names: string[] = []
+  try {
+    names = readdirSync(parent)
+  } catch {
+    return removed
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue
+    const pid = Number(name.slice(prefix.length))
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid)) continue
+    rmSync(join(dirname(installRoot), name), { recursive: true, force: true })
+    removed.push(name)
+  }
+  return removed
+}
+
+export interface InstallCoreInput {
+  readonly distDir: string
+  readonly assetsDir: string
+  /** The FINAL absolute install root (embedded in the shims). */
+  readonly installRoot: string
+  readonly version: string
+  readonly gitSha: string
+  readonly source: string
+  readonly now?: () => Date
+  readonly pid?: number
+  /** Files the staged and the installed tree must contain; defaults to `REQUIRED_INSTALLED_FILES`. */
+  readonly required?: readonly string[]
+}
+
+export interface InstallCoreResult {
+  readonly status: "reused" | "swapped"
+  readonly contentHash: string
+  /** Relative paths written into `installRoot`, in write order (empty when reused). */
+  readonly written: readonly string[]
+  /** Relative paths pruned from `installRoot`. */
+  readonly pruned: readonly string[]
+  /** Reused only: why `build-meta.json` does not describe the (matching) tree. Informational; nothing is written for it. */
+  readonly metaNote?: string
+}
+
+/** Read-only: how the stored build record differs from the matching live tree, or undefined when it is current. */
+function describeStaleMeta(metaPath: string, contentHash: string): string | undefined {
+  if (!existsSync(metaPath)) return `${BUILD_META_FILE} is missing`
+  const record = readJsonObject(metaPath)
+  switch (classifyBuildRecord(record)) {
+    case undefined:
+      return `${BUILD_META_FILE} is unreadable or not a recognizable build record`
+    case "v1":
+      return `${BUILD_META_FILE} is a legacy v1 record (its gitSha is not trusted)`
+    default:
+      return record?.contentHash === contentHash ? undefined : `${BUILD_META_FILE} records a different contentHash`
+  }
+}
+
+function fail(problems: readonly string[], what: string): never {
+  throw new InstallError(`${what}:\n${problems.map((problem) => `  ${problem}`).join("\n")}`)
+}
+
+/**
+ * Stage, hash and reconcile the core. Throws `InstallError` before touching
+ * `installRoot` when the staged tree is incomplete or `installRoot` is a
+ * non-empty directory that is not a Janus install.
+ */
+export function installCore(input: InstallCoreInput): InstallCoreResult {
+  const { installRoot } = input
+  const stageDir = stageDirFor(installRoot, input.pid ?? process.pid)
+  try {
+    populateStage(stageDir, input)
+    const stageProblems = verifyInstalledManifest(stageDir, input.required)
+    if (stageProblems.length > 0) fail(stageProblems, "staged artifact is incomplete")
+
+    const staged = collectTree(stageDir, { entries: INSTALL_MANAGED_ENTRIES })
+    const contentHash = contentHashOf(staged)
+
+    if (existsSync(installRoot) && readdirSync(installRoot).length > 0 && !isJanusInstallRoot(installRoot)) {
+      throw new InstallError(
+        `${installRoot} is not empty and is not a Janus install root (no ${BUILD_META_FILE}, no ${INSTALL_PACKAGE_NAME} package.json); refusing to write into it`,
+      )
+    }
+
+    const live = collectTree(installRoot, { entries: INSTALL_MANAGED_ENTRIES })
+    const metaPath = join(installRoot, BUILD_META_FILE)
+    const meta: BuildMetaV2 = {
+      schemaVersion: 2,
+      version: input.version,
+      gitSha: input.gitSha,
+      contentHash,
+      builtAt: (input.now ?? (() => new Date()))().toISOString(),
+      source: input.source,
+    }
+    if (contentHashOf(live) === contentHash) {
+      // An unchanged core writes nothing to installRoot, whatever the record
+      // says: the live tree is the truth, so a missing, malformed or legacy
+      // record is only reported, never repaired.
+      const metaNote = describeStaleMeta(metaPath, contentHash)
+      return { status: "reused", contentHash, written: [], pruned: [], ...(metaNote === undefined ? {} : { metaNote }) }
+    }
+
+    mkdirSync(installRoot, { recursive: true })
+    const liveByRel = new Map(live.map((entry) => [entry.rel, entry]))
+    const changed = staged
+      .filter((entry) => {
+        const existing = liveByRel.get(entry.rel)
+        return existing === undefined || existing.hash !== entry.hash || existing.exec !== entry.exec
+      })
+      .sort((a, b) => swapRank(a.rel) - swapRank(b.rel) || (a.rel < b.rel ? -1 : 1))
+
+    const written: string[] = []
+    for (const entry of changed) {
+      clearObstructions(installRoot, entry.rel)
+      copyFileAtomic(entry.abs, join(installRoot, entry.rel), entry.exec)
+      written.push(entry.rel)
+    }
+    writeFileAtomic(metaPath, `${JSON.stringify(meta, null, 2)}\n`)
+    written.push(BUILD_META_FILE)
+
+    const stagedRels = new Set(staged.map((entry) => entry.rel))
+    const pruned: string[] = []
+    for (const entry of live) {
+      if (stagedRels.has(entry.rel)) continue
+      rmSync(entry.abs, { force: true })
+      pruneEmptyParents(installRoot, entry.rel)
+      pruned.push(entry.rel)
+    }
+
+    const problems = verifyInstalledManifest(installRoot, input.required)
+    if (problems.length > 0) fail(problems, "installed artifact is incomplete")
+    return { status: "swapped", contentHash, written, pruned }
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true })
+  }
+}
+
+/* ------------------------------------------------------------------------- *
+ * Client selection and sync
+ * ------------------------------------------------------------------------- */
+
+export type ClientSelection = "auto" | "opencode" | "grok-build" | "all" | "none"
+
+const CLIENT_SELECTIONS: readonly ClientSelection[] = ["auto", "opencode", "grok-build", "all", "none"]
+
+export interface InstallArgs {
+  /** The `--client` value, when given. */
+  readonly client?: ClientSelection
+}
+
+const USAGE = `Usage: bun run install:local [--client auto|opencode|grok-build|all|none]
+  --client   which clients to sync after the core install (default: auto; none when JANUS_INSTALL_DIR is set)
+`
+
+export function parseInstallArgs(argv: readonly string[]): InstallArgs | { readonly error: string } | "help" {
+  let client: string | undefined
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] ?? ""
+    if (arg === "--help" || arg === "-h") return "help"
+    if (arg === "--client") {
+      client = argv[index + 1]
+      index += 1
+    } else if (arg.startsWith("--client=")) {
+      client = arg.slice("--client=".length)
+    } else {
+      return { error: `unknown argument: ${arg}` }
+    }
+  }
+  if (client === undefined) return argv.length === 0 ? {} : { error: "--client needs a value" }
+  if (!(CLIENT_SELECTIONS as readonly string[]).includes(client)) {
+    return { error: `invalid --client value "${client}" (expected ${CLIENT_SELECTIONS.join("|")})` }
+  }
+  return { client: client as ClientSelection }
+}
+
+/** An explicit `--client` wins; a forced `JANUS_INSTALL_DIR` implies `none`; otherwise `auto`. */
+export function effectiveClientSelection(args: InstallArgs, env: NodeJS.ProcessEnv): ClientSelection {
+  if (args.client !== undefined) return args.client
+  return env.JANUS_INSTALL_DIR !== undefined && env.JANUS_INSTALL_DIR.length > 0 ? "none" : "auto"
+}
+
+/** The clients present on this machine: an OpenCode config dir, a `~/.cursor`. */
+export function detectClients(env: NodeJS.ProcessEnv): ClientId[] {
+  const detected: ClientId[] = []
+  if (existsSync(resolveOpencodeConfigDir(env))) detected.push("opencode")
+  const cursorDir = resolveGrokCursorDir(env)
+  if (cursorDir !== undefined && existsSync(cursorDir)) detected.push("grok-build")
+  return detected
+}
+
+export function resolveClients(selection: ClientSelection, env: NodeJS.ProcessEnv): ClientId[] {
+  switch (selection) {
+    case "none":
+      return []
+    case "all":
+      return [...CLIENT_IDS]
+    case "auto":
+      return detectClients(env)
+    default:
+      return [selection]
+  }
+}
+
+export type SyncOutcome = { readonly status: "synced" } | { readonly status: "skipped"; readonly reason: string }
+
+export interface ClientSyncReport {
+  readonly client: ClientId
+  readonly status: "synced" | "skipped" | "failed"
+  readonly detail?: string
+}
+
+export interface ClientSyncDeps {
+  readonly env: NodeJS.ProcessEnv
+  readonly installRoot: string
+  readonly contentHash: string
+  readonly err: (line: string) => void
+  readonly now: () => Date
+  readonly sync: Readonly<Record<ClientId, () => Promise<SyncOutcome>>>
+}
+
+function legacyBanner(client: ClientId, message: string): string[] {
+  const rule = "=".repeat(72)
+  return [rule, `WARNING: ${client} command sync SKIPPED — legacy Janus config detected`, message, rule]
+}
+
+/**
+ * Sync each selected client. A legacy `config.jsonc` without the client's own
+ * `<clientId>.jsonc` skips that client with a prominent diagnostic (its sync
+ * would read the config); the core install does not depend on it. Synced
+ * clients are recorded in the external state file.
+ */
+export async function syncClients(
+  clients: readonly ClientId[],
+  deps: ClientSyncDeps,
+): Promise<ClientSyncReport[]> {
+  const reports: ClientSyncReport[] = []
+  for (const client of clients) {
+    try {
+      const legacy = await legacyConfigError(deps.env, client)
+      if (legacy !== undefined) {
+        for (const line of legacyBanner(client, legacy)) deps.err(line)
+        reports.push({ client, status: "skipped", detail: "legacy config.jsonc present without a per-client config" })
+        continue
+      }
+      const outcome = await deps.sync[client]()
+      reports.push(
+        outcome.status === "synced"
+          ? { client, status: "synced" }
+          : { client, status: "skipped", detail: outcome.reason },
+      )
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      deps.err(`ERROR: ${client} sync failed: ${detail}`)
+      reports.push({ client, status: "failed", detail })
+    }
+  }
+
+  const synced = reports.filter((report) => report.status === "synced")
+  if (synced.length > 0) {
+    try {
+      const previous = readInstalledClients(deps.env)
+      const clientsState = { ...previous.clients }
+      for (const report of synced) {
+        clientsState[report.client] = {
+          installRoot: deps.installRoot,
+          contentHash: deps.contentHash,
+          syncedAt: deps.now().toISOString(),
+        }
+      }
+      writeInstalledClients(deps.env, { schemaVersion: 1, clients: clientsState })
+    } catch (error) {
+      deps.err(`WARNING: could not record the synced clients: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return reports
+}
+
+/**
+ * Write the slash-command files now so they exist before OpenCode's next
+ * startup scans its commands directory; the plugin's config hook only writes
+ * them during startup, which is too late for that same startup. Honors
+ * `install_commands` and the `<!-- user-modified -->` marker;
+ * `JANUS_SKIP_COMMAND_SYNC=1` skips it (throwaway installs such as the
+ * integration run must not touch the real OpenCode config).
+ */
+export async function syncOpencodeCommands(env: NodeJS.ProcessEnv): Promise<SyncOutcome> {
+  if (env.JANUS_SKIP_COMMAND_SYNC === "1") {
+    return { status: "skipped", reason: "JANUS_SKIP_COMMAND_SYNC=1" }
+  }
+  let installCommands = true
+  try {
+    installCommands = (await loadPluginConfig(env, { clientId: "opencode" })).install_commands
+  } catch (error) {
+    return {
+      status: "skipped",
+      reason: `plugin config unreadable: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  if (!installCommands) return { status: "skipped", reason: "install_commands is false" }
+  await installMemoryCommands(env)
+  await installModelsCommand(env)
+  await installConfigCommand(env)
+  await pruneRetiredCommands(env)
+  return { status: "synced" }
+}
+
+/** Grok Build sync: run the INSTALLED `janus-grok install`, so the exported hooks and MCP entry bind to the final root. */
+export async function syncGrokBuild(installRoot: string, env: NodeJS.ProcessEnv): Promise<SyncOutcome> {
+  const bundle = join(installRoot, "dist", "janus-grok.js")
+  const proc = Bun.spawn([process.execPath, bundle, "install"], {
+    env: env as Record<string, string>,
+    stdout: "inherit",
+    stderr: "inherit",
+  })
+  const code = await proc.exited
+  if (code !== 0) throw new Error(`janus-grok install exited with code ${code}`)
+  return { status: "synced" }
+}
+
+async function main(): Promise<number> {
+  const parsed = parseInstallArgs(Bun.argv.slice(2))
+  if (parsed === "help") {
+    process.stdout.write(USAGE)
+    return 0
+  }
+  if ("error" in parsed) {
+    process.stderr.write(`install:local: ${parsed.error}\n${USAGE}`)
+    return 2
+  }
+
   // V2 takes the install directory, so keep the printed hint absolute even when
   // JANUS_INSTALL_DIR is relative.
   const installRoot = resolve(resolveInstallRoot(process.env))
   console.log(`install root: ${installRoot}`)
 
   await runBuild()
-  stage(installRoot)
-  writeManifests(installRoot)
-  const shim = writeKeysShim(installRoot)
-
-  const problems = verifyInstalledManifest(installRoot)
-  if (problems.length > 0) {
-    console.error("FAIL: installed artifact is incomplete:")
-    for (const problem of problems) console.error(`  ${problem}`)
-    process.exit(1)
+  removeStaleStageDirs(installRoot)
+  let core: InstallCoreResult
+  try {
+    core = installCore({
+      distDir: DIST_DIR,
+      assetsDir: ASSETS_DIR,
+      installRoot,
+      version: readPackageVersion(),
+      gitSha: gitSha(),
+      source: repoRoot,
+    })
+  } catch (error) {
+    console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`)
+    return 1
   }
-  await syncCommands()
+  console.log(
+    core.status === "reused"
+      ? `core: unchanged (${core.contentHash}); 0 files written`
+      : `core: swapped (${core.contentHash}); ${core.written.length} written, ${core.pruned.length} pruned`,
+  )
+  if (core.metaNote !== undefined) console.log(`note: ${core.metaNote}; left untouched (the next core change rewrites it)`)
 
+  const selection = effectiveClientSelection(parsed, process.env)
+  const clients = resolveClients(selection, process.env)
+  console.log(`clients: ${selection}${clients.length > 0 ? ` → ${clients.join(", ")}` : ""}`)
+  const reports = await syncClients(clients, {
+    env: process.env,
+    installRoot,
+    contentHash: core.contentHash,
+    err: (line) => console.error(line),
+    now: () => new Date(),
+    sync: {
+      opencode: () => syncOpencodeCommands(process.env),
+      "grok-build": () => syncGrokBuild(installRoot, process.env),
+    },
+  })
+  for (const report of reports) {
+    console.log(`  ${report.client}: ${report.status}${report.detail === undefined ? "" : ` (${report.detail})`}`)
+  }
+
+  const shim = join(installRoot, "bin", "janus-keys")
   const entry = `file://${join(installRoot, "dist/index.js")}`
   console.log(`installed ${REQUIRED_INSTALLED_FILES.length} required files`)
   console.log("")
@@ -285,13 +770,17 @@ async function main(): Promise<void> {
   console.log(`  ${shim} help`)
   console.log(`  alias janus-keys='${shim}'   # add to ~/.zshrc to type just janus-keys`)
   console.log("")
-  console.log("Point your OpenCode config at the installed plugin directory:")
+  console.log("OpenCode: point your config at the installed plugin directory:")
   console.log(pluginsConfigHint(installRoot))
+  console.log("")
+  console.log("Grok Build: check the exported surface and hook liveness:")
+  console.log(`  ${join(installRoot, "bin", "janus-grok")} validate   # add --expect-active right after a Janus dispatch`)
   console.log("")
   console.log("Verify the installed artifact:")
   console.log(`  JANUS_PLUGIN_ENTRY=${entry} bun run integration`)
+  return reports.some((report) => report.status === "failed") ? 1 : 0
 }
 
 if (import.meta.main) {
-  await main()
+  process.exitCode = await main()
 }

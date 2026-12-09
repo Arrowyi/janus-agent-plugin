@@ -93,4 +93,36 @@ describe("storeOptionsFromEnv", () => {
     // then
     expect(options.embedding).toBeUndefined()
   })
+
+  test("enables legacy-namespace re-consolidation on the global namespace", () => {
+    // given: production always injects an explicit namespace
+    const env = { JANUS_NAMESPACE: "default" }
+
+    // when
+    const options = storeOptionsFromEnv(env)
+
+    // then
+    expect(options.consolidateLegacyOnOpen).toBe(true)
+  })
+
+  test("enables legacy-namespace re-consolidation when JANUS_NAMESPACE is unset or empty", () => {
+    // when
+    const unset = storeOptionsFromEnv({})
+    const empty = storeOptionsFromEnv({ JANUS_NAMESPACE: "" })
+
+    // then
+    expect(unset.consolidateLegacyOnOpen).toBe(true)
+    expect(empty.consolidateLegacyOnOpen).toBe(true)
+  })
+
+  test("leaves legacy-namespace re-consolidation off for an isolated namespace", () => {
+    // given
+    const env = { JANUS_NAMESPACE: "acme" }
+
+    // when
+    const options = storeOptionsFromEnv(env)
+
+    // then
+    expect(options.consolidateLegacyOnOpen).toBe(false)
+  })
 })

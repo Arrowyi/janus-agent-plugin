@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import { access, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { z } from "zod"
 
@@ -9,9 +9,9 @@ export { stripJsonc }
 /**
  * Zod schema for the janus-agent plugin config.
  *
- * Loaded from `$JANUS_CONFIG` or
- * `$XDG_CONFIG_HOME/janus-agent/config.jsonc` or
- * `~/.config/janus-agent/config.jsonc`.
+ * Loaded from `$JANUS_CONFIG` or `$XDG_CONFIG_HOME/janus-agent/<clientId>.jsonc`
+ * or `~/.config/janus-agent/<clientId>.jsonc`, where `clientId` names the host
+ * client. Each client keeps an independent file.
  */
 const roleCapsSchema = z
   .object({
@@ -178,6 +178,10 @@ export const JanusPluginConfigSchema = z
   // block; the plugin otherwise falls back to its shipped
   // assets/model-prompts library.
   model_prompts: z.record(z.string()).optional(),
+  // Per-client prompt-block aliases: normalized model key -> prompt key. This
+  // affects which `assets/model-prompts` block drives a model, never its vendor
+  // family (the review guards keep reading the adapter vendor map).
+  model_aliases: z.record(z.string()).optional(),
   // Step budget for the two dispatched executor/writer leaves — code-engineer and
   // author-writer. A runaway backstop: a session that exhausts it stops and
   // reports up instead of spinning forever; tune via /janus-config.
@@ -291,6 +295,8 @@ export type RoleModelMap = Partial<Record<ModelRole, string>>
 export interface RoleModelOptions {
   readonly mode?: ConfigMode
   readonly tier?: ConfigTier
+  /** Shipped defaults to fall back to; the host adapter may supply its own catalogue. */
+  readonly defaultModels?: Partial<Record<ModelRole, string>>
 }
 
 /**
@@ -367,7 +373,7 @@ export function resolveRoleModel(
   }
   const userScalar = resolveUserScalarRoleModel(config, role)
   if (userScalar !== undefined) return userScalar
-  return MODEL_DEFAULTS[role]
+  return options.defaultModels?.[role] ?? MODEL_DEFAULTS[role]
 }
 
 export function resolveRoleModelChain(
@@ -499,27 +505,84 @@ export function normalizeWriterDocsRoots(roots: string[]): string[] {
   return normalized
 }
 
+/** The per-client config directory, derived only from the host's config env. */
+function resolveClientConfigDir(env: NodeJS.ProcessEnv): string | undefined {
+  const xdg = env.XDG_CONFIG_HOME
+  if (xdg && xdg.length > 0) return join(xdg, "janus-agent")
+  const home = env.HOME
+  if (!home || home.length === 0) return undefined
+  return join(home, ".config", "janus-agent")
+}
+
 /**
- * Resolve the plugin config file path from environment variables.
+ * Resolve one client's config file path from environment variables.
  *
- * Priority: `$JANUS_CONFIG` >
- * `$XDG_CONFIG_HOME/janus-agent/config.jsonc` >
- * `~/.config/janus-agent/config.jsonc`.
+ * `clientId` is strictly required: every client owns an independent
+ * `<clientId>.jsonc` file. Priority: `$JANUS_CONFIG` >
+ * `$XDG_CONFIG_HOME/janus-agent/<clientId>.jsonc` >
+ * `~/.config/janus-agent/<clientId>.jsonc`.
  *
- * Returns `undefined` when no path can be derived (no HOME and no
- * XDG_CONFIG_HOME and no JANUS_CONFIG).
+ * Returns `undefined` when no path can be derived (no JANUS_CONFIG and no
+ * HOME and no XDG_CONFIG_HOME).
  */
-export function resolvePluginConfigPath(env: NodeJS.ProcessEnv): string | undefined {
+export function resolveClientConfigPath(
+  env: NodeJS.ProcessEnv,
+  clientId: string,
+): string | undefined {
   if (env.JANUS_CONFIG && env.JANUS_CONFIG.length > 0) {
     return env.JANUS_CONFIG
   }
-  const xdg = env.XDG_CONFIG_HOME
-  if (xdg && xdg.length > 0) {
-    return join(xdg, "janus-agent", "config.jsonc")
+  const dir = resolveClientConfigDir(env)
+  return dir === undefined ? undefined : join(dir, `${clientId}.jsonc`)
+}
+
+/** True only for a genuinely absent path; any other filesystem failure must fail loudly. */
+export function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as NodeJS.ErrnoException).code === "ENOENT"
+  )
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path)
+    return true
+  } catch (e) {
+    if (isMissingFileError(e)) return false
+    throw e
   }
-  const home = env.HOME
-  if (!home || home.length === 0) return undefined
-  return join(home, ".config", "janus-agent", "config.jsonc")
+}
+
+/**
+ * Detect the legacy single-file layout that predates per-client configs.
+ *
+ * When the legacy `<configDir>/config.jsonc` exists while the client's
+ * `<configDir>/<clientId>.jsonc` is absent (and `$JANUS_CONFIG` is unset), the
+ * client would silently fall back to schema defaults — resetting privacy and
+ * safety settings such as `memory_enabled`, `writer_docs_roots`, and
+ * `embedding`. Return an actionable error naming both files instead. Both file
+ * names come from the arguments, so the message carries no host literal.
+ *
+ * `$JANUS_CONFIG`, when set, overrides the single file and disables this check.
+ */
+export async function legacyConfigError(
+  env: NodeJS.ProcessEnv,
+  clientId: string,
+): Promise<string | undefined> {
+  if (env.JANUS_CONFIG && env.JANUS_CONFIG.length > 0) return undefined
+  const dir = resolveClientConfigDir(env)
+  if (dir === undefined) return undefined
+  const clientPath = join(dir, `${clientId}.jsonc`)
+  const legacyPath = join(dir, "config.jsonc")
+  if (await pathExists(clientPath)) return undefined
+  if (!(await pathExists(legacyPath))) return undefined
+  return (
+    `janus-agent config: the legacy config file ${legacyPath} exists but the per-client config ` +
+    `${clientPath} for client "${clientId}" does not. Rename or move ${legacyPath} to ${clientPath} ` +
+    `(or delete it) so per-client settings are not silently reset.`
+  )
 }
 
 export function formatZodError(error: z.ZodError): string {
@@ -596,33 +659,55 @@ export type PluginConfigParseResult =
  * editor's `validateConfigText` delegate here so every validation surface
  * agrees.
  */
-export function parsePluginConfig(raw: unknown): PluginConfigParseResult {
+export function parsePluginConfig(
+  raw: unknown,
+  schema: z.ZodTypeAny = JanusPluginConfigSchema,
+): PluginConfigParseResult {
   const legacyErrors = findLegacyConfigKeyErrors(raw)
   if (legacyErrors.length > 0) return { ok: false, errors: legacyErrors }
-  const result = JanusPluginConfigSchema.safeParse(raw)
+  const result = schema.safeParse(raw)
   if (!result.success) return { ok: false, errors: [formatZodError(result.error)] }
   return { ok: true, config: result.data }
 }
 
+export interface LoadPluginConfigOptions {
+  /** The host client that owns the `<clientId>.jsonc` file. Strictly required. */
+  readonly clientId: string
+  /** Optional host-specific schema; defaults to `JanusPluginConfigSchema`. */
+  readonly schema?: z.ZodTypeAny
+}
+
 /**
- * Load and validate the janus-agent plugin config.
+ * Load and validate one client's janus-agent plugin config.
  *
- * A missing config file is tolerated and yields the schema defaults.
- * An invalid config (unparseable JSON, a removed legacy key, or failed zod
- * validation) throws an `Error` with a message that names the config file path.
+ * `clientId` is required: a legacy `config.jsonc` without a matching
+ * `<clientId>.jsonc` fails closed with a message naming both files (so a
+ * privacy/safety setting cannot silently revert to defaults). Otherwise a
+ * missing config file is tolerated and yields the schema defaults. An invalid
+ * config (unparseable JSON, a removed legacy key, or failed zod validation)
+ * throws an `Error` with a message that names the config file path.
  */
-export async function loadPluginConfig(env: NodeJS.ProcessEnv): Promise<JanusPluginConfig> {
-  const configPath = resolvePluginConfigPath(env)
+export async function loadPluginConfig(
+  env: NodeJS.ProcessEnv,
+  options: LoadPluginConfigOptions,
+): Promise<JanusPluginConfig> {
+  const legacyError = await legacyConfigError(env, options.clientId)
+  if (legacyError !== undefined) throw new Error(legacyError)
+
+  const schema = options.schema ?? JanusPluginConfigSchema
+  const configPath = resolveClientConfigPath(env, options.clientId)
 
   if (!configPath) {
-    return JanusPluginConfigSchema.parse({})
+    return schema.parse({})
   }
 
   let rawText: string
   try {
     rawText = await readFile(configPath, "utf8")
-  } catch {
-    return JanusPluginConfigSchema.parse({})
+  } catch (e) {
+    if (isMissingFileError(e)) return schema.parse({})
+    const detail = e instanceof Error ? e.message : String(e)
+    throw new Error(`janus-agent config: cannot read ${configPath}: ${detail}`)
   }
 
   let parsed: unknown
@@ -633,7 +718,7 @@ export async function loadPluginConfig(env: NodeJS.ProcessEnv): Promise<JanusPlu
     throw new Error(`janus-agent config: invalid JSON in ${configPath}: ${detail}`)
   }
 
-  const result = parsePluginConfig(parsed)
+  const result = parsePluginConfig(parsed, schema)
   if (!result.ok) {
     throw new Error(`janus-agent config: invalid configuration in ${configPath}:\n${result.errors.join("\n")}`)
   }

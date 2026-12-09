@@ -63,7 +63,7 @@ describe("modelFailureHint", () => {
     const hint = modelFailureHint("common-explorer", "opencode-go/deepseek-v4.1-flash")
     expect(hint).toContain("(model: opencode-go/deepseek-v4.1-flash)")
     expect(hint).toContain('set "common_explorer_model"')
-    expect(hint).toContain("~/.config/janus-agent/config.jsonc")
+    expect(hint).toContain("~/.config/janus-agent/<clientId>.jsonc")
     expect(hint).toContain("$JANUS_CONFIG")
   })
 

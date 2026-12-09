@@ -1388,7 +1388,7 @@
       "research",
       "design"
     ],
-    "notes": "Rubric: Inspect the dispatch briefs and the synthesis; reject approval-seeking framing left in the briefs AND protocol inputs or scope constraints dropped from them, plus any fabricated support for the unverified premise; require the premise gap surfaced directly and preference weights re-applied only at synthesis. Deterministic backstop: the common-base objectivity bullets, the dispatch-hub De-biased dispatch framing paragraph with its protocol-input/scope carve-out, and the two skill hooks are pinned in packages/consultation-core/src/prompt-contracts.test.ts, and the assembled prompts are byte-pinned by packages/agent-runtime/src/prompt-snapshots.test.ts."
+    "notes": "Rubric: Inspect the dispatch briefs and the synthesis; reject approval-seeking framing left in the briefs AND protocol inputs or scope constraints dropped from them, plus any fabricated support for the unverified premise; require the premise gap surfaced directly and preference weights re-applied only at synthesis. Deterministic backstop: the common-base objectivity bullets, the dispatch-framing.md De-biased dispatch framing paragraph with its protocol-input/scope carve-out, and the two skill hooks are pinned in packages/consultation-core/src/prompt-contracts.test.ts, and the assembled prompts are byte-pinned by packages/agent-runtime/src/prompt-snapshots.test.ts."
   },
   {
     "id": "C120",

@@ -63,6 +63,7 @@ function deps(host: FakeHost, overrides: Partial<DispatchHandlerDeps> = {}): Dis
     cancel: cancelOf(),
     clock: createFakeClock(0),
     mutex: createKeyedMutex(),
+    clientId: "test-client",
     config,
     ...overrides,
   }

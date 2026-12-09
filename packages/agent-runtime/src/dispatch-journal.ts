@@ -24,6 +24,13 @@ import { computeProjectId, resolveJournalStateDir } from "./role-specs.ts"
  */
 export interface JournalStoreOptions {
   readonly env?: NodeJS.ProcessEnv
+  /**
+   * Explicit journal root, overriding the env-derived
+   * `$XDG_STATE_HOME/janus-agent/journal`. A host scopes its own journal
+   * (e.g. a native adapter's `journal-grok/`) by passing this, so its retention
+   * sweep can never reach another host's journal directory.
+   */
+  readonly baseDir?: string
 }
 
 export interface LoadJobInput {
@@ -198,13 +205,15 @@ export async function writeRecordToHandle(handle: JournalFileHandle, record: Jou
 
 export class JournalStore implements JournalStorePort {
   private readonly env: NodeJS.ProcessEnv
+  private readonly baseDir: string | undefined
 
   constructor(options: JournalStoreOptions = {}) {
     this.env = options.env ?? process.env
+    this.baseDir = options.baseDir
   }
 
   private journalRoot(): string {
-    return resolveJournalStateDir(this.env)
+    return this.baseDir ?? resolveJournalStateDir(this.env)
   }
 
   private projectDir(directory: string): string {
@@ -286,7 +295,7 @@ export class JournalStore implements JournalStorePort {
   }
 
   sweepRetention(input: RetentionSweepInput): Promise<RetentionSweepResult> {
-    return sweepJournalRetention(this.env, input)
+    return sweepJournalRetention(this.journalRoot(), input)
   }
 
   private async listProjectDirs(): Promise<string[]> {
@@ -354,11 +363,12 @@ export async function loadJobFromRecords(
 /**
  * Delete aged journals only when the host confirms the job session no longer
  * exists. A transport error (`ok: false`) or a found session never deletes.
+ * `root` is the resolved journal root (the caller owns `baseDir` scoping) so a
+ * host-scoped store sweeps only its own directory.
  */
-export async function sweepJournalRetention(env: NodeJS.ProcessEnv, input: RetentionSweepInput): Promise<RetentionSweepResult> {
+export async function sweepJournalRetention(root: string, input: RetentionSweepInput): Promise<RetentionSweepResult> {
   const now = input.now ?? Date.now()
   const maxAgeMs = input.maxAgeMs ?? RETENTION_AGE_MS
-  const root = resolveJournalStateDir(env)
   const deleted: string[] = []
 
   let projectDirs: string[]

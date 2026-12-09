@@ -18,7 +18,8 @@
  *   (g) journal persistence, torn-tail, repair-on-append, session.deleted cleanup, retention sweep
  *   (h) readCallerContextTokens watermark + cache invalidation
  *   (i) worktree/workspace tool directory resolution
- *   (j) user agents.<name> override preservation + code-engineer overwrite
+ *   (j) user agents.<name> override preservation, and the retired
+ *       agents.code-engineer key staying an inert user agent
  *   (k) one-time skill/command install idempotency
  *   (l) event-stream resubscribe + per-session pull backfill
  *   (m) per-serving-model adaptation injection + leaf event.tools pruning
@@ -45,7 +46,6 @@ import { join } from "node:path"
 import {
   JournalStore,
   PermissionAskRegistry,
-  computeNamespace,
   computeProjectId,
   createPendingAsksProbe,
   createSystemClock,
@@ -259,13 +259,13 @@ export async function runIntegration(): Promise<number> {
     const beforeReload = snapshotInstalled(host)
 
     // -- Gate (j-a/j-d) + (k, second half): reload with an ordinary
-    // override and a stale `agents.coder` block --------------------------
+    // override and the retired `agents.code-engineer` key ------------------
     host.setAgents({
       consultant: { model: "fixture/simple", mode: "primary", description: "FIXTURE-USER-CONSULTANT" },
-      coder: {
+      "code-engineer": {
         model: "fixture/simple",
         mode: "subagent",
-        description: "FIXTURE-STALE-CODER",
+        description: "FIXTURE-RETIRED-CODE-ENGINEER",
         permissions: [{ action: "*", resource: "*", effect: "allow" }],
       },
     })
@@ -468,7 +468,7 @@ async function proveGateB(
 ): Promise<void> {
   const { host } = ctx
   // -- Static rule inspection of the 19-role matrix ---------------------
-  const pluginConfig = await loadPluginConfig(host.env)
+  const pluginConfig = await loadPluginConfig(host.env, { clientId: "opencode" })
   const definitions = await buildAgentDefinitions({
     pluginConfig,
     namespace: "integration",
@@ -1363,7 +1363,7 @@ async function proveGateJLaneDefault(
   )
 }
 
-/** (a)+(d) After reload with an ordinary override and a stale agents.coder block. */
+/** (a)+(d) After reload with an ordinary override and the retired agents.code-engineer key. */
 async function proveGateJReload1(
   ctx: MainContext,
   push: (name: string, pass: boolean, detail: string) => void,
@@ -1376,21 +1376,24 @@ async function proveGateJReload1(
   )
   const lane = await probeAgentDispatch(ctx, "code-engineer-junior")
   push(
-    "gate (j-d) a stale config agents.coder block leaves code-engineer-junior unaffected (plugin default model + guarded tools)",
+    "gate (j-d) the retired config agents.code-engineer key leaves code-engineer-junior unaffected (plugin default model + guarded tools)",
     lane.outcome === "denied" && lane.models.includes("code-engineer-junior") && !lane.models.includes("simple"),
     `code-engineer-junior outcome=${lane.outcome} models=${JSON.stringify(lane.models)} error=${lane.error ?? "none"}`,
   )
   const seniorLane = await probeAgentDispatch(ctx, "code-engineer-senior")
   push(
-    "gate (j-d) a stale config agents.coder block leaves code-engineer-senior unaffected (plugin default model + guarded tools)",
+    "gate (j-d) the retired config agents.code-engineer key leaves code-engineer-senior unaffected (plugin default model + guarded tools)",
     seniorLane.outcome === "denied" && seniorLane.models.includes("code-engineer-senior") && !seniorLane.models.includes("simple"),
     `code-engineer-senior outcome=${seniorLane.outcome} models=${JSON.stringify(seniorLane.models)} error=${seniorLane.error ?? "none"}`,
   )
-  const stale = await probeAgentDispatch(ctx, "coder")
+  const retired = await probeAgentDispatch(ctx, "code-engineer")
   push(
-    "gate (j-d) the config agents.coder block defines an unrelated inert agent",
-    stale.models.includes("simple") && stale.outcome === "completed",
-    `agent "coder" outcome=${stale.outcome} models=${JSON.stringify(stale.models)}`,
+    "gate (j-d) the retired config agents.code-engineer key stays an inert user agent that serves its own configured model",
+    retired.outcome === "completed" &&
+      retired.models.includes("simple") &&
+      !retired.models.includes("code-engineer-junior") &&
+      !retired.models.includes("code-engineer-senior"),
+    `agent "code-engineer" outcome=${retired.outcome} models=${JSON.stringify(retired.models)}`,
   )
 }
 
@@ -1411,12 +1414,14 @@ async function proveGateJPrecedence(
     senior.outcome === "completed" && senior.models.includes("simple") && !senior.models.includes("code-engineer-senior"),
     `code-engineer-senior outcome=${senior.outcome} models=${JSON.stringify(senior.models)} error=${senior.error ?? "none"}`,
   )
-  // The retired unsplit `agents.code-engineer` key survives only as an inert
-  // user agent — it never serves the registered seat's model.
+  // The retired `agents.code-engineer` key survives only as an inert user
+  // agent — it never serves a registered seat's model.
   const retired = await probeAgentDispatch(ctx, "code-engineer")
   push(
-    "gate (j-d) the retired agents.code-engineer key is an inert user agent, never the registered seat",
-    retired.models.includes("simple") && !retired.models.includes("code-engineer-junior"),
+    "gate (j-d) the retired agents.code-engineer key is an inert user agent, never a registered seat",
+    retired.models.includes("simple") &&
+      !retired.models.includes("code-engineer-junior") &&
+      !retired.models.includes("code-engineer-senior"),
     `retired outcome=${retired.outcome} models=${JSON.stringify(retired.models)}`,
   )
 }

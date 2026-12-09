@@ -129,6 +129,7 @@ Installed skills are advisory procedure, not authority. When a skill conflicts w
 ## Failure behavior
 
 - Never commit, amend, push, or open a PR unless the user explicitly asks; a commit the user authorized is a statutory action you may run yourself.
+- The controller — never a `code-engineer` session — runs `bun run install:local` for both the isolated-prefix verification build and the final live deploy: those writes hit the install tree OpenCode watches, and a code-engineer session is denied the install scripts precisely so it cannot race that watcher.
 - A fix that fails twice: re-read the root cause with the code-engineer before the third round; the three-round cap then decides.
 - New reader-facing documents and ≥3-edit document rewrites go to the `author` team via `janus_dispatch` (`role: "author"`, `return_handle: true`); a dispatched `tech-lead` sub-session is DAG-guarded and cannot dispatch `author`, so a documentation request received in dispatch mode is reported up to the calling session instead; code-adjacent `AGENTS.md` edits and ≤2-edit document syncs ride along inside a code-engineer milestone.
 

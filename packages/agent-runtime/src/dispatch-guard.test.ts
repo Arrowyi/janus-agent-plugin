@@ -1,7 +1,10 @@
 import { describe, expect, it } from "bun:test"
+import { existsSync } from "node:fs"
 
 import { CONTEXT_WATERMARK_DEFAULTS, JanusPluginConfigSchema, MODEL_DEFAULTS, resolveRoleModelChain, type ModelRole } from "./plugin-config.ts"
 import { LEAF_DISPATCH_DENY } from "./role-specs.ts"
+import { createModelIdentityResolver, normalizeModelKey } from "./model-identity.ts"
+import { resolveAsset } from "./asset-paths.ts"
 import { resolveModelFamily, readCallerContextTokens, enforceDispatchReviewGuard, enforceContinueReviewGuard, enforcePermissionReplyGuard, evaluateContextWatermark, type PermissionReplyGuardInput } from "./dispatch-guard.ts"
 import { FAKE_DIRECTORY, FAKE_PARENT_ID, createFakeClock, createFakeSdk, createJob, PermissionAskRegistry, type FakeHost, type FixtureAssistantMessage, type FixtureMessage, type FixturePart, type FixtureSession } from "./dispatch-test-fixtures.ts"
 import { DISPATCH_MARKER, type DispatchTier } from "./dispatch-contract.ts"
@@ -63,6 +66,63 @@ describe("single-model chain invariant", () => {
     // An explicit per-tier override still resolves a single-model chain.
     const routed = JanusPluginConfigSchema.parse({ tier_models: { fast: { "code-engineer-junior": "opencode-go/glm-5.3-flash" } } })
     expect(resolveRoleModelChain(routed, "code-engineer-junior", { tier: "fast" })).toHaveLength(1)
+  })
+})
+
+describe("shipped default identity coverage", () => {
+  /** The vendor family every shipped default must resolve to. */
+  const SHIPPED_FAMILY: Readonly<Record<string, string>> = {
+    "opencode-go/glm-5.3-flash": "glm",
+    "opencode-go/glm-5.3": "glm",
+    "opencode-go/deepseek-v4.1-flash": "deepseek",
+    "opencode-go/gemini-4-argon": "gemini",
+    "opencode/claude-sonnet-5-5": "anthropic",
+    "opencode-go/claude-haiku-5-5": "anthropic",
+    "opencode-go/grok-4.7": "xai",
+    "opencode-go/kimi-k3.1-pro": "kimi",
+  }
+  const SHIPPED_MODELS = [...new Set(Object.values(MODEL_DEFAULTS))]
+
+  it("resolves every shipped MODEL_DEFAULTS id to a shipped prompt block and its vendor family", () => {
+    for (const [role, model] of Object.entries(MODEL_DEFAULTS)) {
+      const key = normalizeModelKey(model)
+      if (!existsSync(resolveAsset(`model-prompts/${key}.md`))) {
+        throw new Error(`${role}: ${model} normalizes to "${key}", which has no shipped model-prompts block`)
+      }
+      expect(resolveModelFamily(model)).toBe(SHIPPED_FAMILY[model] ?? "<family-entry-missing>")
+    }
+  })
+
+  it("keeps the prompt key provider-independent for every shipped default", () => {
+    for (const model of SHIPPED_MODELS) {
+      const bare = model.slice(model.indexOf("/") + 1)
+      expect(normalizeModelKey(model)).toBe(normalizeModelKey(`any-gateway/${bare}`))
+    }
+  })
+
+  it("keeps model_aliases decoupled from the vendor family for every shipped default", () => {
+    // Borrowing the GLM prompt block moves promptKey only; family follows the
+    // vendor table on the raw id and never reclassifies.
+    const resolver = createModelIdentityResolver({
+      userAliases: { llama370b: "glm53" },
+      adapterFamilyMap: {
+        glm: "glm",
+        gemini: "gemini",
+        kimi: "kimi",
+        claude: "anthropic",
+        deepseek: "deepseek",
+        grok: "xai",
+      },
+    })
+    const llama = resolver.resolve("ollama/llama-3-70b")
+    expect(llama.promptKey).toBe("glm53")
+    expect(llama.family).toBe(resolveModelFamily("ollama/llama-3-70b"))
+    expect(llama.family).not.toBe(resolveModelFamily("opencode-go/glm-5.3"))
+    for (const model of SHIPPED_MODELS) {
+      const identity = resolver.resolve(model)
+      expect(identity.promptKey).toBe(normalizeModelKey(model))
+      expect(identity.family).toBe(resolveModelFamily(model))
+    }
   })
 })
 
@@ -971,5 +1031,203 @@ describe("janus_permission_reply QS2 zero reply calls", () => {
 
   it("pins the seventh leaf-deny key that keeps a dispatched leaf from ever reaching the guard", () => {
     expect(LEAF_DISPATCH_DENY.janus_permission_reply).toBe("deny")
+  })
+})
+
+describe("review-guard hardening options (native-host strict mode)", () => {
+  const guardConfig = JanusPluginConfigSchema.parse({})
+  const reviewerModel = "opencode-go/kimi-k3.1-pro"
+
+  async function dispatchGuard(
+    fake: FakeHost,
+    overrides: Partial<Parameters<typeof enforceDispatchReviewGuard>[1]>,
+    options: Parameters<typeof enforceDispatchReviewGuard>[2] = {},
+  ) {
+    return enforceDispatchReviewGuard(
+      fake.journal,
+      {
+        role: "code-reviewer-senior",
+        protocol: undefined,
+        stage: undefined,
+        reviewsJobIDs: undefined,
+        reviewerModel,
+        config: guardConfig,
+        directory: FAKE_DIRECTORY,
+        ...overrides,
+      },
+      options,
+    )
+  }
+
+  async function seedCodeEngineerJob(fake: FakeHost, seat: "junior" | "senior"): Promise<string> {
+    const role = seat === "junior" ? "code-engineer-junior" : "code-engineer-senior"
+    const created = await createJob(fake, {
+      parentID: FAKE_PARENT_ID,
+      directory: FAKE_DIRECTORY,
+      role,
+      agentName: role,
+      modelChain: [seat === "junior" ? "opencode-go/glm-5.3-flash" : "opencode-go/deepseek-v4.1-flash"],
+      prompt: "work",
+      clock: createFakeClock(),
+    })
+    if (!created.ok) throw created.error
+    return created.value.jobID
+  }
+
+  it("fails closed when requireExplicitAuthorModel is set without a referenceAuthorModel", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedCodeEngineerJob(fake, "senior")
+    const outcome = await dispatchGuard(
+      fake,
+      { reviewsJobIDs: [jobID] },
+      { requireExplicitAuthorModel: true },
+    )
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain("referenceAuthorModel is required")
+  })
+
+  it("fails closed on an unpinned reviewer model via the resolver", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedCodeEngineerJob(fake, "senior")
+    const resolver = createModelIdentityResolver()
+    const outcome = await dispatchGuard(
+      fake,
+      { reviewsJobIDs: [jobID], reviewerModel: "auto-smart" },
+      { modelIdentityResolver: resolver, referenceAuthorModel: "opencode-go/glm-5.3", requireExplicitAuthorModel: true },
+    )
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain("not pinned")
+  })
+
+  it("fails closed on an unmapped family under strict identity resolution", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedCodeEngineerJob(fake, "senior")
+    const resolver = createModelIdentityResolver({
+      adapterFamilyMap: { claude: "anthropic", kimi: "moonshot" },
+      strictFamily: true,
+    })
+    const outcome = await dispatchGuard(
+      fake,
+      { reviewsJobIDs: [jobID], reviewerModel: "unknown/vendorless-model" },
+      { modelIdentityResolver: resolver, referenceAuthorModel: "opencode-go/glm-5.3", requireExplicitAuthorModel: true },
+    )
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain("maps to no vendor family")
+  })
+
+  it("uses the supplied referenceAuthorModel instead of the config default", async () => {
+    const fake = createFakeSdk()
+    // Default tech-lead model is a GLM model; the reviewer is a Claude model, so
+    // the config fallback would pass. Supplying a Claude reference must collide.
+    const conflict = await dispatchGuard(
+      fake,
+      {
+        role: "solution-reviewer",
+        protocol: "code_plan_review",
+        stage: "plan",
+        reviewerModel: "opencode/claude-sonnet-5-5",
+      },
+      { referenceAuthorModel: "opencode-go/claude-haiku-5-5", requireExplicitAuthorModel: true },
+    )
+    expect(conflict.ok).toBe(false)
+    if (!conflict.ok) expect(conflict.message).toContain("model conflict")
+
+    const pass = await dispatchGuard(
+      fake,
+      {
+        role: "solution-reviewer",
+        protocol: "code_plan_review",
+        stage: "plan",
+        reviewerModel: "opencode/claude-sonnet-5-5",
+      },
+      { referenceAuthorModel: "opencode-go/glm-5.3", requireExplicitAuthorModel: true },
+    )
+    expect(pass).toEqual({ ok: true })
+  })
+
+  it("keeps OpenCode behavior unchanged when no options are supplied", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedCodeEngineerJob(fake, "senior")
+    expect(await dispatchGuard(fake, { reviewsJobIDs: [jobID] })).toEqual({ ok: true })
+  })
+
+  it("uses adapter-specific family identities for the reference comparison (custom-map collision)", async () => {
+    // A resolver maps both ids to the same vendor family even though the built-in
+    // OpenCode prefix table puts them in different families. The reference side
+    // must go through the resolver too, or the collision is missed.
+    const resolver = createModelIdentityResolver({
+      adapterFamilyMap: { sonnet: "anthropic", claude: "anthropic" },
+      strictFamily: true,
+    })
+    const fake = createFakeSdk()
+    const legacyPass = await dispatchGuard(
+      fake,
+      { role: "solution-reviewer", protocol: "code_plan_review", stage: "plan", reviewerModel: "sonnet-x" },
+      { referenceAuthorModel: "claude-y" },
+    )
+    expect(legacyPass).toEqual({ ok: true })
+
+    const conflict = await dispatchGuard(
+      fake,
+      { role: "solution-reviewer", protocol: "code_plan_review", stage: "plan", reviewerModel: "sonnet-x" },
+      { referenceAuthorModel: "claude-y", modelIdentityResolver: resolver, requireExplicitAuthorModel: true },
+    )
+    expect(conflict.ok).toBe(false)
+    if (!conflict.ok) expect(conflict.message).toContain("model conflict")
+  })
+
+  it("uses adapter-specific family identities for the reviewed-job comparison (custom-map collision)", async () => {
+    const resolver = createModelIdentityResolver({
+      adapterFamilyMap: { sonnet: "anthropic", claude: "anthropic" },
+      strictFamily: true,
+    })
+    const fake = createFakeSdk()
+    const created = await createJob(fake, {
+      parentID: FAKE_PARENT_ID,
+      directory: FAKE_DIRECTORY,
+      role: "code-engineer-senior",
+      agentName: "code-engineer-senior",
+      modelChain: ["claude-y"],
+      prompt: "work",
+      clock: createFakeClock(),
+    })
+    if (!created.ok) throw created.error
+    const jobID = created.value.jobID
+
+    const legacyPass = await dispatchGuard(fake, {
+      role: "code-reviewer-senior",
+      reviewerModel: "sonnet-x",
+      reviewsJobIDs: [jobID],
+    })
+    expect(legacyPass).toEqual({ ok: true })
+
+    const conflict = await dispatchGuard(
+      fake,
+      { role: "code-reviewer-senior", reviewerModel: "sonnet-x", reviewsJobIDs: [jobID] },
+      { modelIdentityResolver: resolver },
+    )
+    expect(conflict.ok).toBe(false)
+    if (!conflict.ok) expect(conflict.message).toContain("model conflict")
+  })
+
+  it("does not treat a borrowed prompt alias as the same model (different family passes)", async () => {
+    // userAliases makes a llama model borrow the glm53 prompt block, so promptKey
+    // collides — but the raw models and vendor families differ, so a cross-family
+    // review must be allowed. promptKey must not be a same-model predicate.
+    const resolver = createModelIdentityResolver({
+      userAliases: { llama370b: "glm53" },
+      adapterFamilyMap: { llama: "llama", glm: "glm" },
+      strictFamily: true,
+    })
+    expect(resolver("ollama/llama-3-70b").promptKey).toBe(resolver("opencode-go/glm-5.3").promptKey)
+    expect(resolver("ollama/llama-3-70b").family).not.toBe(resolver("opencode-go/glm-5.3").family)
+
+    const fake = createFakeSdk()
+    const outcome = await dispatchGuard(
+      fake,
+      { role: "solution-reviewer", protocol: "code_plan_review", stage: "plan", reviewerModel: "ollama/llama-3-70b" },
+      { referenceAuthorModel: "opencode-go/glm-5.3", modelIdentityResolver: resolver, requireExplicitAuthorModel: true },
+    )
+    expect(outcome).toEqual({ ok: true })
   })
 })

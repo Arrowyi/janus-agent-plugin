@@ -77,7 +77,7 @@ export const ROLE_MODEL_FIELDS: Record<DispatchRole, string> = {
 export function modelFailureHint(role: DispatchRole, model: string | null | undefined): string {
   const label = model !== undefined && model !== null && model.length > 0 ? ` (model: ${model})` : ""
   const field = ROLE_MODEL_FIELDS[role]
-  return `${label}. Hint: default models assume an OpenCode Go subscription. If this provider is not configured on this machine, set "${field}" in ~/.config/janus-agent/config.jsonc (or point $JANUS_CONFIG at your config), then retry the dispatch.`
+  return `${label}. Hint: the default models assume a subscription provider. If this provider is not configured on this machine, set "${field}" in ~/.config/janus-agent/<clientId>.jsonc (or point $JANUS_CONFIG at your config), then retry the dispatch.`
 }
 
 export function buildChainFailureMessage(

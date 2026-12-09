@@ -4,7 +4,14 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { runConfigAction } from "./config-service.ts"
+import { runConfigAction as runConfigActionRaw, type ConfigActionArgs } from "./config-service.ts"
+
+const CLIENT_ID = "test-client"
+
+/** Every test file uses one explicit client id; the loader requires it. */
+function runConfigAction(args: ConfigActionArgs, env: NodeJS.ProcessEnv) {
+  return runConfigActionRaw(args, env, { clientId: CLIENT_ID })
+}
 
 let dir: string
 let configPath: string
@@ -102,5 +109,133 @@ describe("runConfigAction", () => {
     expect(await runConfigAction({ action: "describe", key: "no_such_key" }, env)).toContain("未知配置项")
     expect(await runConfigAction({ action: "get", key: "no_such_key" }, env)).toContain("不在目录中的键")
     expect(await runConfigAction({ action: "set", key: "no_such_key", value: "x" }, env)).toContain("未知配置项")
+  })
+
+  test("model_aliases is a catalog record with a placeholder child (group models)", async () => {
+    const out = await runConfigAction({ action: "describe", key: "model_aliases" }, env)
+    expect(out).toContain("只改提示块键")
+    const child = await runConfigAction({ action: "describe", key: "model_aliases.<model_key>" }, env)
+    expect(child).toContain("<model_key>")
+    expect(child).toContain("不改变厂商家族")
+  })
+
+  test("pick tier 1 renders role-tailored recommendations with badges", async () => {
+    const out = await runConfigAction({ action: "pick", key: "code_engineer_junior_model" }, env)
+    expect(out).toContain("模型选择: code_engineer_junior_model（角色 code-engineer-junior）")
+    expect(out).toContain("1. opencode-go/glm-5.3-flash｜当前｜默认｜块:glm53flash")
+    expect(out).toContain("claude-sonnet-5-5｜块:claudesonnet55｜跨家族")
+    expect(out).toContain("p 按提供商分组")
+    expect(await runConfigAction({ action: "pick", key: "memory_enabled" }, env)).toStartWith("Error:")
+    expect(await runConfigAction({ action: "pick" }, env)).toStartWith("Error:")
+  })
+
+  test("pick groups candidates by provider and paginates search results 10 per page", async () => {
+    const models = [
+      ...Array.from({ length: 20 }, (_, i) => `acme/m${i + 1}`),
+      ...Array.from({ length: 5 }, (_, i) => `zen/z${i + 1}`),
+    ]
+    const providers = await runConfigAction(
+      { action: "pick", key: "code_engineer_junior_model", mode: "providers", models },
+      env,
+    )
+    expect(providers).toContain("acme（20 个模型）")
+    expect(providers).toContain("zen（5 个模型）")
+    const page1 = await runConfigAction(
+      { action: "pick", key: "code_engineer_junior_model", mode: "search", models, query: "acme", page: 1 },
+      env,
+    )
+    expect(page1).toContain(`搜索 "acme"（20 个匹配）`)
+    expect(page1).toContain("第 1/2 页")
+    expect(page1).toContain("10. acme/m10")
+    expect(page1).not.toContain("acme/m11")
+    const page2 = await runConfigAction(
+      { action: "pick", key: "code_engineer_junior_model", mode: "search", models, query: "acme", page: 2 },
+      env,
+    )
+    expect(page2).toContain("11. acme/m11")
+    expect(page2).toContain("第 2/2 页")
+  })
+
+  test("pick offers model_aliases only when the prompt block is missing", async () => {
+    const miss = await runConfigAction(
+      { action: "pick", key: "code_engineer_junior_model", mode: "search", models: ["acme/brand-new-model"], query: "brand" },
+      env,
+    )
+    expect(miss).toContain("块:缺失")
+    expect(miss).toContain("model_aliases.brandnewmodel")
+    expect(miss).toContain("不改厂商家族")
+    const hit = await runConfigAction(
+      { action: "pick", key: "code_engineer_junior_model", mode: "search", models: ["opencode-go/glm-5.3-flash"], query: "glm" },
+      env,
+    )
+    expect(hit).not.toContain("model_aliases.")
+  })
+
+  test("describe offers the alias borrow for a current model without a shipped block", async () => {
+    await Bun.write(configPath, '{ "code_engineer_junior_model": "acme/brand-new-model" }')
+    const out = await runConfigAction({ action: "describe", key: "code_engineer_junior_model" }, env)
+    expect(out).toContain("提示块键: brandnewmodel")
+    expect(out).toContain("model_aliases.brandnewmodel")
+    const shipped = await runConfigAction({ action: "describe", key: "janus_model" }, env)
+    expect(shipped).toContain("提示块键: glm53flash")
+    expect(shipped).not.toContain("model_aliases.")
+  })
+
+  test("host hiddenGroups / hiddenFields prune the surface", async () => {
+    const out = await runConfigActionRaw({ action: "catalog" }, env, {
+      clientId: CLIENT_ID,
+      hiddenGroups: ["writer", "simple"],
+      hiddenFields: ["subagent_steps"],
+    })
+    expect(out).not.toContain("[writer]")
+    expect(out).not.toContain("[simple]")
+    const team = await runConfigActionRaw({ action: "catalog", key: "team" }, env, {
+      clientId: CLIENT_ID,
+      hiddenFields: ["subagent_steps"],
+    })
+    expect(team).not.toContain("subagent_steps")
+    expect(team).toContain("context_watermark")
+  })
+
+  test("modelIdentityResolver annotates a model field with its prompt key and family", async () => {
+    const { createModelIdentityResolver } = await import("./model-identity.ts")
+    const out = await runConfigActionRaw({ action: "describe", key: "code_engineer_junior_model" }, env, {
+      clientId: CLIENT_ID,
+      modelIdentityResolver: createModelIdentityResolver({ adapterFamilyMap: { glm: "glm" } }),
+    })
+    expect(out).toContain("提示块键: glm53flash")
+    expect(out).toContain("厂商家族: glm")
+  })
+
+  test("refuses set/apply under the legacy fail-closed state and creates no client file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "janus-config-legacy-write-"))
+    const configHome = join(root, "xdg")
+    const configDir = join(configHome, "janus-agent")
+    const legacyPath = join(configDir, "config.jsonc")
+    const clientPath = join(configDir, `${CLIENT_ID}.jsonc`)
+    await Bun.write(legacyPath, '{ "memory_enabled": false }')
+    const legacyEnv: NodeJS.ProcessEnv = { XDG_CONFIG_HOME: configHome }
+    try {
+      const preview = await runConfigActionRaw(
+        { action: "set", key: "subagent_steps", value: "7" },
+        legacyEnv,
+        { clientId: CLIENT_ID },
+      )
+      expect(preview).toContain("Error:")
+      expect(preview).toContain(legacyPath)
+      expect(preview).toContain(clientPath)
+
+      const applied = await runConfigActionRaw(
+        { action: "set", key: "subagent_steps", value: "7", apply: true },
+        legacyEnv,
+        { clientId: CLIENT_ID },
+      )
+      expect(applied).toContain("Error:")
+      expect(applied).toContain(legacyPath)
+      expect(applied).toContain(clientPath)
+      expect(existsSync(clientPath)).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })

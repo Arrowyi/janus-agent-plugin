@@ -49,6 +49,9 @@ describe("installMemoryCommands", () => {
     expect(file).toContain("删 2，4，5")
     expect(file).toContain("删 4~9")
     expect(file).toContain("留 5，7")
+    expect(file).toContain("global user memory")
+    expect(file).not.toContain("per-project")
+    expect(file).not.toContain("current project")
   })
 
   test("is idempotent: a second call leaves the file unchanged", async () => {
@@ -279,7 +282,8 @@ describe("installConfigCommand", () => {
     expect(file).toContain("without** `apply`")
     expect(file).toContain("apply: true")
     expect(file).toContain("/janus-models")
-    expect(file).toContain("Never edit `config.jsonc`, OpenCode's `auth.json`")
+    expect(file).toContain("Never edit the janus per-client config (`opencode.jsonc`")
+    expect(file).toContain("OpenCode's `auth.json`")
     expect(file).toContain("## Provider keys (group 10)")
     expect(file).toContain("`janus_provider_keys`")
     expect(file).toContain("**in full and in order**")

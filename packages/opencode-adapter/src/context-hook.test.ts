@@ -107,7 +107,7 @@ describe("pruneRoleTools", () => {
 describe("createContextHook", () => {
   it("injects the model block and prunes a leaf in one pass", async () => {
     const pluginConfig = config({ model_prompts: { somemodel: "LEAF-BLOCK" } })
-    const hook = createContextHook({ pluginConfig })
+    const hook = createContextHook({ pluginConfig, clientId: "opencode" })
     const target = event({
       model: { providerID: "provider-x", id: "some-model" },
       agent: "code-engineer-junior",
@@ -122,7 +122,7 @@ describe("createContextHook", () => {
   })
 
   it("passes a non-leaf agent through with every tool", async () => {
-    const hook = createContextHook({ pluginConfig: config() })
+    const hook = createContextHook({ pluginConfig: config(), clientId: "opencode" })
     const tools = fullToolMap()
     const target = event({ agent: "janus", tools })
 
@@ -133,7 +133,7 @@ describe("createContextHook", () => {
 
   it("resolves a configured agent name to its role", async () => {
     const pluginConfig = config({ code_engineer_junior_agent: "custom-code-engineer" })
-    const hook = createContextHook({ pluginConfig })
+    const hook = createContextHook({ pluginConfig, clientId: "opencode" })
     const target = event({ agent: "custom-code-engineer", tools: fullToolMap() })
 
     await hook(target)
@@ -151,7 +151,7 @@ describe("createContextHook", () => {
     expect(roleMap.get("author-writer-senior")).toBe("author-writer-senior")
     expect(resolveAgentRoleMap(config()).has("host-writer")).toBe(false)
 
-    const hook = createContextHook({ pluginConfig })
+    const hook = createContextHook({ pluginConfig, clientId: "opencode" })
     const target = event({ agent: "host-writer", tools: fullToolMap() })
 
     await hook(target)
@@ -162,7 +162,7 @@ describe("createContextHook", () => {
   })
 
   it("leaves an unknown agent's tools untouched", async () => {
-    const hook = createContextHook({ pluginConfig: config() })
+    const hook = createContextHook({ pluginConfig: config(), clientId: "opencode" })
     const tools = fullToolMap()
     const target = event({ agent: "host-builtin-agent", tools })
 
@@ -177,7 +177,7 @@ describe("createContextHook", () => {
     const env: NodeJS.ProcessEnv = { JANUS_CONFIG: configPath }
     try {
       writeFileSync(configPath, JSON.stringify({ model_prompts: { somemodel: "FIRST" } }))
-      const hook = createContextHook({ pluginConfig: config(), env })
+      const hook = createContextHook({ pluginConfig: config(), env, clientId: "opencode" })
 
       const first = event({ model: { providerID: "p", id: "some-model" } })
       await hook(first)

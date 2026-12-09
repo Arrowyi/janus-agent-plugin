@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises"
 
 import { resolveAsset } from "./asset-paths.ts"
+import { normalizeModelKey } from "./model-identity.ts"
+
+// The prompt key normalizer is owned by `model-identity.ts`; re-exported here
+// so existing prompt-assembly importers keep one stable entry point.
+export { normalizeModelKey }
 import {
   normalizeWriterDocsRoots,
   resolveContextWatermarkConfig,
@@ -42,6 +47,10 @@ export const RESEARCH_LEAF_ASSET = "principles/research-leaf.md"
 
 export const DISPATCH_HUB_ASSET = "principles/dispatch-hub.md"
 
+export const DISPATCH_FRAMING_ASSET = "principles/dispatch-framing.md"
+
+export const DISPATCH_NATIVE_ASSET = "principles/dispatch-native.md"
+
 export const MODE_ROUTING_ASSET = "principles/mode-routing.md"
 
 export const REASONING_FAILURES_ASSET = "principles/reasoning-failures.md"
@@ -62,6 +71,37 @@ export const USER_FACING_STYLE_ASSET = "principles/user-facing-style.md"
 
 /** The registry key that names the host in the runtime-bindings header. */
 const DEFAULT_HOST_LABEL = "opencode-adapter"
+
+/**
+ * How a host frames dispatch in its hub-role prompts. `"hub"` injects the
+ * `janus_dispatch` lifecycle fragment (OpenCode); `"native"` swaps it for the
+ * native header/resume fragment a host whose subagent launch is a line-1
+ * `[janus-dispatch: ...]` header uses. The de-biased dispatch framing fragment
+ * is shared by both.
+ */
+export type DispatchFramingStyle = "hub" | "native"
+
+/** A host's prompt-capability profile: the fragment selection it needs. */
+export interface HostCapabilityProfile {
+  readonly dispatchFraming: DispatchFramingStyle
+}
+
+/** The default OpenCode profile: the `janus_dispatch` hub fragment set. */
+export const OPENCODE_CAPABILITY_PROFILE: HostCapabilityProfile = { dispatchFraming: "hub" }
+
+/**
+ * Select a role's fragments for a host capability profile. The hub profile
+ * returns the reviewed subscriptions unchanged; the native profile swaps the
+ * OpenCode hub fragment for the native dispatch fragment and keeps every other
+ * layer (including the shared de-biased framing).
+ */
+export function selectRoleFragments(
+  fragments: readonly string[],
+  profile: HostCapabilityProfile = OPENCODE_CAPABILITY_PROFILE,
+): readonly string[] {
+  if (profile.dispatchFraming === "hub") return fragments
+  return fragments.map((fragment) => (fragment === DISPATCH_HUB_ASSET ? DISPATCH_NATIVE_ASSET : fragment))
+}
 
 /**
  * Design binding lines: the fixed design state dir and the project id whose
@@ -88,23 +128,6 @@ export interface AuthorBinding {
 export interface LedgerBinding {
   ledgerStateDir: string
   projectId: string
-}
-
-/**
- * Normalize a model id ("provider/model") into a provider-agnostic match key.
- *
- * The key strips the provider prefix (everything up to and including the last
- * "/"), lowercases the remainder, and keeps only ASCII letters and digits —
- * so `deepseek/deepseek-v4-pro` and `opencode-go/deepseek-v4-pro` both resolve
- * to `deepseekv4pro`, and the same model-prompt block drives either provider.
- * The shipped library files (`assets/model-prompts/<key>.md`) and the
- * `model_prompts` config keys use this exact normalized form.
- */
-export function normalizeModelKey(modelId: string): string {
-  return modelId
-    .slice(modelId.lastIndexOf("/") + 1)
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "")
 }
 
 /**
@@ -740,6 +763,12 @@ export interface ComposeRolePromptInput {
   readonly directory: string
   readonly env?: NodeJS.ProcessEnv
   readonly hostLabel?: string // defaults to "opencode-adapter"
+  /**
+   * Host prompt-capability profile driving fragment selection. Defaults to the
+   * OpenCode hub profile; a native host supplies the native profile to swap the
+   * dispatch-lifecycle fragment.
+   */
+  readonly capabilityProfile?: HostCapabilityProfile
   readonly modelPromptDelivery?: ModelPromptDeliveryMode // defaults to "dynamic-hook"
   readonly pinModelInStaticExport?: boolean // required when inline-baked without servingModelOverride
   readonly mode?: ConfigMode
@@ -792,7 +821,7 @@ function ledgerBinding(context: RuntimeBindingContext): LedgerBinding {
 export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   janus: {
     assetFile: "agents/janus.md",
-    fragments: [DISPATCH_HUB_ASSET, MODE_ROUTING_ASSET, USER_FACING_STYLE_ASSET],
+    fragments: [DISPATCH_HUB_ASSET, DISPATCH_FRAMING_ASSET, MODE_ROUTING_ASSET, USER_FACING_STYLE_ASSET],
     runtimeBlock: (context) =>
       buildJanusRuntimeBindings(context.pluginConfig, designBinding(context), context.hostLabel),
   },
@@ -809,7 +838,7 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   },
   consultant: {
     assetFile: "agents/consultant.md",
-    fragments: [DISPATCH_HUB_ASSET, MODE_ROUTING_ASSET, CHANNEL_POLICY_ASSET, USER_FACING_STYLE_ASSET],
+    fragments: [DISPATCH_HUB_ASSET, DISPATCH_FRAMING_ASSET, MODE_ROUTING_ASSET, CHANNEL_POLICY_ASSET, USER_FACING_STYLE_ASSET],
     runtimeBlock: (context) =>
       buildConsultantRuntimeBindings(
         context.pluginConfig,
@@ -822,6 +851,7 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
     assetFile: "agents/architect.md",
     fragments: [
       DISPATCH_HUB_ASSET,
+      DISPATCH_FRAMING_ASSET,
       ARCHITECTURE_PRINCIPLES_ASSET,
       MENTAL_MODEL_REVIEW_ASSET,
       ENGINEERING_PRINCIPLES_ASSET,
@@ -839,6 +869,7 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
     assetFile: "agents/tech-lead.md",
     fragments: [
       DISPATCH_HUB_ASSET,
+      DISPATCH_FRAMING_ASSET,
       ARCHITECTURE_PRINCIPLES_ASSET,
       MENTAL_MODEL_REVIEW_ASSET,
       ENGINEERING_PRINCIPLES_ASSET,
@@ -861,7 +892,7 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   },
   author: {
     assetFile: "agents/author.md",
-    fragments: [DISPATCH_HUB_ASSET, CHANNEL_POLICY_ASSET, USER_FACING_STYLE_ASSET],
+    fragments: [DISPATCH_HUB_ASSET, DISPATCH_FRAMING_ASSET, CHANNEL_POLICY_ASSET, USER_FACING_STYLE_ASSET],
     runtimeBlock: (context) =>
       buildAuthorRuntimeBindings(
         context.pluginConfig,
@@ -987,10 +1018,14 @@ export async function composeRolePrompt(input: ComposeRolePromptInput): Promise<
   const env = input.env ?? process.env
   const hostLabel = input.hostLabel ?? DEFAULT_HOST_LABEL
   const spec = ROLE_PROMPT_SPECS[input.role]
+  const fragments = selectRoleFragments(
+    spec.fragments,
+    input.capabilityProfile ?? OPENCODE_CAPABILITY_PROFILE,
+  )
 
   const prompt = await assemblePrompt({
     assetFile: spec.assetFile,
-    fragments: spec.fragments,
+    fragments,
     ...(spec.includeCommonWrite === undefined ? {} : { includeCommonWrite: spec.includeCommonWrite }),
     ...(spec.runtimeBlock === undefined
       ? {}

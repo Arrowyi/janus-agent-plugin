@@ -76,6 +76,8 @@ export interface DispatchHandlerDeps extends HandlerCoreDeps {
   readonly lifecycle: DispatchLifecycle
   readonly cancel: CancelHandler
   readonly mutex: KeyedMutex
+  /** The host client that owns the per-client config file. Strictly required. */
+  readonly clientId: string
   /** Config override (tests); defaults to loading the env config. */
   readonly config?: JanusPluginConfig
   readonly env?: NodeJS.ProcessEnv
@@ -249,7 +251,7 @@ export async function recordSurfacedTurnWatermark(
 }
 
 async function loadConfig(deps: DispatchHandlerDeps): Promise<JanusPluginConfig> {
-  return deps.config ?? loadPluginConfig(deps.env ?? process.env)
+  return deps.config ?? loadPluginConfig(deps.env ?? process.env, { clientId: deps.clientId })
 }
 
 /**
@@ -392,7 +394,6 @@ export async function runDispatchHandler(
     stage: args.stage,
     reviewsJobIDs: args.reviews_job_ids,
     reviewerModel: model,
-    reviewerTier: tier,
     config,
     directory: caller.directory,
   })
@@ -533,7 +534,6 @@ export async function runContinueHandler(
     targetRole: role,
     targetProtocol: loaded.spec.protocol,
     targetModel: loaded.spec.model_chain[0] ?? null,
-    targetTier: loaded.spec.tier,
     targetStage: loaded.spec.stage,
     reviewsJobIDs: parsed.value.reviews_job_ids,
     config,

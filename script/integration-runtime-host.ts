@@ -185,7 +185,7 @@ export async function createRuntimeHost(providerURL: string, options: RuntimeHos
   }
 
   const opencodeConfigPath = join(configHome, "opencode", "opencode.json")
-  const pluginConfigPath = join(configHome, "janus-agent", "config.jsonc")
+  const pluginConfigPath = join(configHome, "janus-agent", "opencode.jsonc")
   const opencodeConfig: Record<string, unknown> = {
     $schema: "https://opencode.ai/config.json",
     model: "fixture/consultant",

@@ -227,6 +227,9 @@ export function normalizeLegacyJournalRecord(input: unknown): unknown {
   if (record.kind !== "job-spec") return input
   const role = record.role
   if (typeof role !== "string") return input
+  // Own-property lookup only: `role` is untrusted persisted data, so a crafted
+  // `"constructor"`/`"__proto__"` must never resolve a prototype value.
+  if (!Object.hasOwn(LEGACY_JOURNAL_ROLE_SEATS, role)) return input
   const seats = LEGACY_JOURNAL_ROLE_SEATS[role]
   if (seats === undefined) return input
   const seat = record.tier === "fast" ? seats[0] : seats[1]

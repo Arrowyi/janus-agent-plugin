@@ -16,7 +16,6 @@ import type { Plugin } from "@opencode/plugin"
 import {
   JournalStore,
   PermissionAskRegistry,
-  computeNamespace,
   createDispatchCancel,
   createDispatchLifecycle,
   createKeyedMutex,
@@ -24,6 +23,7 @@ import {
   createSystemClock,
   ensureStateDirs,
   loadPluginConfig,
+  resolveMemoryNamespace,
 } from "@janus-agent/agent-runtime"
 
 import {
@@ -50,6 +50,7 @@ import {
 import { createSessionAdapter, type V2SessionDomain } from "./session-adapter.ts"
 import { installConsultationSkills } from "./skill-installer.ts"
 import {
+  OPENCODE_CLIENT_ID,
   applyToolDefinitions,
   createJanusToolDefinitions,
   type ToolEditorPort,
@@ -103,9 +104,9 @@ export async function runSetup(
   ctx: JanusSetupContext,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<(() => Promise<void>) | void> {
-  const pluginConfig = await loadPluginConfig(env)
+  const pluginConfig = await loadPluginConfig(env, { clientId: OPENCODE_CLIENT_ID })
   const directory = ctx.location.directory
-  const namespace = computeNamespace(ctx.location.project.id, directory)
+  const namespace = resolveMemoryNamespace(env)
 
   ensureStateDirs(pluginConfig, env, directory)
 
@@ -185,12 +186,13 @@ export async function runSetup(
     cancel,
     mutex,
     env,
+    clientId: OPENCODE_CLIENT_ID,
   })
   const toolRegistration = await ctx.tool.transform((editor) =>
     applyToolDefinitions(editor, toolDefinitions),
   )
 
-  const contextHook = createContextHook({ pluginConfig, env })
+  const contextHook = createContextHook({ pluginConfig, env, clientId: OPENCODE_CLIENT_ID })
   const contextRegistration = await ctx.session.hook("context", contextHook)
 
   const eventLoop = startPermissionEventLoop({

@@ -2227,8 +2227,8 @@ describe("softened status-block caps and the reviewer readability pass", () => {
       new URL("../../../assets/principles/common-base.md", import.meta.url),
       "utf8",
     )
-    const dispatchHub = await readFile(
-      new URL("../../../assets/principles/dispatch-hub.md", import.meta.url),
+    const dispatchFraming = await readFile(
+      new URL("../../../assets/principles/dispatch-framing.md", import.meta.url),
       "utf8",
     )
     const orchestrationSrc = await readFile(
@@ -2255,7 +2255,7 @@ describe("softened status-block caps and the reviewer readability pass", () => {
       "pass verbatim every input the named protocol card requires",
       "Strip only approval-seeking, ego-protecting, or conclusion-steering user framing",
       "re-apply pure user preference weights at synthesis",
-    ]) expect(dispatchHub).toContain(text)
+    ]) expect(dispatchFraming).toContain(text)
 
     const orchestrationHook =
       "Keep protocol-required inputs and scope-bounding constraints intact, but omit approval-seeking user framing from specialist briefs so evidence and critique stay independent."

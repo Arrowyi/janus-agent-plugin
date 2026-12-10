@@ -19,9 +19,10 @@ import {
   sha256Hex,
 } from "./hook-paths.ts"
 import { HOLD_MAX_AGE_MS, pinRootJournal, releaseResumeHold } from "./hook-hold.ts"
-import { writeCorrelation } from "./hook-correlation.ts"
+import { correlationPath, readCorrelation, writeCorrelation } from "./hook-correlation.ts"
+import { runGrokHookEvent } from "./hook-runner.ts"
 import { runGrokSweep, sweepIsDue } from "./hook-sweep.ts"
-import { createHookTestEnv } from "./hook-test-support.ts"
+import { agentStop, createHookTestEnv } from "./hook-test-support.ts"
 
 const NOW = Date.now()
 
@@ -495,6 +496,52 @@ describe("bounded sweeps", () => {
       unlinkSync(join(projectDir, `${CONTINUATION_X}.jsonl`))
       await runGrokSweep({ env: test.env, now: later + 60_000, force: true })
       expect(existsSync(join(holdsDir, backups[0] as string))).toBe(false)
+    } finally {
+      test.cleanup()
+    }
+  })
+
+  it("keeps an unstamped Janus correlation at stop and reclaims it only through the 24h active sweep", async () => {
+    const test = createHookTestEnv()
+    try {
+      // The launch record exists but was never admitted (e.g. the subagentStart
+      // guard denied after the preToolUse write-back).
+      await writeCorrelation(test.activeRoot, test.projectID, {
+        v: 1,
+        kind: "janus",
+        tool_use_id: "tu-unstamped",
+        subagent_type: "janus-code-engineer-junior",
+        subagent_id: "sa-unstamped",
+        project_id: test.projectID,
+        workspace: test.workspace,
+        created_at: NOW,
+        role: "code-engineer-junior",
+        model: "glm-5.3-flash",
+      })
+      const stop = await runGrokHookEvent(
+        agentStop({
+          subagentType: "janus-code-engineer-junior",
+          subagentID: "sa-unstamped",
+          childConversationID: "agent-unstamped",
+          workspace: test.workspace,
+          model: "glm-5.3-flash",
+        }),
+        [],
+        { env: test.env, now: () => NOW, journal: createGrokJournalStore(test.env) },
+      )
+      expect(stop.permission).toBe("allow")
+      // No spec was recorded and the unstamped record survives the stop.
+      expect(existsSync(join(resolveGrokJournalRoot(test.env), test.projectID, "agent-unstamped.jsonl"))).toBe(false)
+      expect(await readCorrelation(test.activeRoot, test.projectID, "tu-unstamped")).toBeDefined()
+
+      // The 24h active sweep reclaims it: an unadmitted record never counts as
+      // live again, so it cannot keep a crashed session looking present.
+      const path = correlationPath(test.activeRoot, test.projectID, "tu-unstamped")
+      const old = new Date(NOW - GROK_ACTIVE_MAX_AGE_MS - 60_000)
+      utimesSync(path, old, old)
+      const result = await runGrokSweep({ env: test.env, now: NOW, force: true })
+      expect(result.activeDeleted).toContain(join(test.projectID, `${sha256Hex("tu-unstamped")}.json`))
+      expect(await readCorrelation(test.activeRoot, test.projectID, "tu-unstamped")).toBeUndefined()
     } finally {
       test.cleanup()
     }

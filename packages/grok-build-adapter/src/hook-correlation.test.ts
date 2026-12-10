@@ -73,6 +73,15 @@ describe("correlation files", () => {
     expect(parseCorrelation({ ...record(), kind: "other" })).toBeUndefined()
   })
 
+  it("round-trips the admission stamp and keeps unstamped records valid", () => {
+    const admitted = parseCorrelation(JSON.parse(JSON.stringify(record({ admitted: true }))))
+    expect(admitted?.admitted).toBe(true)
+    // The stamp is optional: every legacy/unstamped record still parses, and a
+    // non-true value never becomes an admission.
+    expect(parseCorrelation(JSON.parse(JSON.stringify(record())))?.admitted).toBeUndefined()
+    expect(parseCorrelation({ ...record(), admitted: "yes" })?.admitted).toBeUndefined()
+  })
+
   it("counts only live janus correlations (24h mtime, foreign excluded)", async () => {
     const root = tempRoot()
     const project = "demo-project-00000000"

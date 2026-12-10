@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { describe, expect, it } from "bun:test"
@@ -33,6 +33,7 @@ import {
   agentStop,
   createHookTestEnv,
   insideTool,
+  janusCorrelation,
   loadReplaySteps,
   taskPost,
   taskPre,
@@ -701,17 +702,19 @@ describe("hook runner — inside-subagent preToolUse", () => {
   it("denies an unmapped tool inside a read-only seat and a corrupt tool-map fail-closed", async () => {
     const h = harness()
     try {
-      await writeCorrelation(h.test.activeRoot, h.test.projectID, {
-        v: 1,
-        kind: "janus",
-        tool_use_id: "tu-cr",
-        subagent_type: "janus-code-reviewer-junior",
-        project_id: h.test.projectID,
-        workspace: h.test.workspace,
-        created_at: NOW,
-        role: "code-reviewer-junior",
-        model: "claude-haiku-5-5",
-      } satisfies CorrelationRecord)
+      await writeCorrelation(
+        h.test.activeRoot,
+        h.test.projectID,
+        janusCorrelation(
+          {
+            toolUseID: "tu-cr",
+            subagentType: "janus-code-reviewer-junior",
+            workspace: h.test.workspace,
+            projectID: h.test.projectID,
+          },
+          { role: "code-reviewer-junior", model: "claude-haiku-5-5" },
+        ),
+      )
 
       expectDenyBoth(
         await h.handle(
@@ -763,28 +766,30 @@ describe("hook runner — inside-subagent preToolUse", () => {
       ).toBe("allow")
 
       // A live janus correlation makes the missing one fail closed.
-      await writeCorrelation(h.test.activeRoot, h.test.projectID, {
-        v: 1,
-        kind: "janus",
-        tool_use_id: "tu-live",
-        subagent_type: "janus-tech-lead",
-        project_id: h.test.projectID,
-        workspace: h.test.workspace,
-        created_at: NOW,
-        role: "tech-lead",
-        model: "glm-5.3",
-      } satisfies CorrelationRecord)
-      expectDenyBoth(
-        await h.handle(
-          insideTool({
-            parentToolCallID: "tu-unknown",
-            toolUseID: "tu-unknown-read-2",
-            toolName: "Read",
+      await writeCorrelation(
+        h.test.activeRoot,
+        h.test.projectID,
+        janusCorrelation(
+          {
+            toolUseID: "tu-live",
+            subagentType: "janus-tech-lead",
             workspace: h.test.workspace,
-            toolInput: { file_path: join(h.test.workspace, "src", "a.ts") },
-          }),
+            projectID: h.test.projectID,
+          },
+          { role: "tech-lead", model: "glm-5.3" },
         ),
       )
+      const missing = await h.handle(
+        insideTool({
+          parentToolCallID: "tu-unknown",
+          toolUseID: "tu-unknown-read-2",
+          toolName: "Read",
+          workspace: h.test.workspace,
+          toolInput: { file_path: join(h.test.workspace, "src", "a.ts") },
+        }),
+      )
+      expectDenyBoth(missing)
+      expect(missing.agent_message ?? "").toContain("live Janus subagent")
 
       // A crashed Janus entry older than 24h does not count as live.
       const live = correlationPath(h.test.activeRoot, h.test.projectID, "tu-live")
@@ -914,8 +919,11 @@ describe("hook runner — double-redundant persistence", () => {
       expect(continuation[0]?.continued_from).toBe("agent-eng")
       expect(continuation[0]?.session_id).toBe("agent-eng")
 
-      // The postToolUse copy is a no-op after the subagentStop copy.
-      await h.handle(
+      // The postToolUse copy is a no-op after the subagentStop copy: the admitted
+      // stop already persisted and deleted the correlation, so the absent record
+      // is resolved from the journal under sha256(tool_use_id) and the receipt
+      // must say "already recorded" rather than discard the admitted result.
+      const post = await h.handle(
         taskPost({
           toolUseID: "tu-resume-x",
           subagentType: "janus-code-engineer-junior",
@@ -924,6 +932,9 @@ describe("hook runner — double-redundant persistence", () => {
           resume: "agent-eng",
         }),
       )
+      expect(post.permission).toBe("allow")
+      expect(post.additional_context ?? "").toContain("already recorded")
+      expect(post.additional_context ?? "").not.toContain("DISCARD")
       expect(jobSpecsOf(readFileSync(h.journalFile(continuationID), "utf8"))).toHaveLength(1)
     } finally {
       h.test.cleanup()
@@ -1098,6 +1109,19 @@ describe("hook runner — double-redundant persistence", () => {
           )
         ).permission,
       ).toBe("allow")
+      // subagentStart admits the session; only an admitted completion persists.
+      expect(
+        (
+          await h.handle(
+            agentStart({
+              toolCallID: "tu-resume-refuse",
+              subagentType: "janus-code-engineer-junior",
+              workspace: h.test.workspace,
+              model: "glm-5.3-flash",
+            }),
+          )
+        ).permission,
+      ).toBe("allow")
 
       // A torn canonical occupies the name after the pin (foreign write).
       unlinkSync(h.journalFile("agent-refuse"))
@@ -1156,6 +1180,20 @@ describe("hook runner — double-redundant persistence", () => {
               subagentType: "janus-code-engineer-junior",
               workspace: h.test.workspace,
               resume: "agent-readdir",
+            }),
+            [],
+            options,
+          )
+        ).permission,
+      ).toBe("allow")
+      expect(
+        (
+          await runGrokHookEvent(
+            agentStart({
+              toolCallID: "tu-readdir",
+              subagentType: "janus-code-engineer-junior",
+              workspace: h.test.workspace,
+              model: "glm-5.3-flash",
             }),
             [],
             options,
@@ -1522,21 +1560,22 @@ describe("hook runner — double-redundant persistence", () => {
     }
   })
 
-  it("surfaces a stop-path persistence failure and its receipt", async () => {
+  it("surfaces a stop-path persistence failure and keeps the record for postToolUse", async () => {
     const h = harness()
     try {
-      await writeCorrelation(h.test.activeRoot, h.test.projectID, {
-        v: 1,
-        kind: "janus",
-        tool_use_id: "tu-stop-fail",
-        subagent_type: "janus-code-engineer-junior",
-        subagent_id: "sa-stop-fail",
-        project_id: h.test.projectID,
-        workspace: h.test.workspace,
-        created_at: NOW,
-        role: "code-engineer-junior",
-        model: "glm-5.3-flash",
-      } satisfies CorrelationRecord)
+      await writeCorrelation(
+        h.test.activeRoot,
+        h.test.projectID,
+        janusCorrelation(
+          {
+            toolUseID: "tu-stop-fail",
+            subagentType: "janus-code-engineer-junior",
+            workspace: h.test.workspace,
+            projectID: h.test.projectID,
+          },
+          { subagent_id: "sa-stop-fail", role: "code-engineer-junior", model: "glm-5.3-flash" },
+        ),
+      )
       const projectDir = join(h.test.journalRoot, h.test.projectID)
       mkdirSync(h.test.journalRoot, { recursive: true })
       writeFileSync(projectDir, "not a directory", "utf8")
@@ -1555,8 +1594,8 @@ describe("hook runner — double-redundant persistence", () => {
       expect(output.permission).toBe("allow")
       expect(output.additional_context ?? "").toContain("[janus-journal]")
       expect(output.additional_context ?? "").toContain("WARNING")
-      // The correlation is still cleaned even when persistence failed.
-      expect(await h.correlation("tu-stop-fail")).toBeUndefined()
+      // A failed persist keeps the admitted record so postToolUse can rescue it.
+      expect((await h.correlation("tu-stop-fail"))?.admitted).toBe(true)
     } finally {
       h.test.cleanup()
     }
@@ -1580,6 +1619,786 @@ describe("hook runner — double-redundant persistence", () => {
       expect(spec.spec?.role).toBe("code-engineer-junior")
     } finally {
       h.test.cleanup()
+    }
+  })
+})
+
+describe("hook runner — admission stamp", () => {
+  const readPayload = (h: Harness, parentToolCallID: string, toolUseID: string): Record<string, unknown> =>
+    insideTool({
+      parentToolCallID,
+      toolUseID,
+      toolName: "Read",
+      workspace: h.test.workspace,
+      toolInput: { file_path: join(h.test.workspace, "src", "a.ts") },
+      model: "glm-5.3-flash",
+    })
+
+  const seedUnstamped = async (
+    h: Harness,
+    input: {
+      readonly toolUseID: string
+      readonly subagentType: string
+      readonly role?: CorrelationRecord["role"]
+      readonly subagentID?: string
+      readonly model?: string
+    },
+  ): Promise<void> => {
+    await writeCorrelation(
+      h.test.activeRoot,
+      h.test.projectID,
+      janusCorrelation(
+        {
+          toolUseID: input.toolUseID,
+          subagentType: input.subagentType,
+          workspace: h.test.workspace,
+          projectID: h.test.projectID,
+        },
+        {
+          admitted: undefined,
+          ...(input.role !== undefined ? { role: input.role } : {}),
+          ...(input.subagentID !== undefined ? { subagent_id: input.subagentID } : {}),
+          ...(input.model !== undefined ? { model: input.model } : {}),
+        },
+      ),
+    )
+  }
+
+  it("stamps admission only after the pin check passes; an unstamped session is tool-dead", async () => {
+    const h = harness()
+    try {
+      expect(
+        (await h.handle(taskPre({ toolUseID: "tu-pin", subagentType: "janus-tech-lead", workspace: h.test.workspace })))
+          .permission,
+      ).toBe("allow")
+      expectDenyBoth(
+        await h.handle(
+          agentStart({ toolCallID: "tu-pin", subagentType: "janus-tech-lead", workspace: h.test.workspace, model: "auto" }),
+        ),
+      )
+      const unstamped = await h.correlation("tu-pin")
+      expect(unstamped?.kind).toBe("janus")
+      expect(unstamped?.admitted).toBeUndefined()
+
+      const dead = await h.handle(readPayload(h, "tu-pin", "tu-pin-read-dead"))
+      expectDenyBoth(dead)
+      expect(dead.agent_message ?? "").toContain("admission")
+
+      expect(
+        (
+          await h.handle(
+            agentStart({ toolCallID: "tu-pin", subagentType: "janus-tech-lead", workspace: h.test.workspace }),
+          )
+        ).permission,
+      ).toBe("allow")
+      expect((await h.correlation("tu-pin"))?.admitted).toBe(true)
+      expect((await h.handle(readPayload(h, "tu-pin", "tu-pin-read-live"))).permission).toBe("allow")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("leaves a review seat unstamped when the recorded launch carries no dispatch header", async () => {
+    for (const order of ["stop-first", "post-first"] as const) {
+      const h = harness()
+      try {
+        await seedUnstamped(h, {
+          toolUseID: "tu-hdr",
+          subagentType: "janus-code-reviewer-senior",
+          role: "code-reviewer-senior",
+        })
+        const start = await h.handle(
+          agentStart({
+            toolCallID: "tu-hdr",
+            subagentType: "janus-code-reviewer-senior",
+            workspace: h.test.workspace,
+            model: "claude-sonnet-5-5",
+          }),
+        )
+        expectDenyBoth(start)
+        expect(start.agent_message ?? "").toContain("dispatch header")
+        const record = await h.correlation("tu-hdr")
+        expect(record?.admitted).toBeUndefined()
+        // The pre-guard write-back added the subagent_id, so stop finds the
+        // unstamped record rather than treating the session as recordless.
+        expect(record?.subagent_id).toBe("sa-tu-hdr")
+        expectDenyBoth(await h.handle(readPayload(h, "tu-hdr", "tu-hdr-read")))
+
+        const stop = agentStop({
+          subagentType: "janus-code-reviewer-senior",
+          subagentID: "sa-tu-hdr",
+          childConversationID: "agent-hdr",
+          workspace: h.test.workspace,
+          model: "claude-sonnet-5-5",
+        })
+        const post = taskPost({
+          toolUseID: "tu-hdr",
+          subagentType: "janus-code-reviewer-senior",
+          workspace: h.test.workspace,
+          agentID: "agent-hdr",
+        })
+        if (order === "stop-first") {
+          expect((await h.handle(stop)).permission).toBe("allow")
+          expect((await h.handle(post)).permission).toBe("allow")
+        } else {
+          expect((await h.handle(post)).permission).toBe("allow")
+          expect((await h.handle(stop)).permission).toBe("allow")
+        }
+        expect(existsSync(h.journalFile("agent-hdr"))).toBe(false)
+        expect((await h.correlation("tu-hdr"))?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    }
+  })
+
+  it("leaves a cross-family review conflict unstamped and tool-dead", async () => {
+    const h = harness()
+    try {
+      await persistJobSpec(h.store, {
+        env: h.test.env,
+        jobID: "ce-glm",
+        directory: h.test.workspace,
+        spec: buildGrokJobSpec({
+          jobID: "ce-glm",
+          role: "code-engineer-senior",
+          agentName: "janus-code-engineer-senior",
+          model: "glm-5.3-flash",
+          prompt: "",
+          parentID: "ce-glm",
+          directory: h.test.workspace,
+          createdAt: 1,
+        }),
+      })
+      expect(
+        (
+          await h.handle(
+            taskPre({
+              toolUseID: "tu-conflict-stamp",
+              subagentType: "janus-code-reviewer-senior",
+              workspace: h.test.workspace,
+              prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-glm]\nReview.",
+              model: "glm-5.3",
+            }),
+          )
+        ).permission,
+      ).toBe("allow")
+      expectDenyBoth(
+        await h.handle(
+          agentStart({
+            toolCallID: "tu-conflict-stamp",
+            subagentType: "janus-code-reviewer-senior",
+            workspace: h.test.workspace,
+            model: "glm-5.3",
+          }),
+        ),
+      )
+      const record = await h.correlation("tu-conflict-stamp")
+      expect(record?.subagent_id).toBe("sa-tu-conflict-stamp")
+      expect(record?.admitted).toBeUndefined()
+      expectDenyBoth(await h.handle(readPayload(h, "tu-conflict-stamp", "tu-conflict-read")))
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("runs the admission check after role resolution and before config/tool-map loading", async () => {
+    const h = harness()
+    try {
+      // Role resolution comes first: an unstamped record with no canonical role
+      // is denied as such, not as an admission failure.
+      await seedUnstamped(h, { toolUseID: "tu-norole", subagentType: "janus-code-engineer-junior" })
+      const noRole = await h.handle(readPayload(h, "tu-norole", "tu-norole-read"))
+      expectDenyBoth(noRole)
+      expect(noRole.agent_message ?? "").toContain("no canonical role")
+
+      // A stamped session reaches the injected tool-map failure.
+      await writeCorrelation(
+        h.test.activeRoot,
+        h.test.projectID,
+        janusCorrelation(
+          {
+            toolUseID: "tu-stamped-map",
+            subagentType: "janus-code-engineer-junior",
+            workspace: h.test.workspace,
+            projectID: h.test.projectID,
+          },
+          { role: "code-engineer-junior", model: "glm-5.3-flash" },
+        ),
+      )
+      const stampedMap = await runGrokHookEvent(
+        readPayload(h, "tu-stamped-map", "tu-stamped-map-read"),
+        [],
+        h.options({
+          readToolMap: async () => {
+            throw new Error("tool map exploded")
+          },
+        }),
+      )
+      expect(stampedMap.agent_message ?? "").toContain("tool map exploded")
+
+      // Admission precedes loadConfig and readToolMap: neither failure can mask
+      // or reorder the admission denial.
+      await seedUnstamped(h, {
+        toolUseID: "tu-unstamped-map",
+        subagentType: "janus-code-engineer-junior",
+        role: "code-engineer-junior",
+      })
+      const unstampedMap = await runGrokHookEvent(
+        readPayload(h, "tu-unstamped-map", "tu-unstamped-map-read"),
+        [],
+        h.options({
+          readToolMap: async () => {
+            throw new Error("tool map exploded")
+          },
+        }),
+      )
+      expectDenyBoth(unstampedMap)
+      expect(unstampedMap.agent_message ?? "").toContain("admission")
+      expect(unstampedMap.agent_message ?? "").not.toContain("tool map exploded")
+
+      writeFileSync(join(h.test.configDir, "grok-build.jsonc"), "{ not json", "utf8")
+      const unstampedConfig = await h.handle(readPayload(h, "tu-unstamped-map", "tu-unstamped-config-read"))
+      expectDenyBoth(unstampedConfig)
+      expect(unstampedConfig.agent_message ?? "").toContain("admission")
+      expect(unstampedConfig.agent_message ?? "").not.toContain("internal hook error")
+
+      const stampedConfig = await h.handle(readPayload(h, "tu-stamped-map", "tu-stamped-config-read"))
+      expectDenyBoth(stampedConfig)
+      expect(stampedConfig.agent_message ?? "").toContain("internal hook error")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("denies any child Task launch from an unadmitted Janus parent (janus and foreign)", async () => {
+    const h = harness()
+    try {
+      // A preToolUse-only parent record is unstamped: subagentStart never passed.
+      expect(
+        (await h.handle(taskPre({ toolUseID: "tu-parent", subagentType: "janus-tech-lead", workspace: h.test.workspace })))
+          .permission,
+      ).toBe("allow")
+      for (const child of ["janus-code-engineer-junior", "general-purpose"]) {
+        const output = await h.handle(
+          insideTool({
+            parentToolCallID: "tu-parent",
+            toolUseID: `tu-child-${child}`,
+            toolName: "Task",
+            workspace: h.test.workspace,
+            toolInput: { subagent_type: child, prompt: "Do the bounded task." },
+            model: "glm-5.3",
+          }),
+        )
+        expectDenyBoth(output)
+        expect(output.agent_message ?? "").toContain("not admitted")
+        // No child correlation was written for the denied launch.
+        expect(await h.correlation(`tu-child-${child}`)).toBeUndefined()
+      }
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("still records and allows a foreign child of an admitted parent", async () => {
+    const h = harness()
+    try {
+      await runTechLeadChain(h)
+      const output = await h.handle(
+        insideTool({
+          parentToolCallID: "tu-tech",
+          toolUseID: "tu-foreign-child",
+          toolName: "Task",
+          workspace: h.test.workspace,
+          toolInput: { subagent_type: "general-purpose", prompt: "Research the docs." },
+          model: "glm-5.3",
+        }),
+      )
+      expect(output.permission).toBe("allow")
+      expect((await h.correlation("tu-foreign-child"))?.kind).toBe("foreign")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("allows a depth-0 foreign launch and a foreign child with no parent record alike", async () => {
+    const h = harness()
+    try {
+      // No parent_tool_call_id at all: a depth-0 launch and a foreign child in
+      // that same state share one allow path.
+      expect(
+        (
+          await h.handle(
+            taskPre({ toolUseID: "tu-foreign-depth0", subagentType: "general-purpose", workspace: h.test.workspace }),
+          )
+        ).permission,
+      ).toBe("allow")
+      expect((await h.correlation("tu-foreign-depth0"))?.kind).toBe("foreign")
+
+      expect(
+        (
+          await h.handle(
+            insideTool({
+              parentToolCallID: "tu-no-parent",
+              toolUseID: "tu-foreign-orphan",
+              toolName: "Task",
+              workspace: h.test.workspace,
+              toolInput: { subagent_type: "general-purpose", prompt: "Research the docs." },
+              model: "glm-5.3",
+            }),
+          )
+        ).permission,
+      ).toBe("allow")
+      expect((await h.correlation("tu-foreign-orphan"))?.kind).toBe("foreign")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("still allows a foreign child of an admitted parent when the correlation write throws", async () => {
+    const h = harness()
+    const projectDir = join(h.test.activeRoot, h.test.projectID)
+    try {
+      await runTechLeadChain(h)
+      chmodSync(projectDir, 0o500)
+      try {
+        const output = await h.handle(
+          insideTool({
+            parentToolCallID: "tu-tech",
+            toolUseID: "tu-foreign-write-throw",
+            toolName: "Task",
+            workspace: h.test.workspace,
+            toolInput: { subagent_type: "general-purpose", prompt: "Research the docs." },
+            model: "glm-5.3",
+          }),
+        )
+        // ctx.kind stays "foreign" until the parent is confirmed Janus-unstamped,
+        // so the exception face still ends allow.
+        expect(output.permission).toBe("allow")
+      } finally {
+        chmodSync(projectDir, 0o700)
+      }
+      expect(await h.correlation("tu-foreign-write-throw")).toBeUndefined()
+      const log = readFileSync(resolveGrokErrorLogPath(h.test.env), "utf8")
+      expect(log).toContain("event=preToolUse")
+    } finally {
+      try {
+        chmodSync(projectDir, 0o700)
+      } catch {
+        // Not created / already gone.
+      }
+      h.test.cleanup()
+    }
+  })
+})
+
+describe("hook runner — journal admission gates", () => {
+  const engineerStop = (
+    h: Harness,
+    toolUseID: string,
+    agentID: string,
+    options: { readonly withToolUseID?: boolean } = {},
+  ): Record<string, unknown> => {
+    const payload = agentStop({
+      subagentType: "janus-code-engineer-junior",
+      subagentID: `sa-${toolUseID}`,
+      childConversationID: agentID,
+      workspace: h.test.workspace,
+      model: "glm-5.3-flash",
+    })
+    return options.withToolUseID === true ? { ...payload, tool_use_id: toolUseID } : payload
+  }
+
+  const engineerPost = (h: Harness, toolUseID: string, agentID: string, resume?: string): Record<string, unknown> =>
+    taskPost({
+      toolUseID,
+      subagentType: "janus-code-engineer-junior",
+      workspace: h.test.workspace,
+      agentID,
+      ...(resume !== undefined ? { resume } : {}),
+    })
+
+  const launchAdmittedEngineer = async (h: Harness, toolUseID: string, resume?: string): Promise<void> => {
+    expect(
+      (
+        await h.handle(
+          taskPre({
+            toolUseID,
+            subagentType: "janus-code-engineer-junior",
+            workspace: h.test.workspace,
+            ...(resume !== undefined ? { resume } : {}),
+          }),
+        )
+      ).permission,
+    ).toBe("allow")
+    expect(
+      (
+        await h.handle(
+          agentStart({
+            toolCallID: toolUseID,
+            subagentType: "janus-code-engineer-junior",
+            workspace: h.test.workspace,
+            model: "glm-5.3-flash",
+          }),
+        )
+      ).permission,
+    ).toBe("allow")
+  }
+
+  const assertNoSpecs = (h: Harness, jobIDs: readonly string[]): void => {
+    for (const jobID of jobIDs) expect(existsSync(h.journalFile(jobID))).toBe(false)
+  }
+
+  it("records an admitted fresh launch in both event orders and cleans the correlation", async () => {
+    for (const order of ["stop-first", "post-first"] as const) {
+      const h = harness()
+      try {
+        await launchAdmittedEngineer(h, "tu-order")
+        let post: GrokHookOutput
+        if (order === "stop-first") {
+          expect((await h.handle(engineerStop(h, "tu-order", "agent-order"))).permission).toBe("allow")
+          post = await h.handle(engineerPost(h, "tu-order", "agent-order"))
+        } else {
+          post = await h.handle(engineerPost(h, "tu-order", "agent-order"))
+          expect((await h.handle(engineerStop(h, "tu-order", "agent-order"))).permission).toBe("allow")
+        }
+        const specs = jobSpecsOf(readFileSync(h.journalFile("agent-order"), "utf8"))
+        expect(specs).toHaveLength(1)
+        expect(specs[0]?.role).toBe("code-engineer-junior")
+        expect(post.permission).toBe("allow")
+        if (order === "stop-first") {
+          // Legitimate absence after an admitted stop: already recorded, never
+          // a discard advisory.
+          expect(post.additional_context ?? "").toContain("already recorded")
+          expect(post.additional_context ?? "").not.toContain("DISCARD")
+        }
+        expect(await h.correlation("tu-order")).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    }
+  })
+
+  it("rescues a stop-side persistence failure through postToolUse", async () => {
+    const h = harness()
+    const projectDir = join(h.test.journalRoot, h.test.projectID)
+    try {
+      await launchAdmittedEngineer(h, "tu-rescue")
+      mkdirSync(h.test.journalRoot, { recursive: true })
+      writeFileSync(projectDir, "not a directory", "utf8")
+      const stop = await h.handle(engineerStop(h, "tu-rescue", "agent-rescue"))
+      expect(stop.permission).toBe("allow")
+      expect(stop.additional_context ?? "").toContain("WARNING")
+      // The failed stop keeps the admitted record so postToolUse can rescue it.
+      expect((await h.correlation("tu-rescue"))?.admitted).toBe(true)
+
+      rmSync(projectDir, { recursive: true, force: true })
+      const post = await h.handle(engineerPost(h, "tu-rescue", "agent-rescue"))
+      expect(post.permission).toBe("allow")
+      expect(post.additional_context ?? "").toContain("[janus-journal]")
+      expect(jobSpecsOf(readFileSync(h.journalFile("agent-rescue"), "utf8"))).toHaveLength(1)
+      // postToolUse never deletes; the admitted stop now persists and cleans up.
+      expect((await h.correlation("tu-rescue"))?.admitted).toBe(true)
+      expect((await h.handle(engineerStop(h, "tu-rescue", "agent-rescue"))).permission).toBe("allow")
+      expect(await h.correlation("tu-rescue")).toBeUndefined()
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("skips an unstamped completion and keeps its record in both event orders", async () => {
+    for (const order of ["stop-first", "post-first"] as const) {
+      const h = harness()
+      try {
+        await persistJobSpec(h.store, {
+          env: h.test.env,
+          jobID: "ce-glm",
+          directory: h.test.workspace,
+          spec: buildGrokJobSpec({
+            jobID: "ce-glm",
+            role: "code-engineer-senior",
+            agentName: "janus-code-engineer-senior",
+            model: "glm-5.3-flash",
+            prompt: "",
+            parentID: "ce-glm",
+            directory: h.test.workspace,
+            createdAt: 1,
+          }),
+        })
+        expect(
+          (
+            await h.handle(
+              taskPre({
+                toolUseID: "tu-guard",
+                subagentType: "janus-code-reviewer-senior",
+                workspace: h.test.workspace,
+                prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-glm]\nReview.",
+                model: "glm-5.3",
+              }),
+            )
+          ).permission,
+        ).toBe("allow")
+        expectDenyBoth(
+          await h.handle(
+            agentStart({
+              toolCallID: "tu-guard",
+              subagentType: "janus-code-reviewer-senior",
+              workspace: h.test.workspace,
+              model: "glm-5.3",
+            }),
+          ),
+        )
+        const stop = agentStop({
+          subagentType: "janus-code-reviewer-senior",
+          subagentID: "sa-tu-guard",
+          childConversationID: "agent-guard",
+          workspace: h.test.workspace,
+          model: "glm-5.3",
+        })
+        const post = taskPost({
+          toolUseID: "tu-guard",
+          subagentType: "janus-code-reviewer-senior",
+          workspace: h.test.workspace,
+          agentID: "agent-guard",
+        })
+        let stopOutcome: GrokHookOutput
+        let postOutcome: GrokHookOutput
+        if (order === "stop-first") {
+          stopOutcome = await h.handle(stop)
+          postOutcome = await h.handle(post)
+        } else {
+          postOutcome = await h.handle(post)
+          stopOutcome = await h.handle(stop)
+        }
+        expect(stopOutcome.permission).toBe("allow")
+        expect(stopOutcome.additional_context ?? "").toContain("not admitted")
+        expect(postOutcome.permission).toBe("allow")
+        expect(postOutcome.additional_context ?? "").toContain("not admitted")
+        assertNoSpecs(h, ["agent-guard"])
+        // The unstamped record survives both orders: only the 24h sweep reclaims it.
+        expect((await h.correlation("tu-guard"))?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    }
+  })
+
+  it("skips a pin-denied completion in both event orders (record present without subagent_id)", async () => {
+    for (const order of ["stop-first", "post-first"] as const) {
+      const h = harness()
+      try {
+        expect(
+          (
+            await h.handle(
+              taskPre({
+                toolUseID: "tu-pin-deny",
+                subagentType: "janus-code-engineer-junior",
+                workspace: h.test.workspace,
+              }),
+            )
+          ).permission,
+        ).toBe("allow")
+        expectDenyBoth(
+          await h.handle(
+            agentStart({
+              toolCallID: "tu-pin-deny",
+              subagentType: "janus-code-engineer-junior",
+              workspace: h.test.workspace,
+              model: "auto",
+            }),
+          ),
+        )
+        const record = await h.correlation("tu-pin-deny")
+        expect(record?.admitted).toBeUndefined()
+        expect(record?.subagent_id).toBeUndefined()
+
+        const stop = engineerStop(h, "tu-pin-deny", "agent-pin-deny")
+        const post = engineerPost(h, "tu-pin-deny", "agent-pin-deny")
+        if (order === "stop-first") {
+          expect((await h.handle(stop)).permission).toBe("allow")
+          expect((await h.handle(post)).permission).toBe("allow")
+        } else {
+          expect((await h.handle(post)).permission).toBe("allow")
+          expect((await h.handle(stop)).permission).toBe("allow")
+        }
+        assertNoSpecs(h, ["agent-pin-deny", sha256Hex("tu-pin-deny")])
+        expect((await h.correlation("tu-pin-deny"))?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    }
+  })
+
+  it("treats a fully absent correlation as an unadmitted completion", async () => {
+    const h = harness()
+    try {
+      const stop = await h.handle(engineerStop(h, "tu-absent", "agent-absent"))
+      expect(stop.permission).toBe("allow")
+      expect(stop.additional_context ?? "").toContain("no launch correlation")
+
+      const post = await h.handle(engineerPost(h, "tu-absent", "agent-absent"))
+      expect(post.permission).toBe("allow")
+      expect(post.additional_context ?? "").toContain("DISCARD")
+      expect(post.additional_context ?? "").not.toContain("already recorded")
+      assertNoSpecs(h, ["agent-absent"])
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("does not claim an already-recorded job for a never-admitted resume reporting a recorded root", async () => {
+    const h = harness()
+    try {
+      await seedEngineerRoot(h, "agent-root")
+      // The launch was refused at preToolUse (missing root), so no correlation
+      // exists: the completion key must come from the resume's tool_use_id.
+      expectDenyBoth(
+        await h.handle(
+          taskPre({
+            toolUseID: "tu-never",
+            subagentType: "janus-code-engineer-junior",
+            workspace: h.test.workspace,
+            resume: "agent-missing",
+          }),
+        ),
+      )
+      expect(await h.correlation("tu-never")).toBeUndefined()
+
+      const post = await h.handle(engineerPost(h, "tu-never", "agent-root", "agent-root"))
+      expect(post.permission).toBe("allow")
+      expect(post.additional_context ?? "").toContain("DISCARD")
+      expect(post.additional_context ?? "").not.toContain("already recorded")
+      assertNoSpecs(h, [sha256Hex("tu-never")])
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("treats a journal read error as not found and never claims already recorded", async () => {
+    const h = harness()
+    try {
+      const broken = {
+        read: async () => ({ ok: false, error: "journal exploded" }),
+      } as unknown as JournalStore
+      const post = await runGrokHookEvent(
+        engineerPost(h, "tu-readerr", "agent-readerr"),
+        [],
+        h.options({ journal: broken }),
+      )
+      expect(post.permission).toBe("allow")
+      expect(post.additional_context ?? "").toContain("DISCARD")
+      expect(post.additional_context ?? "").not.toContain("already recorded")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("keeps the record and warns when the stop persist was not attempted", async () => {
+    const h = harness()
+    try {
+      // Missing child_conversation_id: nothing to key the completion by.
+      await writeCorrelation(
+        h.test.activeRoot,
+        h.test.projectID,
+        janusCorrelation(
+          {
+            toolUseID: "tu-nochild",
+            subagentType: "janus-code-engineer-junior",
+            workspace: h.test.workspace,
+            projectID: h.test.projectID,
+          },
+          { subagent_id: "sa-tu-nochild", role: "code-engineer-junior", model: "glm-5.3-flash" },
+        ),
+      )
+      const noChild = agentStop({
+        subagentType: "janus-code-engineer-junior",
+        subagentID: "sa-tu-nochild",
+        childConversationID: "agent-nochild",
+        workspace: h.test.workspace,
+        model: "glm-5.3-flash",
+      })
+      delete noChild.child_conversation_id
+      const noChildOutcome = await h.handle(noChild)
+      expect(noChildOutcome.permission).toBe("allow")
+      expect(noChildOutcome.additional_context ?? "").toContain("WARNING")
+      expect(noChildOutcome.additional_context ?? "").toContain("not recorded")
+      expect((await h.correlation("tu-nochild"))?.admitted).toBe(true)
+
+      // Missing role: the correlation cannot key a completion either.
+      await writeCorrelation(
+        h.test.activeRoot,
+        h.test.projectID,
+        janusCorrelation(
+          {
+            toolUseID: "tu-norole-stop",
+            subagentType: "janus-code-engineer-junior",
+            workspace: h.test.workspace,
+            projectID: h.test.projectID,
+          },
+          { subagent_id: "sa-tu-norole-stop", model: "glm-5.3-flash" },
+        ),
+      )
+      const noRole = await h.handle(
+        agentStop({
+          subagentType: "janus-code-engineer-junior",
+          subagentID: "sa-tu-norole-stop",
+          childConversationID: "agent-norole",
+          workspace: h.test.workspace,
+          model: "glm-5.3-flash",
+        }),
+      )
+      expect(noRole.permission).toBe("allow")
+      expect(noRole.additional_context ?? "").toContain("WARNING")
+      expect((await h.correlation("tu-norole-stop"))?.admitted).toBe(true)
+      assertNoSpecs(h, ["agent-norole"])
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("writes no continuation spec for a denied resume and keeps its hold for the 24h reclaim", async () => {
+    for (const order of ["stop-first", "post-first"] as const) {
+      const h = harness()
+      try {
+        await seedEngineerRoot(h, "agent-denied")
+        expect(
+          (
+            await h.handle(
+              taskPre({
+                toolUseID: "tu-denied-resume",
+                subagentType: "janus-code-engineer-junior",
+                workspace: h.test.workspace,
+                resume: "agent-denied",
+              }),
+            )
+          ).permission,
+        ).toBe("allow")
+        // Resume model drift denies at subagentStart: the session never admits.
+        expectDenyBoth(
+          await h.handle(
+            agentStart({
+              toolCallID: "tu-denied-resume",
+              subagentType: "janus-code-engineer-junior",
+              workspace: h.test.workspace,
+              model: "glm-5.3",
+            }),
+          ),
+        )
+        const stop = engineerStop(h, "tu-denied-resume", "agent-denied")
+        const post = engineerPost(h, "tu-denied-resume", "agent-denied", "agent-denied")
+        if (order === "stop-first") {
+          expect((await h.handle(stop)).permission).toBe("allow")
+          expect((await h.handle(post)).permission).toBe("allow")
+        } else {
+          expect((await h.handle(post)).permission).toBe("allow")
+          expect((await h.handle(stop)).permission).toBe("allow")
+        }
+        assertNoSpecs(h, [sha256Hex("tu-denied-resume")])
+        // The pre-launch hold stays; the existing 24h hold reclaim releases it.
+        expect(readdirSync(join(h.test.journalRoot, h.test.projectID, "holds"))).toHaveLength(1)
+      } finally {
+        h.test.cleanup()
+      }
     }
   })
 })
@@ -1614,6 +2433,21 @@ describe("hook runner — exception injection (fail-closed matrix)", () => {
       )
       expectDenyBoth(output)
       expect(output.agent_message ?? "").toContain("internal hook error")
+      // The throw happened after the pre-guard write-back, so the record exists
+      // but is unstamped: the session is tool-dead.
+      expect((await h.correlation("tu-x"))?.admitted).toBeUndefined()
+      const dead = await h.handle(
+        insideTool({
+          parentToolCallID: "tu-x",
+          toolUseID: "tu-x-read",
+          toolName: "Read",
+          workspace: h.test.workspace,
+          toolInput: { file_path: join(h.test.workspace, "src", "a.ts") },
+          model: "claude-sonnet-5-5",
+        }),
+      )
+      expectDenyBoth(dead)
+      expect(dead.agent_message ?? "").toContain("admission")
     } finally {
       h.test.cleanup()
     }
@@ -1622,17 +2456,19 @@ describe("hook runner — exception injection (fail-closed matrix)", () => {
   it("denies an inside-subagent call when the config or tool map throws", async () => {
     const h = harness()
     try {
-      await writeCorrelation(h.test.activeRoot, h.test.projectID, {
-        v: 1,
-        kind: "janus",
-        tool_use_id: "tu-throw",
-        subagent_type: "janus-code-engineer-junior",
-        project_id: h.test.projectID,
-        workspace: h.test.workspace,
-        created_at: NOW,
-        role: "code-engineer-junior",
-        model: "glm-5.3-flash",
-      } satisfies CorrelationRecord)
+      await writeCorrelation(
+        h.test.activeRoot,
+        h.test.projectID,
+        janusCorrelation(
+          {
+            toolUseID: "tu-throw",
+            subagentType: "janus-code-engineer-junior",
+            workspace: h.test.workspace,
+            projectID: h.test.projectID,
+          },
+          { role: "code-engineer-junior", model: "glm-5.3-flash" },
+        ),
+      )
       const payload = insideTool({
         parentToolCallID: "tu-throw",
         toolUseID: "tu-throw-read",
@@ -1640,16 +2476,17 @@ describe("hook runner — exception injection (fail-closed matrix)", () => {
         workspace: h.test.workspace,
         toolInput: { file_path: join(h.test.workspace, "src", "a.ts") },
       })
-      expectDenyBoth(
-        await runGrokHookEvent(payload, [], {
-          env: h.test.env,
-          now: () => NOW,
-          journal: h.store,
-          readToolMap: async () => {
-            throw new Error("tool map exploded")
-          },
-        }),
-      )
+      const output = await runGrokHookEvent(payload, [], {
+        env: h.test.env,
+        now: () => NOW,
+        journal: h.store,
+        readToolMap: async () => {
+          throw new Error("tool map exploded")
+        },
+      })
+      expectDenyBoth(output)
+      // The stamped fixture reaches the injected tool-map failure.
+      expect(output.agent_message ?? "").toContain("tool map exploded")
     } finally {
       h.test.cleanup()
     }

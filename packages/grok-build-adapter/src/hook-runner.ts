@@ -5,17 +5,21 @@
  * the event is read from the payload's `hook_event_name` (or an explicit
  * `--event` argv flag) and the flow is:
  *
- * - `subagentStart` (`^janus-.*`, `failClosed: true`): non-fatal state dirs,
+ * - `subagentStart` (`janus-*` glob, `failClosed: true`): non-fatal state dirs,
  *   pinned/mapped model enforcement, resume drift rejection, the review-seat
- *   guard over `journal-grok/`, and a `kind: "janus"` correlation file;
+ *   guard over `journal-grok/`, and a `kind: "janus"` correlation file. The
+ *   pre-guard write-back never carries the admission stamp; `admitted: true` is
+ *   written only after every deny and throw point above has passed.
  *   `--foreign-only` (the unmatched entry) deterministically skips `janus-*`
  *   and records `kind: "foreign"`.
  * - `preToolUse(Task)`: canonical role, explicit caller identity, the
- *   direct-probe allow-list, the caller DAG, the anchored line-1 dispatch
- *   header (fresh and resume), the advisory `janus-tech-lead` transcript
- *   watermark, and the launch correlation file.
+ *   direct-probe allow-list, the caller DAG, the parent's admission stamp, the
+ *   anchored line-1 dispatch header (fresh and resume), the advisory
+ *   `janus-tech-lead` transcript watermark, and the launch correlation file.
  * - inside-subagent `preToolUse`: `kind: "foreign"` passes untouched;
- *   `kind: "janus"` runs `evaluateRoleCapability` through the runtime
+ *   `kind: "janus"` without the admission stamp denies every tool call (the
+ *   host ignores a `subagentStart` deny, so the stamp is the sole admission
+ *   evidence); a stamped seat runs `evaluateRoleCapability` through the runtime
  *   `grok-tool-map.json`, with the Grok privileged-path ctx and a fail-closed
  *   deny on the tool-map error state. A missing correlation denies only while
  *   a live Janus correlation exists (accepted limit, see design C6(4)).
@@ -24,7 +28,10 @@
  *   mtime refresh + continuation spec, a proven-or-refused hold release (a
  *   refused release reaches the caller and keeps every hold), an
  *   `additional_context` receipt with the core-hash skew advisory, correlation
- *   cleanup, and the hourly sweep.
+ *   cleanup, and the hourly sweep. Only an admitted session is recorded: an
+ *   unstamped or absent correlation never persists a completion, and a Janus
+ *   record is deleted only after a successful persist (the 24h active sweep
+ *   reclaims the rest).
  *
  * The whole body is wrapped in one `try/catch` (design C6(1)): an internal
  * exception denies Janus-correlated / uncorrelated-subagent / unparseable
@@ -371,29 +378,28 @@ async function handleSubagentStart(
     }
   }
 
-  await recordCorrelation({
-    activeRoot,
-    projectID,
-    record: {
-      v: 1,
-      kind: "janus",
-      tool_use_id: toolUseID,
-      subagent_type: subagentType,
-      project_id: projectID,
-      workspace: directory,
-      created_at: existing?.created_at ?? deps.now,
-      role,
-      ...(text(payload, "subagent_id") !== undefined ? { subagent_id: text(payload, "subagent_id") } : {}),
-      ...(existing?.caller !== undefined ? { caller: existing.caller } : { caller: ctx.insideSubagent ? "subagent" : "depth-0-user" }),
-      ...(existing?.caller_model !== undefined ? { caller_model: existing.caller_model } : {}),
-      ...(models.authoritative !== undefined ? { model: models.authoritative } : {}),
-      ...(existing?.resume_agent_id !== undefined ? { resume_agent_id: existing.resume_agent_id } : {}),
-      ...(existing?.dispatch !== undefined ? { dispatch: existing.dispatch } : {}),
-      ...(existing?.prompt !== undefined ? { prompt: existing.prompt } : {}),
-      ...(existing?.transcript_path !== undefined ? { transcript_path: existing.transcript_path } : {}),
-      ...(existing?.core_hash !== undefined ? { core_hash: existing.core_hash } : {}),
-    },
-  })
+  const record: CorrelationRecord = {
+    v: 1,
+    kind: "janus",
+    tool_use_id: toolUseID,
+    subagent_type: subagentType,
+    project_id: projectID,
+    workspace: directory,
+    created_at: existing?.created_at ?? deps.now,
+    role,
+    ...(text(payload, "subagent_id") !== undefined ? { subagent_id: text(payload, "subagent_id") } : {}),
+    ...(existing?.caller !== undefined ? { caller: existing.caller } : { caller: ctx.insideSubagent ? "subagent" : "depth-0-user" }),
+    ...(existing?.caller_model !== undefined ? { caller_model: existing.caller_model } : {}),
+    ...(models.authoritative !== undefined ? { model: models.authoritative } : {}),
+    ...(existing?.resume_agent_id !== undefined ? { resume_agent_id: existing.resume_agent_id } : {}),
+    ...(existing?.dispatch !== undefined ? { dispatch: existing.dispatch } : {}),
+    ...(existing?.prompt !== undefined ? { prompt: existing.prompt } : {}),
+    ...(existing?.transcript_path !== undefined ? { transcript_path: existing.transcript_path } : {}),
+    ...(existing?.core_hash !== undefined ? { core_hash: existing.core_hash } : {}),
+  }
+  // The pre-guard write-back never carries the admission stamp: the record must
+  // exist for the guard reads below, but the session is not admitted yet.
+  await recordCorrelation({ activeRoot, projectID, record })
 
   const header = existing?.dispatch
   if (isReviewSeat(role) && header === undefined) {
@@ -420,6 +426,10 @@ async function handleSubagentStart(
     },
   )
   if (!guard.ok) return deny(guard.message, "adjust the reviewer/author model or the dispatch header and retry")
+  // Admission: every deny and throw point above has passed, so the session may
+  // use tools. This second write is the sole admission evidence — a session the
+  // host still runs after a denied launch stays unstamped and tool-dead.
+  await recordCorrelation({ activeRoot, projectID, record: { ...record, admitted: true } })
   return allow()
 }
 
@@ -454,8 +464,26 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   const toolUseID = text(payload, "tool_use_id")
   if (toolUseID === undefined) return deny("Task payload carries no tool_use_id")
 
-  if (!subagentType.startsWith("janus-")) {
-    ctx.kind = "foreign"
+  const foreignChild = !subagentType.startsWith("janus-")
+  // A foreign child resolves its kind before the parent is read: an internal
+  // failure on this path must still end allow (the exception face).
+  if (foreignChild) ctx.kind = "foreign"
+
+  // Admission gate: an unadmitted Janus parent is tool-dead, so it must not
+  // route work through ANY child — janus or foreign.
+  const parentToolCallID = text(payload, "parent_tool_call_id")
+  const parent =
+    ctx.insideSubagent && parentToolCallID !== undefined
+      ? await readCorrelation(activeRoot, projectID, parentToolCallID)
+      : undefined
+  if (parent !== undefined && parent.kind === "janus" && parent.admitted !== true) {
+    return deny(
+      `the parent ${parent.subagent_type} session is not admitted; an unadmitted Janus session cannot launch ${subagentType}`,
+      "restart the parent dispatch so the subagentStart guard stamps its admission",
+    )
+  }
+
+  if (foreignChild) {
     await recordCorrelation({
       activeRoot,
       projectID,
@@ -488,9 +516,7 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   let caller = "depth-0-user"
   let callerModel = text(payload, "model")
   if (ctx.insideSubagent) {
-    const parentToolCallID = text(payload, "parent_tool_call_id")
     if (parentToolCallID === undefined) return deny("subagent Task call carries no parent_tool_call_id")
-    const parent = await readCorrelation(activeRoot, projectID, parentToolCallID)
     if (parent === undefined) {
       return deny(
         "uncorrelated subagent dispatch: the parent Task correlation file is missing",
@@ -618,6 +644,16 @@ async function handleInsideSubagentTool(
   ctx.kind = "janus"
   const role = correlation.role
   if (role === undefined) return deny("the Janus launch correlation carries no canonical role")
+  // The host ignores a subagentStart deny, so the stamp is the sole admission
+  // evidence: an unstamped Janus correlation denies every tool call. The check
+  // runs after role/correlation resolution and before config/tool-map loading so
+  // neither failure can mask or reorder the admission denial.
+  if (correlation.admitted !== true) {
+    return deny(
+      `admission failed: the ${role} launch correlation carries no admission stamp; the host ignored the subagentStart decision, so every tool call is denied`,
+      "restart the dispatch so the subagentStart guard stamps admission, or return the task to the primary caller",
+    )
+  }
 
   const config = await loadConfig(deps)
   let mapState: GrokToolMapState
@@ -783,6 +819,48 @@ function persistAdvisory(result: PersistResult | undefined): string | undefined 
   return undefined
 }
 
+/**
+ * The postToolUse receipt for a completion whose launch record is gone. The
+ * journal is the only evidence left, and the key must come from `tool_input`
+ * alone: a resume's continuation lives under `sha256(tool_use_id)` (never the
+ * root `agentId`, which would make a never-admitted resume look recorded), and
+ * a fresh launch lives under its `agentId`.
+ */
+async function absentCompletionAdvisory(
+  deps: ResolvedDeps,
+  input: {
+    readonly directory: string
+    readonly projectID: string
+    readonly payload: Payload
+    readonly toolInput: Payload
+    readonly toolUseID: string | undefined
+  },
+): Promise<string> {
+  const resumeAgentID = text(input.toolInput, "resume")
+  const agentID = extractAgentId(input.payload)
+  const jobID =
+    resumeAgentID !== undefined
+      ? input.toolUseID === undefined
+        ? undefined
+        : sha256Hex(input.toolUseID)
+      : agentID
+  if (jobID !== undefined) {
+    let read: Awaited<ReturnType<typeof readJobSpec>>
+    try {
+      read = await readJobSpec(deps.journal, { jobID, directory: input.directory })
+    } catch (error) {
+      read = { error: error instanceof Error ? error.message : String(error) }
+    }
+    if (read.error === undefined && read.spec !== undefined) {
+      return `[janus-journal] already recorded ${read.spec.role} job ${jobID} in journal-grok/${input.projectID}`
+    }
+  }
+  return (
+    "[janus-admission] no recorded job matches this completion and no launch correlation exists — " +
+    "DISCARD the unadmitted result; a tool-dead session's reply is not evidence"
+  )
+}
+
 async function handlePostToolUse(ctx: EventContext, deps: ResolvedDeps): Promise<GrokHookOutput> {
   const payload = ctx.payload
   if (payload === undefined) throw new Error("postToolUse payload missing")
@@ -802,15 +880,28 @@ async function handlePostToolUse(ctx: EventContext, deps: ResolvedDeps): Promise
   }
 
   const subagentType = correlation?.subagent_type ?? text(toolInput, "subagent_type")
-  if (isJanusType(subagentType) || correlation?.kind === "janus") ctx.kind = "janus"
+  if (!isJanusType(subagentType) && correlation?.kind !== "janus") return allow()
+  ctx.kind = "janus"
+
+  if (correlation === undefined) {
+    return allow(await absentCompletionAdvisory(deps, { directory, projectID, payload, toolInput, toolUseID }))
+  }
+  if (correlation.admitted !== true) {
+    // A tool-dead session can still return plain text: never record its
+    // completion, and tell the caller to discard it.
+    return allow(
+      "[janus-admission] the launch correlation is not admitted; the completion was not recorded — " +
+        "DISCARD the unadmitted result",
+    )
+  }
 
   const agentID = extractAgentId(payload)
-  const role = correlation?.role ?? (subagentType === undefined ? undefined : canonicalRole(subagentType))
+  const role = correlation.role ?? (subagentType === undefined ? undefined : canonicalRole(subagentType))
   if (agentID === undefined || role === undefined) {
     return allow() // postToolUse cannot block; a missing id is not a guard condition.
   }
 
-  const resumeAgentID = correlation?.resume_agent_id ?? text(toolInput, "resume")
+  const resumeAgentID = correlation.resume_agent_id ?? text(toolInput, "resume")
   const completion = await persistCompletion({
     deps,
     directory,
@@ -818,9 +909,9 @@ async function handlePostToolUse(ctx: EventContext, deps: ResolvedDeps): Promise
     agentID,
     role,
     agentName: subagentType ?? role,
-    model: correlation?.model ?? text(payload, "model"),
-    prompt: correlation?.prompt ?? text(toolInput, "prompt") ?? "",
-    header: correlation?.dispatch,
+    model: correlation.model ?? text(payload, "model"),
+    prompt: correlation.prompt ?? text(toolInput, "prompt") ?? "",
+    header: correlation.dispatch,
     resumeAgentID,
     toolUseID,
   })
@@ -850,43 +941,74 @@ async function handleSubagentStop(ctx: EventContext, deps: ResolvedDeps): Promis
   const foreign = subagentType !== undefined && !subagentType.startsWith("janus-")
 
   let advisory: string | undefined
+  let persistAttempted = false
+  let persistFailed = false
   if (foreign) {
     ctx.kind = "foreign"
   } else {
     ctx.kind = "janus"
-    const role = correlation?.role ?? (subagentType === undefined ? undefined : canonicalRole(subagentType))
-    const agentID = text(payload, "child_conversation_id")
-    if (role !== undefined && agentID !== undefined) {
-      const completion = await persistCompletion({
-        deps,
-        directory,
-        projectID,
-        agentID,
-        role,
-        agentName: subagentType ?? role,
-        model: correlation?.model ?? text(payload, "model"),
-        prompt: correlation?.prompt ?? "",
-        header: correlation?.dispatch,
-        resumeAgentID: correlation?.resume_agent_id,
-        toolUseID: correlation?.tool_use_id ?? toolUseID,
-      })
-      // Mirror the postToolUse surface: this stop-path write is the backup for a
-      // dropped postToolUse, so its receipt and any persistence warning (plus a
-      // mid-run core-hash skew) must reach the caller rather than disappear.
-      const skew = await coreHashSkewAdvisory(correlation, deps)
-      const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew].filter(
-        (part): part is string => part !== undefined && part.length > 0,
-      )
-      advisory = parts.length === 0 ? undefined : parts.join(" ")
+    if (correlation === undefined) {
+      // No admitted launch evidence: never persist a completion for it. This is
+      // the pin-denied shape — subagentStart denied before the write-back, so
+      // the record carries no subagent_id and this payload has no tool_use_id.
+      advisory =
+        "[janus-admission] no launch correlation matches this session; the completion was not recorded in journal-grok/"
+    } else if (correlation.admitted !== true) {
+      advisory =
+        "[janus-admission] the launch correlation is not admitted; the completion was not recorded in journal-grok/"
+    } else {
+      const role = correlation.role
+      const agentID = text(payload, "child_conversation_id")
+      if (role !== undefined && agentID !== undefined) {
+        persistAttempted = true
+        const completion = await persistCompletion({
+          deps,
+          directory,
+          projectID,
+          agentID,
+          role,
+          agentName: subagentType ?? role,
+          model: correlation.model ?? text(payload, "model"),
+          prompt: correlation.prompt ?? "",
+          header: correlation.dispatch,
+          resumeAgentID: correlation.resume_agent_id,
+          toolUseID: correlation.tool_use_id ?? toolUseID,
+        })
+        persistFailed = completion.result?.status === "error"
+        // Mirror the postToolUse surface: this stop-path write is the backup for a
+        // dropped postToolUse, so its receipt and any persistence warning (plus a
+        // mid-run core-hash skew) must reach the caller rather than disappear.
+        const skew = await coreHashSkewAdvisory(correlation, deps)
+        const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew].filter(
+          (part): part is string => part !== undefined && part.length > 0,
+        )
+        advisory = parts.length === 0 ? undefined : parts.join(" ")
+      } else {
+        // No persist was attempted: keep the admitted record so postToolUse can
+        // rescue the completion from the Task payload.
+        advisory =
+          "[janus-journal] WARNING: completion not recorded (" +
+          (role === undefined ? "the correlation carries no canonical role" : "the payload carries no child_conversation_id") +
+          "); the admitted launch correlation is kept so postToolUse can record it"
+      }
     }
   }
 
+  // Deletion: foreign records keep their cleanup semantics; a Janus record is
+  // removed only after its admission stamp and a successful persist. An
+  // unstamped record is never deleted here (a kind-blind skip would orphan every
+  // foreign record); the 24h active sweep reclaims unstamped and kept records.
+  const janusDeletable =
+    correlation?.kind === "janus" && correlation.admitted === true && persistAttempted && !persistFailed
   for (const record of await listCorrelations(activeRoot, projectID)) {
-    if (subagentID !== undefined && record.subagent_id === subagentID) {
+    if (subagentID === undefined || record.subagent_id !== subagentID) continue
+    if (record.kind === "foreign" || janusDeletable) {
       await removeCorrelation(activeRoot, projectID, record.tool_use_id)
     }
   }
-  if (correlation !== undefined) await removeCorrelation(activeRoot, projectID, correlation.tool_use_id)
+  if (correlation !== undefined && (correlation.kind === "foreign" || janusDeletable)) {
+    await removeCorrelation(activeRoot, projectID, correlation.tool_use_id)
+  }
 
   try {
     await deps.runSweep({ env: deps.env, now: deps.now })

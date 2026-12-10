@@ -775,20 +775,20 @@ function memoryEntryOwnedBy(record: MergeTargetProvenance | undefined, entry: un
  * The per-event hook policy of design C6 (Two-Way, regenerated on every sync;
  * `timeout` in seconds):
  *
- * - `subagentStart`: `^janus-.*` entry (`failClosed: true`, 15s) plus an
+ * - `subagentStart`: `janus-*` glob entry (`failClosed: true`, 15s) plus an
  *   unmatched `--foreign-only` entry (`failClosed: false`, 5s) that skips
  *   `janus-*` deterministically and records foreign launches;
  * - `preToolUse`: `Task` (15s) plus the general inside-subagent guard (10s),
  *   both `failClosed: false`;
  * - `postToolUse`: `Task` (15s);
- * - `subagentStop`: `^janus-.*` (15s).
+ * - `subagentStop`: `janus-*` glob (15s).
  */
 export function buildGrokHookEntries(ctx: Pick<GrokExportContext, "bunPath" | "installRoot">): Record<string, HookEntry[]> {
   const runner = `${shellQuote(ctx.bunPath)} ${shellQuote(join(ctx.installRoot, "dist", GROK_HOOK_RUNNER_FILE))}`
   const command = (event: string, extra = ""): string => `${runner} --event ${event}${extra}`
   return {
     subagentStart: [
-      { command: command("subagentStart"), matcher: "^janus-.*", failClosed: true, timeout: 15 },
+      { command: command("subagentStart"), matcher: "janus-*", failClosed: true, timeout: 15 },
       { command: command("subagentStart", " --foreign-only"), failClosed: false, timeout: 5 },
     ],
     preToolUse: [
@@ -796,7 +796,7 @@ export function buildGrokHookEntries(ctx: Pick<GrokExportContext, "bunPath" | "i
       { command: command("preToolUse"), failClosed: false, timeout: 10 },
     ],
     postToolUse: [{ command: command("postToolUse"), matcher: "Task", timeout: 15 }],
-    subagentStop: [{ command: command("subagentStop"), matcher: "^janus-.*", timeout: 15 }],
+    subagentStop: [{ command: command("subagentStop"), matcher: "janus-*", timeout: 15 }],
   }
 }
 

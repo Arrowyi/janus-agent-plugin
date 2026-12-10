@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { join, relative } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
@@ -116,6 +117,21 @@ function seedForeign(cursorDir: string): void {
 
 function readJson(path: string): Record<string, unknown> {
   return JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+}
+
+/** The same canonical hash the exporter records for a hook entry (sorted-key JSON, sha256). */
+function canonicalEntryHash(value: unknown): string {
+  const canonical = (input: unknown): string => {
+    if (Array.isArray(input)) return `[${input.map(canonical).join(",")}]`
+    if (typeof input === "object" && input !== null) {
+      return `{${Object.keys(input as object)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${canonical((input as Record<string, unknown>)[key])}`)
+        .join(",")}}`
+    }
+    return JSON.stringify(input) ?? "null"
+  }
+  return createHash("sha256").update(canonical(value), "utf8").digest("hex")
 }
 
 describe("exportGrok — exported surface", () => {
@@ -338,7 +354,7 @@ describe("exportGrok — hooks.json policy (design C6)", () => {
 
     expect(hooks.version).toBe(1)
     expect(hooks.hooks.subagentStart).toEqual([
-      { command: `${runner} --event subagentStart`, matcher: "^janus-.*", failClosed: true, timeout: 15 },
+      { command: `${runner} --event subagentStart`, matcher: "janus-*", failClosed: true, timeout: 15 },
       { command: `${runner} --event subagentStart --foreign-only`, failClosed: false, timeout: 5 },
     ])
     expect(hooks.hooks.preToolUse).toEqual([
@@ -349,7 +365,7 @@ describe("exportGrok — hooks.json policy (design C6)", () => {
       { command: `${runner} --event postToolUse`, matcher: "Task", timeout: 15 },
     ])
     expect(hooks.hooks.subagentStop).toEqual([
-      { command: `${runner} --event subagentStop`, matcher: "^janus-.*", timeout: 15 },
+      { command: `${runner} --event subagentStop`, matcher: "janus-*", timeout: 15 },
     ])
   })
 
@@ -360,7 +376,7 @@ describe("exportGrok — hooks.json policy (design C6)", () => {
     const failClosed = Object.entries(hooks).flatMap(([event, entries]) =>
       entries.filter((entry) => entry.failClosed === true).map((entry) => `${event}:${entry.matcher}`),
     )
-    expect(failClosed).toEqual(["subagentStart:^janus-.*"])
+    expect(failClosed).toEqual(["subagentStart:janus-*"])
   })
 
   it("quotes a runner path that contains spaces", async () => {
@@ -742,6 +758,104 @@ describe("ownership proof — hooks and janus-memory (never a substring)", () =>
     const hooks = (readJson(join(h.cursorDir, "hooks.json")) as { hooks: Record<string, { command: string }[]> }).hooks
     expect(hooks.subagentStart).toHaveLength(2)
     expect(hooks.subagentStart?.every((entry) => entry.command.startsWith(`${BUN} `))).toBe(true)
+  })
+
+  it("still recognizes its own entries recorded under a previous matcher form and replaces them with the current one", async () => {
+    const { ctx, h, installRoot } = makeFixture()
+    const hooksPath = join(h.cursorDir, "hooks.json")
+    const oldStart = {
+      command: "/opt/old/bin/bun /opt/old/dist/grok-hook-runner.js --event subagentStart",
+      matcher: "^janus-.*",
+      failClosed: true,
+      timeout: 15,
+    }
+    const oldStop = {
+      command: "/opt/old/bin/bun /opt/old/dist/grok-hook-runner.js --event subagentStop",
+      matcher: "^janus-.*",
+      timeout: 15,
+    }
+    const handStart = {
+      command: "/opt/hand/bin/bun /opt/hand/dist/grok-hook-runner.js --event subagentStart",
+      matcher: "^janus-.*",
+      failClosed: true,
+      timeout: 30,
+    }
+    const handStop = {
+      command: "/opt/hand/bin/bun /opt/hand/dist/grok-hook-runner.js --event subagentStop",
+      matcher: "^janus-.*",
+      timeout: 30,
+    }
+    mkdirSync(h.cursorDir, { recursive: true })
+    writeFileSync(
+      hooksPath,
+      `${JSON.stringify({ version: 1, hooks: { subagentStart: [oldStart, handStart], subagentStop: [oldStop, handStop] } }, null, 2)}\n`,
+      "utf8",
+    )
+    // The record proves only the old-form entries are the exporter's own; the
+    // hand-edited same-shape pair stays foreign.
+    mkdirSync(h.stateRoot, { recursive: true })
+    writeFileSync(
+      join(h.stateRoot, "grok-export-provenance.json"),
+      JSON.stringify(
+        {
+          version: 2,
+          created: {},
+          entries: {
+            [hooksPath]: {
+              hooks: { subagentStart: [canonicalEntryHash(oldStart)], subagentStop: [canonicalEntryHash(oldStop)] },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    )
+
+    const result = await exportGrok(ctx)
+
+    expect(result.hooks.status).toBe("updated")
+    const hooks = (readJson(hooksPath) as { hooks: Record<string, unknown[]> }).hooks
+    const runner = `${BUN} ${installRoot}/dist/grok-hook-runner.js`
+    // The recorded old-form entries are replaced; the current form appears exactly once.
+    expect(hooks.subagentStart).toEqual([
+      handStart,
+      { command: `${runner} --event subagentStart`, matcher: "janus-*", failClosed: true, timeout: 15 },
+      { command: `${runner} --event subagentStart --foreign-only`, failClosed: false, timeout: 5 },
+    ])
+    expect(hooks.subagentStop).toEqual([
+      handStop,
+      { command: `${runner} --event subagentStop`, matcher: "janus-*", timeout: 15 },
+    ])
+    // The unrecorded hand-edited entries are kept and warned, never adopted.
+    expect(result.warnings.join("\n")).toContain('preserved a "subagentStart" hook entry')
+    expect(result.warnings.join("\n")).toContain('preserved a "subagentStop" hook entry')
+
+    // Ownership is rebound to what this export wrote: the record holds the new
+    // hashes only.
+    const record = readJson(join(h.stateRoot, "grok-export-provenance.json")) as {
+      entries: Record<string, { hooks?: Record<string, string[]> }>
+    }
+    const entryRecord = record.entries[hooksPath]
+    expect(entryRecord?.hooks?.subagentStart?.sort()).toEqual(
+      [
+        { command: `${runner} --event subagentStart`, matcher: "janus-*", failClosed: true, timeout: 15 },
+        { command: `${runner} --event subagentStart --foreign-only`, failClosed: false, timeout: 5 },
+      ]
+        .map(canonicalEntryHash)
+        .sort(),
+    )
+    expect(entryRecord?.hooks?.subagentStop).toEqual([
+      canonicalEntryHash({ command: `${runner} --event subagentStop`, matcher: "janus-*", timeout: 15 }),
+    ])
+    expect(JSON.stringify(entryRecord?.hooks)).not.toContain(canonicalEntryHash(oldStart))
+    expect(JSON.stringify(entryRecord?.hooks)).not.toContain(canonicalEntryHash(oldStop))
+
+    // And the migrated state is stable: a further sync is a byte-identical no-op.
+    const before = readFileSync(hooksPath, "utf8")
+    const second = await exportGrok(ctx)
+    expect(second.hooks.status).toBe("unchanged")
+    expect(readFileSync(hooksPath, "utf8")).toBe(before)
   })
 
   it("export refuses to overwrite a foreign janus-memory server and warns", async () => {

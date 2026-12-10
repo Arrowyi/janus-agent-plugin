@@ -50,6 +50,13 @@ export interface CorrelationRecord {
   readonly transcript_path?: string | null
   /** Hash of the executing hook bundle, compared at completion for skew advisory. */
   readonly core_hash?: string
+  /**
+   * The admission stamp: written by `subagentStart` only after every deny and
+   * throw point has passed. An unstamped `kind: "janus"` record is a session
+   * the host may still be running after a denied launch, so every tool call
+   * inside it is denied (the host ignores a `subagentStart` deny).
+   */
+  readonly admitted?: true
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -112,6 +119,7 @@ export function parseCorrelation(value: unknown): CorrelationRecord | undefined 
       ? { transcript_path: value.transcript_path }
       : {}),
     ...(stringField(value.core_hash) !== undefined ? { core_hash: value.core_hash as string } : {}),
+    ...(value.admitted === true ? { admitted: true as const } : {}),
   }
 }
 

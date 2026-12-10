@@ -248,6 +248,8 @@ opencode-adapter      grok-build-adapter
 
 **Grok Build 运行时**：`janus-grok validate` 报告导出面漂移、`grok-tool-map.json` 健康度与 hook 活性；无近期 Janus 活动时结论是 `unknown`（分不清“没用过”与“hook 没触发”），只有 `--expect-active` 断言刚发生过派发时才可能报 `hooks inert`。运行时状态在 `$XDG_STATE_HOME/janus-agent/` 的 `journal-grok/` 与 `grok-active/` 下，与 OpenCode 的 `journal/` 分开。
 
+**Grok Build 准入规则**：宿主会忽略 `subagentStart` 的拒绝、照常启动被拒会话，所以准入由 `subagentStart` 全部拒绝/抛错点通过后才写入关联文件的 `admitted: true` 戳单独证明——未带戳的 Janus 会话在每个工具调用上被拒绝、其完成不写入 `journal-grok/`，未带戳或未持久化的关联记录留给 24 小时活动清扫回收。
+
 **安全卸载** `bun run uninstall:local [--client opencode|grok-build|all] [--purge-data] [--force]` 或已安装的 `bin/janus-uninstall`（执行 `dist/janus-uninstall.js`，所以部署只靠构建产物即可复现）：
 
 - **范围**：`--client all`（默认）是完整卸载——两个客户端的导出面、`installRoot` 与同步状态一并处理。`--client opencode` 只移除带指纹的 OpenCode 命令与 skill，`--client grok-build` 只运行导出器自带的卸载；两者各自只从 `installed-clients.json` 删掉自己的条目（最后一条删除时整个文件一并删除），不碰另一个客户端的导出面，并且**一律保留** `installRoot`（共享核心仍被另一个客户端使用）。

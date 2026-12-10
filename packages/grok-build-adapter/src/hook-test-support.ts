@@ -10,6 +10,8 @@ import { join } from "node:path"
 
 import { computeProjectId } from "@janus-agent/agent-runtime"
 
+import type { CorrelationRecord } from "./hook-correlation.ts"
+
 export interface HookTestEnv {
   readonly root: string
   readonly env: NodeJS.ProcessEnv
@@ -180,6 +182,34 @@ export function agentStop(input: {
 export interface ReplayStep {
   readonly payload: Record<string, unknown>
   readonly argv: readonly string[]
+}
+
+/**
+ * One `kind: "janus"` launch correlation in the shape the runner writes.
+ * `admitted: true` is the default: the `subagentStart` guard stamps it after
+ * every deny/throw point, so a fixture is tool-usable unless a test clears the
+ * stamp with `{ admitted: undefined }`.
+ */
+export function janusCorrelation(
+  base: {
+    readonly toolUseID: string
+    readonly subagentType: string
+    readonly workspace: string
+    readonly projectID: string
+  },
+  overrides: Partial<CorrelationRecord> = {},
+): CorrelationRecord {
+  return {
+    v: 1,
+    kind: "janus",
+    tool_use_id: base.toolUseID,
+    subagent_type: base.subagentType,
+    project_id: base.projectID,
+    workspace: base.workspace,
+    created_at: 1_700_000_000_000,
+    admitted: true,
+    ...overrides,
+  }
 }
 
 /**

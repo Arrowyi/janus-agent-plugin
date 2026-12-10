@@ -162,8 +162,8 @@ function fail(message: string): ReviewGuardOutcome {
 
 /**
  * Validate the reviewer model through an adapter resolver: a dispatch must never
- * trust an unpinned (`auto`/`inherit`-style) id, and strict identity resolution
- * must never trust an unmapped vendor family. Absent resolver or model passes
+ * trust an unpinned (`auto`/`inherit`-style) id. An unmapped vendor family is
+ * no family claim and never fails this check. Absent resolver or model passes
  * through so the downstream pinned/exists checks stay authoritative.
  */
 function validateReviewerModelIdentity(
@@ -175,11 +175,6 @@ function validateReviewerModelIdentity(
   if (!identity.isPinned) {
     return fail(
       `reviewer model ${model} is not pinned (auto/inherit-style); pin a concrete model and retry`,
-    )
-  }
-  if (identity.family === undefined) {
-    return fail(
-      `reviewer model ${model} maps to no vendor family under strict identity resolution; pin a known model and retry`,
     )
   }
   return undefined
@@ -244,8 +239,9 @@ export interface DispatchReviewGuardInput {
  * as Grok Build) supplies these so the guard never falls back to an
  * OpenCode-only default and never trusts an unpinned model id:
  *
- * - `modelIdentityResolver` validates the reviewer model is pinned and, in
- *   strict mode, mapped to a vendor family.
+ * - `modelIdentityResolver` validates the reviewer model is pinned and supplies
+ *   the vendor family for the same-family check; an unmapped family never
+ *   blocks.
  * - `referenceAuthorModel` names the actual author/tech-lead model the reviewer
  *   must differ from instead of the config-resolved default.
  * - `requireExplicitAuthorModel` fails closed when `referenceAuthorModel` is

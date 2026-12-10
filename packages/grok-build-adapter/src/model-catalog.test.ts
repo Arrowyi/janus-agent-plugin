@@ -56,8 +56,11 @@ describe("GROK_BUILD_MODEL_CATALOG", () => {
       expect(normalizeModelKey(entry.id).startsWith("deepseek")).toBe(false)
       expect(normalizeModelKey(entry.id).startsWith("kimi")).toBe(false)
     }
+  })
+
+  it("maps Kimi as a vendor family and leaves DeepSeek unmapped", () => {
+    expect(GROK_BUILD_ADAPTER_FAMILY_MAP.kimi).toBe("kimi")
     expect(Object.keys(GROK_BUILD_ADAPTER_FAMILY_MAP)).not.toContain("deepseek")
-    expect(Object.keys(GROK_BUILD_ADAPTER_FAMILY_MAP)).not.toContain("kimi")
   })
 })
 
@@ -112,11 +115,12 @@ describe("GROK_BUILD_MODEL_IDENTITY_RESOLVER", () => {
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("glm-5.3").isPinned).toBe(true)
   })
 
-  it("fails closed (family undefined) on ids outside the strict native family map", () => {
+  it("leaves the family undefined on ids outside the strict native family map", () => {
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("some-unknown-model").family).toBeUndefined()
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("deepseek-v4.1-flash").family).toBeUndefined()
-    expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("kimi-k3.1-pro").family).toBeUndefined()
-    // ...while verified native ids keep their vendor family
+    // ...while mapped ids keep their vendor family
+    expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("kimi-k3").family).toBe("kimi")
+    expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("kimi-k3.1-pro").family).toBe("kimi")
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("gpt-6.2-sol").family).toBe("gpt")
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("composer-2.5").family).toBe("composer")
   })

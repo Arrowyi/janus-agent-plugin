@@ -253,9 +253,10 @@ export function resolveGrokRoleModels(
 
 /**
  * The export-time guardrail over the RESOLVED models (shipped defaults plus the
- * user's overrides): every pinned model must be a concrete id, and no
- * review-coupled seat pair may share a vendor family or sit on an
- * unpinned/unmapped family. Returns one message per violation.
+ * user's overrides): every role model must be a pinned concrete id, and no
+ * review-coupled seat pair may resolve both sides to the same known vendor
+ * family (a side with no mapped family never blocks). Returns one message per
+ * violation.
  */
 export function checkExportedRoleModels(
   models: Readonly<Record<AgentRoleKey, string>>,
@@ -273,11 +274,7 @@ export function checkExportedRoleModels(
     const reviewerModel = models[reviewer]
     const executorFamily = resolver.resolve(executorModel).family
     const reviewerFamily = resolver.resolve(reviewerModel).family
-    if (executorFamily === undefined || reviewerFamily === undefined) {
-      errors.push(
-        `review-coupled pair ${executor}=${executorModel} / ${reviewer}=${reviewerModel} has an unpinned or unmapped family`,
-      )
-    } else if (executorFamily === reviewerFamily) {
+    if (executorFamily !== undefined && executorFamily === reviewerFamily) {
       errors.push(
         `review-coupled pair ${executor}=${executorModel} / ${reviewer}=${reviewerModel} shares family "${executorFamily}"`,
       )

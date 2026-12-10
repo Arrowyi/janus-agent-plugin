@@ -5,9 +5,11 @@
  * on the design record's AF5 list (official `docs.grok.com/build` catalog,
  * `verified-observed`). No `inferred` entries are shipped today — an id that
  * is not on the AF5 list is not added from memory. DeepSeek and Kimi have NO
- * published Grok Model IDs (AF5), so they appear nowhere in this module: a
- * configured `deepseek-*`/`kimi-*` id resolves to `family: undefined` under
- * the strict resolver and fails closed in the review guards.
+ * published Grok Model IDs (AF5), so neither ships a catalog entry or a role
+ * default. Kimi is still a known vendor family in the family map; a configured
+ * `deepseek-*` (or any other unmapped) id resolves to `family: undefined`
+ * under the strict resolver, which is no family claim and never blocks a
+ * review guard.
  *
  * The 19 role defaults use ONLY verified ids that already have a shipped
  * `assets/model-prompts/<key>.md` block (the prompt key is
@@ -73,9 +75,9 @@ export const GROK_BUILD_MODEL_CATALOG: readonly GrokBuildModelCatalogEntry[] = [
 ]
 
 /**
- * Strict native vendor map: normalized model-key prefix → family. Only vendors
- * with published Grok Model IDs are listed (AF5); DeepSeek and Kimi are absent
- * on purpose, so an id outside this map has no family under `strictFamily`.
+ * Strict native vendor map: normalized model-key prefix → family. An id
+ * outside this map has no family under `strictFamily`, so the review guards
+ * make no same-family claim about it.
  */
 export const GROK_BUILD_ADAPTER_FAMILY_MAP: Readonly<Record<string, string>> = {
   claude: "claude",
@@ -84,6 +86,7 @@ export const GROK_BUILD_ADAPTER_FAMILY_MAP: Readonly<Record<string, string>> = {
   grok: "grok",
   gpt: "gpt",
   composer: "composer",
+  kimi: "kimi",
 }
 
 /**
@@ -115,9 +118,10 @@ export const GROK_BUILD_MODEL_DEFAULTS: Record<AgentRoleKey, string> = {
 
 /**
  * The seat pairs whose review relationship must not share a vendor family:
- * each executor seat against the reviewer that reads its output. `auto`,
- * `auto-smart`, and `inherit` are unpinned (family `undefined`), so an
- * unpinned side also fails the check rather than passing by accident.
+ * each executor seat against the reviewer that reads its output. A pair is
+ * rejected only when both sides resolve to the same known family; a side with
+ * no family (`undefined`) never blocks, and unpinned `auto` / `auto-smart` /
+ * `inherit` ids are rejected by the separate per-role pin check.
  */
 export const GROK_BUILD_REVIEW_COUPLED_ROLE_PAIRS: readonly (readonly [
   AgentRoleKey,
@@ -134,7 +138,8 @@ export const GROK_BUILD_REVIEW_COUPLED_ROLE_PAIRS: readonly (readonly [
 /**
  * The shipped Grok Build identity resolver: strict native family map, prompt
  * key = `normalizeModelKey`. `auto` / `auto-smart` / `inherit` resolve to
- * `isPinned: false` (they name no concrete model).
+ * `isPinned: false` (they name no concrete model); an id outside the family
+ * map resolves to `family: undefined` (no family claim).
  */
 export const GROK_BUILD_MODEL_IDENTITY_RESOLVER: ModelIdentityResolver =
   createModelIdentityResolver({
@@ -191,11 +196,7 @@ export function checkGrokBuildModelDefaults(): readonly string[] {
     const reviewerModel = GROK_BUILD_MODEL_DEFAULTS[reviewer]
     const executorFamily = GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve(executorModel).family
     const reviewerFamily = GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve(reviewerModel).family
-    if (executorFamily === undefined || reviewerFamily === undefined) {
-      errors.push(
-        `review-coupled pair ${executor}=${executorModel} / ${reviewer}=${reviewerModel} has an unpinned or unmapped family`,
-      )
-    } else if (executorFamily === reviewerFamily) {
+    if (executorFamily !== undefined && executorFamily === reviewerFamily) {
       errors.push(
         `review-coupled pair ${executor}=${executorModel} / ${reviewer}=${reviewerModel} shares family "${executorFamily}"`,
       )

@@ -536,12 +536,21 @@ describe("export-time cross-family check", () => {
     expect(Object.keys(readTree(h.cursorDir))).toEqual([])
   })
 
-  it("rejects an unpinned role model and an unmapped family on a coupled seat", () => {
+  it("rejects an unpinned role model and a same-family kimi pair, never an unmapped family", () => {
     const resolver = GROK_BUILD_MODEL_IDENTITY_RESOLVER
     const unpinned = { ...GROK_BUILD_MODEL_DEFAULTS, simple: "auto-smart" } as Record<AgentRoleKey, string>
     expect(checkExportedRoleModels(unpinned, resolver).join("\n")).toContain("simple: model \"auto-smart\" is not pinned")
-    const unmapped = { ...GROK_BUILD_MODEL_DEFAULTS, "code-reviewer-senior": "kimi-k3" } as Record<AgentRoleKey, string>
-    expect(checkExportedRoleModels(unmapped, resolver).join("\n")).toContain("unpinned or unmapped family")
+    // author-writer-senior runs claude-sonnet-5-5: a kimi reviewer is cross-family.
+    const kimiReviewer = { ...GROK_BUILD_MODEL_DEFAULTS, "author-reviewer-senior": "kimi-k3" } as Record<AgentRoleKey, string>
+    expect(checkExportedRoleModels(kimiReviewer, resolver)).toEqual([])
+    const kimiPair = {
+      ...GROK_BUILD_MODEL_DEFAULTS,
+      "author-writer-senior": "kimi-k3.1-pro",
+      "author-reviewer-senior": "kimi-k3",
+    } as Record<AgentRoleKey, string>
+    expect(checkExportedRoleModels(kimiPair, resolver).join("\n")).toContain('shares family "kimi"')
+    const unmapped = { ...GROK_BUILD_MODEL_DEFAULTS, "code-reviewer-senior": "deepseek-v4.1-flash" } as Record<AgentRoleKey, string>
+    expect(checkExportedRoleModels(unmapped, resolver)).toEqual([])
     expect(checkExportedRoleModels(GROK_BUILD_MODEL_DEFAULTS, resolver)).toEqual([])
   })
 

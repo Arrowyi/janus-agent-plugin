@@ -6,7 +6,7 @@
  * `--event` argv flag) and the flow is:
  *
  * - `subagentStart` (`janus-*` glob, `failClosed: true`): non-fatal state dirs,
- *   pinned/mapped model enforcement, resume drift rejection, the review-seat
+ *   pinned-model enforcement, resume drift rejection, the review-seat
  *   guard over `journal-grok/`, and a `kind: "janus"` correlation file. The
  *   pre-guard write-back never carries the admission stamp; `admitted: true` is
  *   written only after every deny and throw point above has passed.
@@ -247,9 +247,6 @@ function modelProblems(models: readonly string[], resolver: ModelIdentityResolve
     const identity = resolver(model)
     if (!identity.isPinned) {
       return `model "${model}" is not pinned (auto/auto-smart/inherit name no concrete model); pin a concrete Grok Build model`
-    }
-    if (identity.family === undefined) {
-      return `model "${model}" maps to no vendor family under strict identity resolution; pin a verified Grok Build model`
     }
   }
   return undefined

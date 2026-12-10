@@ -64,7 +64,10 @@ export interface ModelIdentity {
   readonly raw: string
   /** The model-adaptation prompt block key. */
   readonly promptKey: string
-  /** The vendor family from the adapter map, or `undefined` when strict and unmapped. */
+  /**
+   * The vendor family from the adapter map, or `undefined` when strict and
+   * unmapped — no family claim, which the review guards never treat as a block.
+   */
   readonly family: string | undefined
   /** False for auto/inherit-style variants that name no concrete model. */
   readonly isPinned: boolean
@@ -81,7 +84,7 @@ export interface ModelIdentityResolverOptions {
   readonly adapterFamilyMap?: Readonly<Record<string, string>>
   /** Override the auto/inherit detection; receives the raw model id. */
   readonly isUnpinnedModel?: (rawModelId: string) => boolean
-  /** Fail closed (family `undefined`) instead of using the normalized id as its own family. */
+  /** Leave an unmapped id without a family (`undefined`) instead of using the normalized id as its own family. */
   readonly strictFamily?: boolean
 }
 

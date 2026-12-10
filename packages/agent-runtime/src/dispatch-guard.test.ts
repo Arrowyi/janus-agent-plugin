@@ -1099,7 +1099,7 @@ describe("review-guard hardening options (native-host strict mode)", () => {
     if (!outcome.ok) expect(outcome.message).toContain("not pinned")
   })
 
-  it("fails closed on an unmapped family under strict identity resolution", async () => {
+  it("never blocks on an unmapped family under strict identity resolution", async () => {
     const fake = createFakeSdk()
     const jobID = await seedCodeEngineerJob(fake, "senior")
     const resolver = createModelIdentityResolver({
@@ -1111,8 +1111,15 @@ describe("review-guard hardening options (native-host strict mode)", () => {
       { reviewsJobIDs: [jobID], reviewerModel: "unknown/vendorless-model" },
       { modelIdentityResolver: resolver, referenceAuthorModel: "opencode-go/glm-5.3", requireExplicitAuthorModel: true },
     )
-    expect(outcome.ok).toBe(false)
-    if (!outcome.ok) expect(outcome.message).toContain("maps to no vendor family")
+    expect(outcome.ok).toBe(true)
+
+    const unpinned = await dispatchGuard(
+      fake,
+      { reviewsJobIDs: [jobID], reviewerModel: "inherit" },
+      { modelIdentityResolver: resolver, referenceAuthorModel: "opencode-go/glm-5.3", requireExplicitAuthorModel: true },
+    )
+    expect(unpinned.ok).toBe(false)
+    if (!unpinned.ok) expect(unpinned.message).toContain("not pinned")
   })
 
   it("uses the supplied referenceAuthorModel instead of the config default", async () => {

@@ -102,7 +102,7 @@ describe("createModelIdentityResolver", () => {
     expect(identity.resolve("opencode/claude-sonnet-5-5").family).toBe("anthropic")
   })
 
-  it("fails family closed under strictFamily when the vendor map has no match", () => {
+  it("leaves the family undefined under strictFamily when the vendor map has no match", () => {
     const identity = resolver({ adapterFamilyMap: { glm: "glm" }, strictFamily: true })
     expect(identity.resolve("opencode-go/glm-5.3").family).toBe("glm")
     expect(identity.resolve("opencode/unknown-model").family).toBeUndefined()

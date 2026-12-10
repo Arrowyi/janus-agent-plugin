@@ -206,10 +206,28 @@ describe("hook runner — subagentStart", () => {
     }
   })
 
-  it("fails closed on auto-smart, auto, inherit and an unmapped strict model", async () => {
+  it("admits an unmapped strict model and a kimi model", async () => {
     const h = harness()
     try {
-      for (const model of ["auto-smart", "auto", "inherit", "deepseek-v4.1-flash"]) {
+      for (const model of ["deepseek-v4.1-flash", "kimi-k3"]) {
+        const toolUseID = `tu-${model}`
+        expect(
+          (await h.handle(taskPre({ toolUseID, subagentType: "janus-tech-lead", workspace: h.test.workspace }))).permission,
+        ).toBe("allow")
+        const output = await h.handle(
+          agentStart({ toolCallID: toolUseID, subagentType: "janus-tech-lead", workspace: h.test.workspace, model }),
+        )
+        expect(output.permission).toBe("allow")
+      }
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("fails closed on auto-smart, auto and inherit", async () => {
+    const h = harness()
+    try {
+      for (const model of ["auto-smart", "auto", "inherit"]) {
         const output = await h.handle(
           agentStart({ toolCallID: `tu-${model}`, subagentType: "janus-tech-lead", workspace: h.test.workspace, model }),
         )

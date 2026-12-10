@@ -180,6 +180,19 @@ describe("exportGrok — exported surface", () => {
     expect(body).not.toMatch(/janus_dispatch(?:_continue)?\s*\([^)]*\bmodel\b/)
   })
 
+  it("bakes the Task.model slug guidance and the pin-advisory relay into the exported hub prompt", async () => {
+    const { ctx, h } = makeFixture()
+    await exportGrok(ctx)
+    const text = readFileSync(join(h.cursorDir, "agents", "janus-agent-tech-lead.md"), "utf8")
+    expect(text).toContain("On every fresh `janus-agent-*` Task launch")
+    expect(text).toContain("`<available_subagent_models>`")
+    expect(text).toContain("Pass that slug as `Task.model`")
+    expect(text).toContain("Always omit `Task.model` on `resume`")
+    expect(text).toContain("no ad-hoc per-dispatch model override or escalation")
+    expect(text).toContain("`[model-pin-advisory: ...]`")
+    expect(text).toContain("relay that notice in the user-facing report you deliver next")
+  })
+
   it("sets readonly only for seats with no write or shell surface", () => {
     expect(isNativeReadonlyRole("solution-reviewer")).toBe(true)
     expect(isNativeReadonlyRole("code-reviewer-senior")).toBe(true)
@@ -232,6 +245,9 @@ describe("exportGrok — exported surface", () => {
     // Hub prompts address the native subagent types of the dispatch roles.
     expect(architect).toContain("`janus-agent-tech-lead`")
     expect(architect).not.toContain("`janus-tech-lead`")
+    // The handoff bindings carry the resolved seat models.
+    expect(architect).toMatch(/Implementation handoff: `tech-lead` \(`janus-agent-tech-lead`, `[^`]+`\)/)
+    expect(architect).toMatch(/Documentation handoff: `author` \(`janus-agent-author`, `[^`]+`\)/)
     const simple = readFileSync(join(h.cursorDir, "skills", "janus-skill-simple", "SKILL.md"), "utf8")
     // An entry-only seat is named by its entry skill.
     expect(simple).toContain("`janus-skill-architect`")
@@ -1186,6 +1202,17 @@ describe("inspectGrokInstall — substantive drift (mutation tests)", () => {
     expect(inspection.driftedAgents).toEqual(["janus-agent-tech-lead.md"])
     expect(inspection.problems.join("\n")).toContain("janus-agent-tech-lead.md")
     expect(inspection.problems.join("\n")).toContain("differ from what the config exports: janus-agent-tech-lead.md")
+  })
+
+  it("reads a quoted or CRLF model pin as the same pin, not a stale one", async () => {
+    const { ctx, h } = makeFixture()
+    await exportGrok(ctx)
+    const path = join(h.cursorDir, "agents", "janus-agent-tech-lead.md")
+    const text = readFileSync(path, "utf8")
+    const model = /^model: (.+)$/m.exec(text)?.[1] as string
+    writeFileSync(path, text.replace(/\n/g, "\r\n").replace(`model: ${model}`, `model: "${model}"`), "utf8")
+    const inspection = await inspectGrokInstall(ctx)
+    expect(inspection.stalePins).toEqual([])
   })
 
   it("flags a truncated command body", async () => {

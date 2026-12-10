@@ -11,4 +11,6 @@ Resume an existing specialist with the root `agentId` the host returned for the 
 
 Read the project context — the design state dir, the journal, and the workspace state dirs — with the pure read-only `bin/janus-context <dir>` helper. It never writes, never dispatches, and never touches memory; treat its output as a read-only reference.
 
-Static-export hosts pin one model per subagent in the exported frontmatter; there is no per-dispatch `model` override on a native host launch. When a Task completion's additional_context carries a `[review-model-advisory: ...]` notice, relay that notice in the user-facing report you deliver next.
+Static-export hosts pin one model per subagent in the exported frontmatter, and there is no ad-hoc per-dispatch model override or escalation. On every fresh `janus-agent-*` Task launch, take the seat's configured model from the Runtime Bindings and map it to the matching client slug in `<available_subagent_models>`. Honor a declared `[effort=...,fast=...]`; for a bare id, pick the highest non-fast effort slug the client allows. Pass that slug as `Task.model`. Omit `Task.model` only when the client has no matching slug or the matching slug failed on quota. Always omit `Task.model` on `resume`: the resumed session keeps its original model. The hooks deny a conflicting, unpinned, or resume-time `Task.model`.
+
+When a Task completion's additional_context carries a `[review-model-advisory: ...]` or `[model-pin-advisory: ...]` notice, relay that notice in the user-facing report you deliver next.

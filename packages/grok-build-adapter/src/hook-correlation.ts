@@ -57,6 +57,12 @@ export interface CorrelationRecord {
    */
   readonly review_advisories?: ReadonlyArray<string>
   /**
+   * The inner message of the `[model-pin-advisory: ...]` line, recorded at the
+   * admission stamp when the serving model differs from the configured pin but
+   * the exported agent file still carries that pin. Emitted read-only.
+   */
+  readonly model_pin_advisory?: string
+  /**
    * The admission stamp: written by `subagentStart` only after every deny and
    * throw point has passed. An unstamped `kind: "janus"` record is a session
    * the host may still be running after a denied launch, so every tool call
@@ -138,6 +144,9 @@ export function parseCorrelation(value: unknown): CorrelationRecord | undefined 
       : {}),
     ...(stringField(value.core_hash) !== undefined ? { core_hash: value.core_hash as string } : {}),
     ...(reviewAdvisories !== undefined ? { review_advisories: reviewAdvisories } : {}),
+    ...(stringField(value.model_pin_advisory) !== undefined
+      ? { model_pin_advisory: value.model_pin_advisory as string }
+      : {}),
     ...(value.admitted === true ? { admitted: true as const } : {}),
   }
 }

@@ -65,7 +65,6 @@ import {
   isMissingFileError,
   normalizeDispatchRole,
   resolveAsset,
-  resolveRoleModel,
   roleFieldPrefix,
   type AgentRoleKey,
   type JanusPluginConfig,
@@ -73,6 +72,9 @@ import {
 } from "@janus-agent/agent-runtime"
 
 import { loadGrokBuildConfig, type GrokBuildConfig } from "./config.ts"
+import { parseFrontmatterModel, resolveGrokRoleModels, sharedConfigFields } from "./model-pin.ts"
+
+export { resolveGrokRoleModels }
 import {
   GROK_AGENT_PREFIX,
   resolveGrokActiveRoot,
@@ -227,54 +229,6 @@ export interface GrokExportResult {
 
 function modelKeyOf(role: AgentRoleKey): string {
   return `${roleFieldPrefix(role)}_model`
-}
-
-function explicitModels(config: GrokBuildConfig): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const role of AGENT_ROLES) {
-    const value = (config as Record<string, unknown>)[modelKeyOf(role)]
-    if (typeof value === "string" && value.length > 0) out[modelKeyOf(role)] = value
-  }
-  return out
-}
-
-/** The host-neutral config fields shared with the Grok schema. */
-function sharedConfigFields(config: GrokBuildConfig): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const key of [
-    "model_prompts",
-    "model_aliases",
-    "writer_docs_roots",
-    "simple_workspace_dir",
-    "subagent_steps",
-    "team_caps",
-    "tier_role_caps",
-    "context_watermark",
-    "cost_guard_provider_usd",
-    "memory_enabled",
-    "embedding",
-  ] as const) {
-    const value = config[key]
-    if (value !== undefined) out[key] = value
-  }
-  return out
-}
-
-/**
- * Resolve the one model per role (1 role = 1 model): the user's own
- * `<role>_model`, with the architect/author consultant inheritance the
- * host-neutral resolver owns, else the shipped Grok default.
- */
-export function resolveGrokRoleModels(
-  config: GrokBuildConfig,
-  defaultModels: Readonly<Record<AgentRoleKey, string>> = GROK_BUILD_MODEL_DEFAULTS,
-): Record<AgentRoleKey, string> {
-  const base = JanusPluginConfigSchema.parse({ ...sharedConfigFields(config), ...explicitModels(config) })
-  const models = {} as Record<AgentRoleKey, string>
-  for (const role of AGENT_ROLES) {
-    models[role] = resolveRoleModel(base, role, { defaultModels })
-  }
-  return models
 }
 
 /** The split result of the export-time model check. */
@@ -1466,12 +1420,6 @@ export interface GrokInstallInspection {
   readonly problems: readonly string[]
 }
 
-function exportedModelOf(text: string): string | undefined {
-  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(text)?.[1]
-  if (frontmatter === undefined) return undefined
-  return /^model:\s*(.+)$/m.exec(frontmatter)?.[1]?.trim()
-}
-
 /**
  * Exported prompts embed the project-scoped state paths of the workspace that
  * ran the export (`<state dir>/<slug>-<8 hex>`). Comparing from another
@@ -1531,7 +1479,7 @@ export async function inspectGrokInstall(ctx: GrokExportContext): Promise<GrokIn
     isGeneratedAgentFile,
     // A stale pin is reported as such; its body differing is the same finding.
     (name, installed) => {
-      const exported = exportedModelOf(installed)
+      const exported = parseFrontmatterModel(installed)
       const wanted = modelOfAgent.get(name) ?? ""
       if (exported === wanted) return false
       stalePins.push({ agent: name, exported, expected: wanted })

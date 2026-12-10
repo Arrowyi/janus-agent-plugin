@@ -49,6 +49,7 @@ import {
   enforceDispatchReviewGuard,
   ensureStateDirs,
   isCodeEngineerRole,
+  isMissingFileError,
   normalizeDispatchRole,
   normalizeModelKey,
   resolveContextWatermarkConfig,
@@ -59,6 +60,14 @@ import {
 
 import { loadGrokBuildConfig, type GrokBuildConfig } from "./config.ts"
 import { createGrokBuildModelIdentityResolver } from "./model-catalog.ts"
+import {
+  formatModelPinAdvisory,
+  formatModelPinAdvisoryLine,
+  matchConfiguredModel,
+  parseFrontmatterModel,
+  resolveGrokRoleModel,
+  type ModelPinMatch,
+} from "./model-pin.ts"
 import { readGrokToolMap, type GrokToolMapState } from "./tool-map.ts"
 import {
   countLiveJanusCorrelations,
@@ -86,6 +95,7 @@ import {
   GROK_AGENT_PREFIX,
   sha256Hex,
   resolveGrokActiveRoot,
+  resolveGrokCursorDir,
   resolveGrokErrorLogPath,
 } from "./hook-paths.ts"
 import { runGrokSweep, type GrokSweepInput, type GrokSweepResult } from "./hook-sweep.ts"
@@ -355,8 +365,73 @@ async function handleSubagentStart(
   const problem = modelProblems(models.all, resolver)
   if (problem !== undefined) return deny(problem, "pin a verified Grok Build model and retry")
 
-  // Resume model drift: the root agentId's original JobSpec is the baseline.
   const resumeAgentId = existing?.resume_agent_id
+  const record: CorrelationRecord = {
+    v: 1,
+    kind: "janus",
+    tool_use_id: toolUseID,
+    subagent_type: subagentType,
+    project_id: projectID,
+    workspace: directory,
+    created_at: existing?.created_at ?? deps.now,
+    role,
+    ...(text(payload, "subagent_id") !== undefined ? { subagent_id: text(payload, "subagent_id") } : {}),
+    ...(existing?.caller !== undefined ? { caller: existing.caller } : { caller: ctx.insideSubagent ? "subagent" : "depth-0-user" }),
+    ...(existing?.caller_model !== undefined ? { caller_model: existing.caller_model } : {}),
+    ...(models.authoritative !== undefined ? { model: models.authoritative } : {}),
+    ...(existing?.resume_agent_id !== undefined ? { resume_agent_id: existing.resume_agent_id } : {}),
+    ...(existing?.dispatch !== undefined ? { dispatch: existing.dispatch } : {}),
+    ...(existing?.prompt !== undefined ? { prompt: existing.prompt } : {}),
+    ...(existing?.transcript_path !== undefined ? { transcript_path: existing.transcript_path } : {}),
+    ...(existing?.core_hash !== undefined ? { core_hash: existing.core_hash } : {}),
+  }
+
+  // Configured-model pin (fresh launches only; a resume inherits the root's
+  // model, checked below). The unstamped record is written FIRST so a session
+  // the host keeps running after a denied launch is tool-dead.
+  let modelPinAdvisory: string | undefined
+  if (resumeAgentId === undefined) {
+    await recordCorrelation({ activeRoot, projectID, record })
+    const expectedModel = resolveGrokRoleModel(config, role)
+    let mismatch: Extract<ModelPinMatch, { matched: false }> | undefined
+    for (const served of models.all) {
+      const result = matchConfiguredModel(expectedModel, served)
+      if (!result.matched) {
+        mismatch = result
+        break
+      }
+    }
+    if (mismatch !== undefined) {
+      const cursorDir = resolveGrokCursorDir(deps.env)
+      let exported: string | undefined
+      let fileExists = false
+      if (cursorDir !== undefined) {
+        const agentFile = join(cursorDir, "agents", `${GROK_AGENT_PREFIX}${role}.md`)
+        try {
+          const body = await readFile(agentFile, "utf8")
+          fileExists = true
+          exported = parseFrontmatterModel(body)
+        } catch (error) {
+          if (!isMissingFileError(error)) throw error
+        }
+      }
+      if (fileExists && exported !== expectedModel) {
+        return deny(
+          `${role} agent file exports model ${exported === undefined ? "(none)" : `"${exported}"`} but the configured model is "${expectedModel}"; the session served ${models.all.join(", ")}`,
+          "run janus-grok sync to re-export the agent files, then relaunch",
+        )
+      }
+      modelPinAdvisory = formatModelPinAdvisory({
+        role,
+        expected: expectedModel,
+        actual: models.all,
+        reason: mismatch.reason,
+        ...(existing === undefined ? { note: "preToolUse(Task) was unrecorded for this launch" } : {}),
+      })
+    }
+  }
+
+  // Resume model drift: the root agentId's original JobSpec is the baseline.
   if (resumeAgentId !== undefined) {
     const original = await readJobSpec(deps.journal, { jobID: resumeAgentId, directory })
     if (original.error !== undefined) {
@@ -381,28 +456,10 @@ async function handleSubagentStart(
     }
   }
 
-  const record: CorrelationRecord = {
-    v: 1,
-    kind: "janus",
-    tool_use_id: toolUseID,
-    subagent_type: subagentType,
-    project_id: projectID,
-    workspace: directory,
-    created_at: existing?.created_at ?? deps.now,
-    role,
-    ...(text(payload, "subagent_id") !== undefined ? { subagent_id: text(payload, "subagent_id") } : {}),
-    ...(existing?.caller !== undefined ? { caller: existing.caller } : { caller: ctx.insideSubagent ? "subagent" : "depth-0-user" }),
-    ...(existing?.caller_model !== undefined ? { caller_model: existing.caller_model } : {}),
-    ...(models.authoritative !== undefined ? { model: models.authoritative } : {}),
-    ...(existing?.resume_agent_id !== undefined ? { resume_agent_id: existing.resume_agent_id } : {}),
-    ...(existing?.dispatch !== undefined ? { dispatch: existing.dispatch } : {}),
-    ...(existing?.prompt !== undefined ? { prompt: existing.prompt } : {}),
-    ...(existing?.transcript_path !== undefined ? { transcript_path: existing.transcript_path } : {}),
-    ...(existing?.core_hash !== undefined ? { core_hash: existing.core_hash } : {}),
-  }
   // The pre-guard write-back never carries the admission stamp: the record must
-  // exist for the guard reads below, but the session is not admitted yet.
-  await recordCorrelation({ activeRoot, projectID, record })
+  // exist for the guard reads below, but the session is not admitted yet. A
+  // fresh launch already wrote it before the model-pin check.
+  if (resumeAgentId !== undefined) await recordCorrelation({ activeRoot, projectID, record })
 
   const header = existing?.dispatch
   if (isReviewSeat(role) && header === undefined) {
@@ -446,6 +503,7 @@ async function handleSubagentStart(
       ...(guard.advisories !== undefined && guard.advisories.length > 0
         ? { review_advisories: guard.advisories.map((a) => a.message) }
         : {}),
+      ...(modelPinAdvisory !== undefined ? { model_pin_advisory: modelPinAdvisory } : {}),
     },
   })
   return allow()
@@ -467,6 +525,49 @@ async function handlePreToolUse(
   if (toolName === "Task") return handleTaskLaunch(ctx, deps)
   if (ctx.insideSubagent) return handleInsideSubagentTool(ctx, deps, toolName)
   return allow()
+}
+
+/**
+ * Validate an explicit `Task.model`. Omitted (absent, undefined or null) passes;
+ * anything else must be a clean string, absent on a resume, and — on a fresh
+ * launch — a pinned model that satisfies the role's configured pin.
+ */
+function checkTaskModel(
+  toolInput: Payload,
+  isResume: boolean,
+  role: DispatchRole,
+  config: GrokBuildConfig,
+): GrokHookOutput | undefined {
+  if (!Object.hasOwn(toolInput, "model")) return undefined
+  const raw = toolInput.model
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== "string" || raw.trim().length === 0 || raw !== raw.trim()) {
+    return deny(
+      `Task.model must be a non-blank string without surrounding whitespace (got ${JSON.stringify(raw)})`,
+      "omit Task.model so the agent file's pinned model applies",
+    )
+  }
+  if (isResume) {
+    return deny(
+      "do not pass Task.model on a resume launch; resume inherits the root session's original model",
+      "remove Task.model from the resume call",
+    )
+  }
+  const expectedModel = resolveGrokRoleModel(config, role)
+  const resolver = createGrokBuildModelIdentityResolver(config.model_aliases)
+  if (!resolver(raw).isPinned) {
+    return deny(
+      `Task.model "${raw}" is not pinned (auto/auto-smart/inherit name no concrete model); the ${role} seat is configured for "${expectedModel}"`,
+      "omit Task.model or pass the configured model",
+    )
+  }
+  if (!matchConfiguredModel(expectedModel, raw).matched) {
+    return deny(
+      `Task.model "${raw}" does not match the configured model "${expectedModel}" for ${role}`,
+      "omit Task.model or pass the configured model",
+    )
+  }
+  return undefined
 }
 
 async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<GrokHookOutput> {
@@ -567,6 +668,12 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   if (!header.ok) return deny(header.reason, "fix the anchored line-1 [janus-dispatch: ...] header and retry")
 
   const config = await loadConfig(deps)
+
+  // Task.model: inspected before any write (journal pin, hold, correlation).
+  const resumeAgentID = text(toolInput, "resume")
+  const modelDenial = checkTaskModel(toolInput, resumeAgentID !== undefined, role, config)
+  if (modelDenial !== undefined) return modelDenial
+
   let advisory: string | undefined
   if (role === "tech-lead") {
     const tokens = await deps.readTranscript(payload.transcript_path as string | null | undefined)
@@ -578,7 +685,6 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   // freely and the evidence survives under the hold. `ENOENT` means the root is
   // already gone, which is an honest fail-closed denial — nothing is withdrawn
   // and nothing is waited for.
-  const resumeAgentID = text(toolInput, "resume")
   if (resumeAgentID !== undefined) {
     const pinned = await pinRootJournal({
       env: deps.env,
@@ -837,6 +943,37 @@ function persistAdvisory(result: PersistResult | undefined): string | undefined 
   return undefined
 }
 
+/** The read-only `[model-pin-advisory: ...]` line recorded at the admission stamp. */
+function modelPinLine(correlation: CorrelationRecord | undefined): string | undefined {
+  const message = correlation?.model_pin_advisory
+  return message === undefined ? undefined : `[model-pin-advisory: ${message}]`
+}
+
+/**
+ * Stop-first order: the correlation is already deleted, so the advisory is
+ * recomputed from the journalled fresh-launch spec. Config problems here are
+ * swallowed — a completed receipt must never become an internal hook error.
+ */
+async function recomputedModelPinLine(
+  deps: ResolvedDeps,
+  spec: { readonly role: string; readonly model_chain: ReadonlyArray<string | null>; readonly continued_from?: unknown },
+  resumeAgentID: string | undefined,
+): Promise<string | undefined> {
+  if (resumeAgentID !== undefined || spec.continued_from !== undefined) return undefined
+  const recordedModel = spec.model_chain[0]
+  if (typeof recordedModel !== "string" || recordedModel.length === 0) return undefined
+  try {
+    const role = normalizeDispatchRole(spec.role)
+    if (role === undefined) return undefined
+    const expected = resolveGrokRoleModel(await loadConfig(deps), role)
+    const match = matchConfiguredModel(expected, recordedModel)
+    if (match.matched) return undefined
+    return formatModelPinAdvisoryLine({ role, expected, actual: [recordedModel], reason: match.reason })
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * The postToolUse receipt for a completion whose launch record is gone. The
  * journal is the only evidence left, and the key must come from `tool_input`
@@ -870,7 +1007,9 @@ async function absentCompletionAdvisory(
       read = { error: error instanceof Error ? error.message : String(error) }
     }
     if (read.error === undefined && read.spec !== undefined) {
-      return `[janus-journal] already recorded ${read.spec.role} job ${jobID} in journal-grok/${input.projectID}`
+      const recorded = `[janus-journal] already recorded ${read.spec.role} job ${jobID} in journal-grok/${input.projectID}`
+      const pinLine = await recomputedModelPinLine(deps, read.spec, resumeAgentID)
+      return pinLine === undefined ? recorded : `${recorded} ${pinLine}`
     }
   }
   return (
@@ -939,9 +1078,14 @@ async function handlePostToolUse(ctx: EventContext, deps: ResolvedDeps): Promise
     correlation.review_advisories !== undefined && correlation.review_advisories.length > 0
       ? `[review-model-advisory: ${correlation.review_advisories.join("; ")}]`
       : undefined
-  const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew, reviewModelAdvisory].filter(
-    (part): part is string => part !== undefined && part.length > 0,
-  )
+  const parts = [
+    completion.receipt,
+    persistAdvisory(completion.result),
+    completion.warning,
+    skew,
+    reviewModelAdvisory,
+    modelPinLine(correlation),
+  ].filter((part): part is string => part !== undefined && part.length > 0)
   return allow(parts.length === 0 ? undefined : parts.join(" "))
 }
 
@@ -1007,9 +1151,14 @@ async function handleSubagentStop(ctx: EventContext, deps: ResolvedDeps): Promis
           correlation.review_advisories !== undefined && correlation.review_advisories.length > 0
             ? `[review-model-advisory: ${correlation.review_advisories.join("; ")}]`
             : undefined
-        const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew, reviewModelAdvisory].filter(
-          (part): part is string => part !== undefined && part.length > 0,
-        )
+        const parts = [
+          completion.receipt,
+          persistAdvisory(completion.result),
+          completion.warning,
+          skew,
+          reviewModelAdvisory,
+          modelPinLine(correlation),
+        ].filter((part): part is string => part !== undefined && part.length > 0)
         advisory = parts.length === 0 ? undefined : parts.join(" ")
       } else {
         // No persist was attempted: keep the admitted record so postToolUse can

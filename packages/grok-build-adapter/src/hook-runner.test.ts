@@ -2858,3 +2858,321 @@ describe("hook runner — events.jsonl replay", () => {
     }
   })
 })
+
+describe("hook runner — configured model pin guards", () => {
+  const ENGINEER = "janus-agent-code-engineer-junior"
+
+  function correlationFiles(h: Harness): string[] {
+    const dir = join(h.test.activeRoot, h.test.projectID)
+    return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".json")) : []
+  }
+
+  function holdFiles(h: Harness): string[] {
+    if (!existsSync(h.test.journalRoot)) return []
+    return (readdirSync(h.test.journalRoot, { recursive: true }) as string[]).filter((name) =>
+      String(name).includes(".hold-"),
+    )
+  }
+
+  function launchWithModel(h: Harness, toolUseID: string, model: unknown, extra: { resume?: string } = {}) {
+    const payload = taskPre({ toolUseID, subagentType: ENGINEER, workspace: h.test.workspace, ...extra })
+    ;(payload.tool_input as Record<string, unknown>).model = model
+    return h.handle(payload)
+  }
+
+  function writeAgentFile(h: Harness, role: string, body: string): string {
+    const dir = join(h.test.cursorDir, "agents")
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, `janus-agent-${role}.md`)
+    writeFileSync(file, body, "utf8")
+    return file
+  }
+
+  const pinnedFile = (model: string): string => `---\nname: x\nmodel: ${model}\n---\nbody\n`
+
+  describe("preToolUse(Task) Task.model", () => {
+    it("denies mismatching, unpinned, malformed and padded models before any write", async () => {
+      const h = harness({ code_engineer_junior_model: "grok-4.7[effort=high,fast=false]" })
+      try {
+        const cases: Array<[string, unknown]> = [
+          ["base mismatch", "glm-5.3"],
+          ["effort mismatch", "grok-4.7-low"],
+          ["fast mismatch", "grok-4.7-high-fast"],
+          ["auto", "auto"],
+          ["auto-smart", "auto-smart"],
+          ["inherit", "inherit"],
+          ["number", 42],
+          ["object", {}],
+          ["empty", ""],
+          ["blank", "   "],
+          ["padded", " grok-4.7-high "],
+        ]
+        for (const [label, model] of cases) {
+          const output = await launchWithModel(h, `tu-model-${label}`, model)
+          expectDenyBoth(output)
+          expect(correlationFiles(h), label).toHaveLength(0)
+          expect(holdFiles(h), label).toHaveLength(0)
+        }
+        const mismatch = await launchWithModel(h, "tu-model-names", "glm-5.3")
+        expect(mismatch.agent_message ?? "").toContain("glm-5.3")
+        expect(mismatch.agent_message ?? "").toContain("grok-4.7[effort=high,fast=false]")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies any Task.model on a resume launch without pinning the root", async () => {
+      const h = harness()
+      try {
+        await seedEngineerRoot(h, "agent-resume-root")
+        for (const model of ["glm-5.3-flash", "glm-5.3"]) {
+          const output = await launchWithModel(h, `tu-resume-${model}`, model, { resume: "agent-resume-root" })
+          expectDenyBoth(output)
+          expect(output.agent_message ?? "").toContain("resume")
+          expect(correlationFiles(h)).toHaveLength(0)
+          expect(holdFiles(h)).toHaveLength(0)
+        }
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("allows slugs that satisfy the configured pin and omitted or null models", async () => {
+      const grok = harness({ code_engineer_junior_model: "grok-4.7[effort=high,fast=false]" })
+      const claude = harness({ code_engineer_junior_model: "claude-sonnet-5-5" })
+      try {
+        expect((await launchWithModel(grok, "tu-ok-grok", "grok-4.7-high")).permission).toBe("allow")
+        expect((await launchWithModel(claude, "tu-ok-claude", "claude-sonnet-5-5-medium")).permission).toBe("allow")
+        expect((await launchWithModel(grok, "tu-null", null)).permission).toBe("allow")
+        expect((await launchWithModel(grok, "tu-undef", undefined)).permission).toBe("allow")
+        const omitted = await grok.handle(taskPre({ toolUseID: "tu-omit", subagentType: ENGINEER, workspace: grok.test.workspace }))
+        expect(omitted.permission).toBe("allow")
+        expect(correlationFiles(grok)).toHaveLength(4)
+      } finally {
+        grok.test.cleanup()
+        claude.test.cleanup()
+      }
+    })
+  })
+
+  describe("subagentStart configured-model check", () => {
+    const stampedStart = (h: Harness, id: string, model: string, subagentModel?: string) =>
+      h.handle(
+        agentStart({
+          toolCallID: id,
+          subagentType: ENGINEER,
+          workspace: h.test.workspace,
+          model,
+          ...(subagentModel !== undefined ? { subagentModel } : {}),
+        }),
+      )
+
+    it("admits a matching model without an advisory and never reads the agent file", async () => {
+      const h = harness()
+      try {
+        // A directory at the agent path would fail the read: a match must not touch it.
+        mkdirSync(join(h.test.cursorDir, "agents", `${ENGINEER}.md`), { recursive: true })
+        await h.handle(taskPre({ toolUseID: "tu-match", subagentType: ENGINEER, workspace: h.test.workspace }))
+        expect((await stampedStart(h, "tu-match", "glm-5.3-flash")).permission).toBe("allow")
+        const record = await h.correlation("tu-match")
+        expect(record?.admitted).toBe(true)
+        expect(record?.model_pin_advisory).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("admits a mismatch with a matching on-disk pin and delivers the advisory in both event orders", async () => {
+      const h = harness()
+      try {
+        writeAgentFile(h, "code-engineer-junior", pinnedFile("glm-5.3-flash"))
+        const options = h.options({ runSweep: noSweep })
+        const run = (payload: unknown) => runGrokHookEvent(payload, [], options)
+
+        // Post-first: postToolUse then subagentStop.
+        await run(taskPre({ toolUseID: "tu-pf", subagentType: ENGINEER, workspace: h.test.workspace }))
+        expect((await run(agentStart({ toolCallID: "tu-pf", subagentType: ENGINEER, workspace: h.test.workspace, model: "glm-5.3" }))).permission).toBe("allow")
+        const stamped = await h.correlation("tu-pf")
+        expect(stamped?.admitted).toBe(true)
+        expect(stamped?.model_pin_advisory).toContain("glm-5.3-flash")
+        const post = await run(taskPost({ toolUseID: "tu-pf", subagentType: ENGINEER, workspace: h.test.workspace, agentID: "agent-pf" }))
+        const postContext = post.additional_context ?? ""
+        expect(postContext).toContain("[model-pin-advisory:")
+        expect(postContext.split("[model-pin-advisory:")).toHaveLength(2)
+        const stop = await run(
+          agentStop({ subagentType: ENGINEER, subagentID: "sa-tu-pf", childConversationID: "agent-pf", workspace: h.test.workspace, model: "glm-5.3" }),
+        )
+        expect(stop.additional_context ?? "").toContain("[model-pin-advisory:")
+
+        // Stop-first: subagentStop (correlation deleted) then postToolUse.
+        await run(taskPre({ toolUseID: "tu-sf", subagentType: ENGINEER, workspace: h.test.workspace }))
+        await run(agentStart({ toolCallID: "tu-sf", subagentType: ENGINEER, workspace: h.test.workspace, model: "glm-5.3" }))
+        const stopFirst = await run(
+          agentStop({ subagentType: ENGINEER, subagentID: "sa-tu-sf", childConversationID: "agent-sf", workspace: h.test.workspace, model: "glm-5.3" }),
+        )
+        expect(stopFirst.additional_context ?? "").toContain("[model-pin-advisory:")
+        expect(await h.correlation("tu-sf")).toBeUndefined()
+        const late = await run(taskPost({ toolUseID: "tu-sf", subagentType: ENGINEER, workspace: h.test.workspace, agentID: "agent-sf" }))
+        const lateContext = late.additional_context ?? ""
+        expect(lateContext).toContain("already recorded")
+        expect(lateContext).toContain("[model-pin-advisory:")
+        expect(lateContext).toContain("glm-5.3-flash")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("never lets a config failure break the stop-first receipt", async () => {
+      const h = harness()
+      try {
+        writeAgentFile(h, "code-engineer-junior", pinnedFile("glm-5.3-flash"))
+        const options = h.options({ runSweep: noSweep })
+        const run = (payload: unknown) => runGrokHookEvent(payload, [], options)
+        await run(taskPre({ toolUseID: "tu-cfg", subagentType: ENGINEER, workspace: h.test.workspace }))
+        await run(agentStart({ toolCallID: "tu-cfg", subagentType: ENGINEER, workspace: h.test.workspace, model: "glm-5.3" }))
+        await run(agentStop({ subagentType: ENGINEER, subagentID: "sa-tu-cfg", childConversationID: "agent-cfg", workspace: h.test.workspace, model: "glm-5.3" }))
+        writeFileSync(join(h.test.configDir, "grok-build.jsonc"), "{ not valid", "utf8")
+        const late = await run(taskPost({ toolUseID: "tu-cfg", subagentType: ENGINEER, workspace: h.test.workspace, agentID: "agent-cfg" }))
+        expect(late.permission).toBe("allow")
+        expect(late.additional_context ?? "").toContain("already recorded")
+        expect(late.additional_context ?? "").not.toContain("[model-pin-advisory:")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("still evaluates the review guard against the actual serving model", async () => {
+      const h = harness()
+      try {
+        await seedEngineerRoot(h, "agent-rev")
+        await h.handle(
+          taskPre({
+            toolUseID: "tu-rev",
+            subagentType: "janus-agent-code-reviewer-senior",
+            workspace: h.test.workspace,
+            prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=agent-rev]\nReview.",
+          }),
+        )
+        const output = await h.handle(
+          agentStart({ toolCallID: "tu-rev", subagentType: "janus-agent-code-reviewer-senior", workspace: h.test.workspace, model: "glm-5.3" }),
+        )
+        expect(output.permission).toBe("allow")
+        const record = await h.correlation("tu-rev")
+        expect(record?.admitted).toBe(true)
+        expect(record?.model_pin_advisory).toContain("gemini-4-neon")
+        expect(record?.review_advisories?.join(" ")).toContain("glm")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies a mismatch whose on-disk pin is stale, keeping the session tool-dead", async () => {
+      const h = harness()
+      try {
+        writeAgentFile(h, "code-engineer-junior", pinnedFile("glm-5.3"))
+        // preToolUse(Task) never ran for this launch.
+        const output = await stampedStart(h, "tu-stale", "glm-5.3")
+        expectDenyBoth(output)
+        expect(output.agent_message ?? "").toContain("janus-grok sync")
+        expect(output.agent_message ?? "").toContain("glm-5.3-flash")
+        const record = await h.correlation("tu-stale")
+        expect(record).toBeDefined()
+        expect(record?.admitted).toBeUndefined()
+        expect(record?.subagent_id).toBe("sa-tu-stale")
+        const tool = await h.handle(
+          insideTool({ parentToolCallID: "tu-stale", toolUseID: "tu-stale-read", toolName: "Read", workspace: h.test.workspace }),
+        )
+        expectDenyBoth(tool)
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies a mismatch whose agent file has no model line", async () => {
+      const h = harness()
+      try {
+        writeAgentFile(h, "code-engineer-junior", "---\nname: x\n---\nbody\n")
+        expectDenyBoth(await stampedStart(h, "tu-nomodel", "glm-5.3"))
+        expect((await h.correlation("tu-nomodel"))?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("admits a mismatch with a missing agent file and records the advisory with an unrecorded-launch note", async () => {
+      const h = harness()
+      try {
+        expect((await stampedStart(h, "tu-nofile", "glm-5.3")).permission).toBe("allow")
+        const record = await h.correlation("tu-nofile")
+        expect(record?.admitted).toBe(true)
+        expect(record?.model_pin_advisory).toContain("preToolUse(Task) was unrecorded")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("fails closed on a non-ENOENT agent file read error", async () => {
+      const h = harness()
+      try {
+        mkdirSync(join(h.test.cursorDir, "agents", `${ENGINEER}.md`), { recursive: true })
+        const output = await stampedStart(h, "tu-eisdir", "glm-5.3")
+        expectDenyBoth(output)
+        const record = await h.correlation("tu-eisdir")
+        expect(record).toBeDefined()
+        expect(record?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("discloses a model/subagent_model disagreement and checks every reported model", async () => {
+      const h = harness()
+      try {
+        // The primary model matches the pin; only subagent_model deviates.
+        expect((await stampedStart(h, "tu-disagree", "glm-5.3-flash", "glm-5.3")).permission).toBe("allow")
+        const advisory = (await h.correlation("tu-disagree"))?.model_pin_advisory ?? ""
+        expect(advisory).toContain("glm-5.3-flash")
+        expect(advisory).toContain("served glm-5.3-flash, glm-5.3 (")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+  })
+
+  describe("model_pin_advisory correlation field", () => {
+    it("round-trips a valid value and drops a malformed one without invalidating the record", async () => {
+      const h = harness()
+      try {
+        const record = janusCorrelation(
+          { toolUseID: "tu-adv", subagentType: ENGINEER, workspace: h.test.workspace, projectID: h.test.projectID },
+          { role: "code-engineer-junior", model_pin_advisory: "pin drift" },
+        )
+        await writeCorrelation(h.test.activeRoot, h.test.projectID, record)
+        expect((await h.correlation("tu-adv"))?.model_pin_advisory).toBe("pin drift")
+
+        const path = correlationPath(h.test.activeRoot, h.test.projectID, "tu-adv")
+        for (const bad of [42, "", ["a"], { a: 1 }, null]) {
+          const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+          raw.model_pin_advisory = bad
+          writeFileSync(path, `${JSON.stringify(raw)}\n`, "utf8")
+          const read = await h.correlation("tu-adv")
+          expect(read, JSON.stringify(bad)).toBeDefined()
+          expect(read?.admitted).toBe(true)
+          expect(read?.model_pin_advisory).toBeUndefined()
+        }
+      } finally {
+        h.test.cleanup()
+      }
+    })
+  })
+
+  it("keeps the hook runner free of exporter, prompt-assembly and probe imports", () => {
+    const source = readFileSync(join(import.meta.dir, "hook-runner.ts"), "utf8")
+    const imports = [...source.matchAll(/^\s*(?:import|export)\b[^;]*?from\s+["']([^"']+)["']/gm)].map((m) => m[1] as string)
+    expect(imports.length).toBeGreaterThan(0)
+    for (const specifier of imports) {
+      expect(specifier).not.toMatch(/exporter|prompt-assembly|probeGrokModels/)
+    }
+    expect(source).not.toMatch(/\bprobeGrokModels\b/)
+  })
+})

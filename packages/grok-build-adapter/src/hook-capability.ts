@@ -17,7 +17,6 @@
 import {
   AGENT_ROLES,
   JanusPluginConfigSchema,
-  resolveRoleModel,
   roleFieldPrefix,
   type AgentRoleKey,
   type CapabilityEvalContext,
@@ -26,7 +25,7 @@ import {
 } from "@janus-agent/agent-runtime"
 
 import { grokCapabilityContext, type GrokBuildConfig } from "./config.ts"
-import { GROK_BUILD_MODEL_DEFAULTS } from "./model-catalog.ts"
+import { resolveGrokRoleModels } from "./model-pin.ts"
 import {
   evaluateGrokToolCapability,
   resolveActiveToolMap,
@@ -90,13 +89,9 @@ export function toRuntimePluginConfig(config: GrokBuildConfig): JanusPluginConfi
     ...(config.context_watermark !== undefined ? { context_watermark: config.context_watermark } : {}),
     ...explicitRoleModels(config),
   }
-  const base = JanusPluginConfigSchema.parse(shared)
   const pins: Record<string, string> = {}
-  for (const role of AGENT_ROLES) {
-    pins[`${roleFieldPrefix(role)}_model`] = resolveRoleModel(base, role, {
-      defaultModels: GROK_BUILD_MODEL_DEFAULTS,
-    })
-  }
+  const models = resolveGrokRoleModels(config)
+  for (const role of AGENT_ROLES) pins[`${roleFieldPrefix(role)}_model`] = models[role]
   return JanusPluginConfigSchema.parse({ ...shared, ...pins })
 }
 

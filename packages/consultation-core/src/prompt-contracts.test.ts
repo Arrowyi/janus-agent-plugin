@@ -777,7 +777,12 @@ describe("agent prompt contracts", () => {
 
     // (b) static-export host: one pinned model per subagent, no per-dispatch override
     expect(native).toContain("pin one model per subagent in the exported frontmatter")
-    expect(native).toContain("no per-dispatch `model` override on a native host launch")
+    expect(native).toContain("no ad-hoc per-dispatch model override or escalation")
+    expect(native).toContain("On every fresh `janus-agent-*` Task launch")
+    expect(native).toContain("map it to the matching client slug in `<available_subagent_models>`")
+    expect(native).toContain("Pass that slug as `Task.model`")
+    expect(native).toContain("Always omit `Task.model` on `resume`")
+    expect(native).toContain("`[model-pin-advisory: ...]`")
 
     // (c) tech-lead escalation workflow: escalated session, same-session fix rounds,
     // an escalated three-round cap, bare jobs + escalated_models ledger fields, the

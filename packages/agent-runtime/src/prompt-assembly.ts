@@ -629,11 +629,11 @@ export function buildArchitectRuntimeBindings(
   const teamLine = `- Design team: ${roleParts.join(", ")}`
 
   const codeEngineerLine = pluginConfig.tech_lead_enabled
-    ? `- Implementation handoff: \`tech-lead\` (\`${pluginConfig.tech_lead_agent}\`) — dispatch an accepted design.md into a clean sub-session (\`return_handle: true\`) and continue that same session when a decision returns`
+    ? `- Implementation handoff: \`tech-lead\` (\`${pluginConfig.tech_lead_agent}\`, \`${resolveRoleModel(pluginConfig, "tech-lead")}\`) — dispatch an accepted design.md into a clean sub-session (\`return_handle: true\`) and continue that same session when a decision returns`
     : "- Implementation handoff: tech-lead DISABLED by configuration"
 
   const authorLine = pluginConfig.author_enabled
-    ? `- Documentation handoff: \`author\` (\`${pluginConfig.author_agent}\`) — dispatch substantial documentation (\`janus_dispatch\` with \`role: "author"\`, \`return_handle: true\`) and continue that session; the user may also switch to the entry directly`
+    ? `- Documentation handoff: \`author\` (\`${pluginConfig.author_agent}\`, \`${resolveRoleModel(pluginConfig, "author")}\`) — dispatch substantial documentation (\`janus_dispatch\` with \`role: "author"\`, \`return_handle: true\`) and continue that session; the user may also switch to the entry directly`
     : "- Documentation handoff: author DISABLED by configuration"
 
   const codeProbeLine = pluginConfig.code_engineer_junior_enabled

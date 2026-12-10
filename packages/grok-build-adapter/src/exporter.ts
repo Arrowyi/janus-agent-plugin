@@ -4,14 +4,17 @@
  *
  * Exported surface (design C6, one-way layout):
  *
- * - `agents/janus-<role>.md` — 19 seats, each pinned to its resolved native
- *   model and assembled through the host-neutral engine with the native
- *   dispatch profile (`dispatch-native.md`: the anchored line-1
+ * - `agents/janus-agent-<role>.md` — the 17 dispatch roles, each pinned to its
+ *   resolved native model and assembled through the host-neutral engine with
+ *   the native dispatch profile (`dispatch-native.md`: the anchored line-1
  *   `[janus-dispatch: ...]` header grammar and the root-`agentId` resume rule);
  *   the per-model adaptation block is baked inline because Grok Build has no
- *   per-turn prompt hook.
- * - `commands/janus*.md` — entry commands for the primary seats plus the
- *   `janus-config` / `janus-models` operations commands.
+ *   per-turn prompt hook. `janus` and `architect` are not dispatchable and get
+ *   no agent file.
+ * - `skills/janus-skill-<role>/SKILL.md` — the entry seats as user-invoked
+ *   skills, so the Agents Window can hold one as a Custom Mode for a whole
+ *   session.
+ * - `commands/janus-{config,models}.md` — the operations commands.
  * - `skills/{consultation,consultation-design,consultation-doc}/SKILL.md`.
  * - `$XDG_CONFIG_HOME/janus-agent/grok-tool-map.json` — seeded/updated without
  *   overwriting `userModified: true` entries (plan guardrail 0.2); a present but
@@ -60,6 +63,7 @@ import {
   deriveAccessProfile,
   ensureStateDirs,
   isMissingFileError,
+  normalizeDispatchRole,
   resolveAsset,
   resolveRoleModel,
   roleFieldPrefix,
@@ -70,6 +74,7 @@ import {
 
 import { loadGrokBuildConfig, type GrokBuildConfig } from "./config.ts"
 import {
+  GROK_AGENT_PREFIX,
   resolveGrokActiveRoot,
   resolveGrokConfigDir,
   resolveGrokCursorDir,
@@ -89,8 +94,11 @@ import {
   resolveGrokToolMapPath,
 } from "./tool-map.ts"
 
-/** Prefix of every exported agent / command name (`janus-<role>`). */
+/** Prefix every exported agent, command and entry-skill name starts with. */
 export const GROK_EXPORT_PREFIX = "janus-"
+
+/** Prefix of an exported entry-skill name (`janus-skill-<role>`). */
+export const GROK_ENTRY_SKILL_PREFIX = "janus-skill-"
 
 /** The host label named in the assembled prompts' runtime-bindings header. */
 export const GROK_HOST_LABEL = "grok-build-adapter"
@@ -125,10 +133,28 @@ const MEMORY_SERVER_FILE = "memory-mcp-server.js"
 const PROVENANCE_FILE = "grok-export-provenance.json"
 
 /**
- * Primary seats that are also exported as entry slash commands: the user
- * enters them in the main chat (they are not dispatchable subagents).
+ * Primary seats exported as entry skills: the user selects one in the main chat
+ * (a one-message `/` invocation or a Custom Mode held for the whole session).
  */
-export const GROK_ENTRY_COMMAND_ROLES = ["janus", "simple", "consultant", "architect", "author"] as const
+export const GROK_ENTRY_SKILL_ROLES = ["janus", "simple", "consultant", "architect", "author"] as const
+
+/**
+ * The roles exported as subagents: exactly the dispatch roles. `janus` and
+ * `architect` are entry-only — the hook denies launching them, so an agent
+ * file would only add a `/` entry that always fails.
+ */
+export const GROK_EXPORTED_AGENT_ROLES: readonly AgentRoleKey[] = AGENT_ROLES.filter(
+  (role) => normalizeDispatchRole(role) !== undefined,
+)
+
+/** Custom Mode badge style per entry skill (icon and color names from the host's set). */
+const ENTRY_SKILL_BADGES: Readonly<Record<(typeof GROK_ENTRY_SKILL_ROLES)[number], { readonly icon: string; readonly color: string }>> = {
+  janus: { icon: "rocket", color: "brand" },
+  simple: { icon: "terminal", color: "cyan" },
+  consultant: { icon: "beaker", color: "green" },
+  architect: { icon: "git-branch", color: "purple" },
+  author: { icon: "book-open", color: "orange" },
+}
 
 /** The operations commands whose body is a thin CLI driver. */
 const CONFIG_COMMAND_NAME = "janus-config"
@@ -512,27 +538,29 @@ export function isNativeReadonlyRole(role: AgentRoleKey): boolean {
   return !(intent.external.grants ?? []).some((grant) => grant.edit === "allow")
 }
 
-/** The native agent file name for a role: `janus-<role>`. */
+/** The native subagent name (and agent file stem) of a role: `janus-agent-<role>`. */
 export function grokAgentName(role: AgentRoleKey): string {
-  return `${GROK_EXPORT_PREFIX}${role}`
+  return `${GROK_AGENT_PREFIX}${role}`
 }
 
-/** The slash-command name of an entry role: `janus` or `janus-<role>`. */
-export function grokEntryCommandName(role: AgentRoleKey): string {
-  return role === "janus" ? "janus" : `${GROK_EXPORT_PREFIX}${role}`
+/** The entry-skill name (and skill directory) of an entry role: `janus-skill-<role>`. */
+export function grokEntrySkillName(role: AgentRoleKey): string {
+  return `${GROK_ENTRY_SKILL_PREFIX}${role}`
 }
 
 /**
  * The host-neutral runtime config used purely for prompt assembly: the user's
  * shared fields, every role pinned to its resolved model, and every
- * `<role>_agent` naming the native `janus-<role>` subagent type so the
- * assembled hub prompts address real launch targets.
+ * `<role>_agent` naming what the user or a hub actually reaches on this host —
+ * the `janus-agent-<role>` subagent type for a dispatch role, the
+ * `janus-skill-<role>` entry skill for the entry-only `janus` / `architect`.
  */
 function buildRuntimeConfig(config: GrokBuildConfig, models: Readonly<Record<AgentRoleKey, string>>): JanusPluginConfig {
   const fields: Record<string, unknown> = { ...sharedConfigFields(config) }
   for (const role of AGENT_ROLES) {
     fields[modelKeyOf(role)] = models[role]
-    fields[`${roleFieldPrefix(role)}_agent`] = grokAgentName(role)
+    fields[`${roleFieldPrefix(role)}_agent`] =
+      normalizeDispatchRole(role) !== undefined ? grokAgentName(role) : grokEntrySkillName(role)
   }
   return JanusPluginConfigSchema.parse(fields)
 }
@@ -551,6 +579,23 @@ function renderAgentFile(role: AgentRoleKey, model: string, prompt: string): str
   if (isNativeReadonlyRole(role)) lines.push("readonly: true")
   lines.push("---", GROK_GENERATED_FINGERPRINT, "", prompt.trim(), "")
   return lines.join("\n")
+}
+
+function renderEntrySkillFile(role: (typeof GROK_ENTRY_SKILL_ROLES)[number], prompt: string): string {
+  const badge = ENTRY_SKILL_BADGES[role]
+  return [
+    "---",
+    `name: ${grokEntrySkillName(role)}`,
+    `description: ${frontmatterValue(ROLE_DESCRIPTIONS[role])}`,
+    "disable-model-invocation: true",
+    `icon: ${badge.icon}`,
+    `color: ${badge.color}`,
+    "---",
+    GROK_GENERATED_FINGERPRINT,
+    "",
+    prompt.trim(),
+    "",
+  ].join("\n")
 }
 
 function renderCommandFile(body: string): string {
@@ -595,11 +640,16 @@ Inventory and switch the Janus suite's models. This is an operations task: do no
 3. Health: \`${grok} validate\` reports install drift, tool-map corruption and hook liveness.`
 }
 
-/** The generated file bodies of one export, keyed by file (agents, commands) or directory (skills) name. */
+/**
+ * The generated file bodies of one export, keyed by file (agents, commands) or
+ * directory (skills, entry skills) name. `skills` are the gen-skill outputs
+ * (owned by their marker); `entrySkills` carry the export fingerprint.
+ */
 interface ExportFiles {
   readonly agents: ReadonlyMap<string, string>
   readonly commands: ReadonlyMap<string, string>
   readonly skills: ReadonlyMap<string, string>
+  readonly entrySkills: ReadonlyMap<string, string>
 }
 
 /**
@@ -617,7 +667,7 @@ async function renderExportFiles(
   const runtimeConfig = buildRuntimeConfig(config, models)
 
   const agents = new Map<string, string>()
-  for (const role of AGENT_ROLES) {
+  for (const role of GROK_EXPORTED_AGENT_ROLES) {
     const model = models[role]
     const promptKey = resolver.resolve(model).promptKey
     const prompt = await composeRolePrompt({
@@ -635,9 +685,9 @@ async function renderExportFiles(
     agents.set(`${grokAgentName(role)}.md`, renderAgentFile(role, model, prompt))
   }
 
-  const commands = new Map<string, string>()
-  for (const role of GROK_ENTRY_COMMAND_ROLES) {
-    // Entry commands run in the main chat, whose model the user picked: the
+  const entrySkills = new Map<string, string>()
+  for (const role of GROK_ENTRY_SKILL_ROLES) {
+    // Entry skills run in the main chat, whose model the user picked: the
     // per-model block stays inert here (default delivery).
     const prompt = await composeRolePrompt({
       role,
@@ -648,8 +698,10 @@ async function renderExportFiles(
       hostLabel: GROK_HOST_LABEL,
       capabilityProfile: { dispatchFraming: "native" },
     })
-    commands.set(`${grokEntryCommandName(role)}.md`, renderCommandFile(prompt))
+    entrySkills.set(grokEntrySkillName(role), renderEntrySkillFile(role, prompt))
   }
+
+  const commands = new Map<string, string>()
   commands.set(`${CONFIG_COMMAND_NAME}.md`, renderCommandFile(configCommandBody(ctx)))
   commands.set(`${MODELS_COMMAND_NAME}.md`, renderCommandFile(modelsCommandBody(ctx)))
 
@@ -657,7 +709,7 @@ async function renderExportFiles(
   for (const skill of GROK_EXPORTED_SKILLS) {
     skills.set(skill, await readFile(resolveAsset(`skills/${skill}/SKILL.md`), "utf8"))
   }
-  return { agents, commands, skills }
+  return { agents, commands, skills, entrySkills }
 }
 
 /* ------------------------------------------------------------------------- *
@@ -969,6 +1021,29 @@ async function pruneRetiredFiles(
 }
 
 /**
+ * Delete fingerprinted `skills/janus-*` entry-skill directories not in `keep`
+ * (`keep` empty: every one). A directory is removed only once its fingerprinted
+ * `SKILL.md` is gone and nothing else remains in it.
+ */
+async function removeEntrySkillDirs(skillsDir: string, keep: ReadonlySet<string>): Promise<GrokFileOutcome[]> {
+  let names: string[]
+  try {
+    names = await readdir(skillsDir)
+  } catch {
+    return []
+  }
+  const outcomes: GrokFileOutcome[] = []
+  for (const name of names) {
+    if (!name.startsWith(GROK_EXPORT_PREFIX) || keep.has(name)) continue
+    const outcome = await removeOwnedFile(join(skillsDir, name, "SKILL.md"), isGeneratedAgentFile)
+    if (outcome === undefined) continue
+    outcomes.push(outcome)
+    if (outcome.status === "removed") await removeIfEmpty(join(skillsDir, name))
+  }
+  return outcomes
+}
+
+/**
  * Export the Janus surface into `ctx.cursorDir` (the body of `install` and
  * `sync`; both are the same idempotent operation). Everything that can fail
  * validation — the config, the cross-family check, unparseable foreign JSON —
@@ -1073,17 +1148,31 @@ export async function exportGrok(ctx: GrokExportContext): Promise<GrokExportResu
     )),
   )
 
-  // Skills.
+  // Skills: the consultation skills, then the entry skills.
+  const skillsDir = join(ctx.cursorDir, "skills")
   const skills: GrokFileOutcome[] = []
   for (const [skill, content] of files.skills) {
     skills.push(
       await writeOwnedFile(
-        join(ctx.cursorDir, "skills", skill, "SKILL.md"),
+        join(skillsDir, skill, "SKILL.md"),
         content,
         isGeneratedSkill,
         "an existing skill without the generated-skill marker owns this name; kept",
       ),
     )
+  }
+  for (const [skill, content] of files.entrySkills) {
+    skills.push(
+      await writeOwnedFile(
+        join(skillsDir, skill, "SKILL.md"),
+        content,
+        isGeneratedAgentFile,
+        "an existing skill without the Janus fingerprint owns this name; kept",
+      ),
+    )
+  }
+  for (const outcome of await removeEntrySkillDirs(skillsDir, new Set(files.entrySkills.keys()))) {
+    if (outcome.status === "removed") skills.push({ ...outcome, note: "retired export" })
   }
 
   // Tool map (guardrail 0.2).
@@ -1219,9 +1308,10 @@ export interface GrokUninstallResult {
 
 /**
  * Janus-only uninstall: removes fingerprinted `janus-*` agents, `janus*`
- * commands, the generated skill files, the `janus-memory` server entry, and the
- * hook entries whose command targets this adapter's runner. Foreign files,
- * foreign MCP servers and foreign hooks are never touched; `grok-build.jsonc`,
+ * commands and `janus-*` entry skills, the generated skill files, the
+ * `janus-memory` server entry, and the hook entries whose command targets this
+ * adapter's runner. Foreign files, foreign MCP servers and foreign hooks are
+ * never touched; `grok-build.jsonc`,
  * `grok-tool-map.json` and the state trees are user data and stay.
  */
 export async function uninstallGrok(
@@ -1301,6 +1391,7 @@ export async function uninstallGrok(
     record(await removeOwnedFile(join(skillDir, "SKILL.md"), isGeneratedSkill))
     await removeIfEmpty(skillDir)
   }
+  for (const outcome of await removeEntrySkillDirs(join(ctx.cursorDir, "skills"), new Set())) record(outcome)
 
   if (servers !== undefined && mcp.value !== undefined && Object.hasOwn(servers, GROK_MEMORY_MCP_SERVER_NAME)) {
     if (mcpOwnsEntry) {
@@ -1452,11 +1543,20 @@ export async function inspectGrokInstall(ctx: GrokExportContext): Promise<GrokIn
     (name) => join(ctx.cursorDir, "commands", name),
     isGeneratedAgentFile,
   )
-  const skills = await compareGeneratedFiles(
+  const consultationSkills = await compareGeneratedFiles(
     expected.skills,
     (name) => join(ctx.cursorDir, "skills", name, "SKILL.md"),
     isGeneratedSkill,
   )
+  const entrySkills = await compareGeneratedFiles(
+    expected.entrySkills,
+    (name) => join(ctx.cursorDir, "skills", name, "SKILL.md"),
+    isGeneratedAgentFile,
+  )
+  const skills: FileComparison = {
+    missing: [...consultationSkills.missing, ...entrySkills.missing],
+    drifted: [...consultationSkills.drifted, ...entrySkills.drifted],
+  }
 
   let hooks: GrokInstallInspection["hooks"] = "missing"
   const hooksFile = await readJsonObject(join(ctx.cursorDir, "hooks.json")).catch(() => undefined)

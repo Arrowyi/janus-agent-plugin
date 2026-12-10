@@ -7,14 +7,15 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { AGENT_ROLES, computeProjectId, normalizeModelKey, type AgentRoleKey } from "@janus-agent/agent-runtime"
 
 import {
-  GROK_ENTRY_COMMAND_ROLES,
+  GROK_ENTRY_SKILL_ROLES,
+  GROK_EXPORTED_AGENT_ROLES,
   GROK_GENERATED_FINGERPRINT,
   GROK_MEMORY_MCP_SERVER_NAME,
   GrokExportError,
   checkExportedRoleModels,
   exportGrok,
   grokAgentName,
-  grokEntryCommandName,
+  grokEntrySkillName,
   inspectGrokInstall,
   isNativeReadonlyRole,
   resolveGrokExportContext,
@@ -135,40 +136,43 @@ function canonicalEntryHash(value: unknown): string {
 }
 
 describe("exportGrok — exported surface", () => {
-  it("exports 19 pinned janus-* agents assembled with the native dispatch profile", async () => {
+  it("exports 17 pinned janus-agent-* agents (the dispatch roles) assembled with the native dispatch profile", async () => {
     const { ctx, h } = makeFixture()
     const result = await exportGrok(ctx)
 
-    expect(result.agents.filter((o) => o.status === "created")).toHaveLength(19)
+    expect(GROK_EXPORTED_AGENT_ROLES).toHaveLength(17)
+    expect(GROK_EXPORTED_AGENT_ROLES).not.toContain("janus")
+    expect(GROK_EXPORTED_AGENT_ROLES).not.toContain("architect")
+    expect(result.agents.filter((o) => o.status === "created")).toHaveLength(17)
     const files = readdirSync(join(h.cursorDir, "agents")).sort()
-    expect(files).toEqual(AGENT_ROLES.map((role) => `${grokAgentName(role)}.md`).sort())
+    expect(files).toEqual(GROK_EXPORTED_AGENT_ROLES.map((role) => `${grokAgentName(role)}.md`).sort())
 
-    for (const role of AGENT_ROLES) {
-      const text = readFileSync(join(h.cursorDir, "agents", `janus-${role}.md`), "utf8")
+    for (const role of GROK_EXPORTED_AGENT_ROLES) {
+      const text = readFileSync(join(h.cursorDir, "agents", `janus-agent-${role}.md`), "utf8")
       expect(text.startsWith("---\n")).toBe(true)
-      expect(text).toContain(`name: janus-${role}\n`)
+      expect(text).toContain(`name: janus-agent-${role}\n`)
       expect(text).toContain(`model: ${GROK_BUILD_MODEL_DEFAULTS[role]}\n`)
       expect(text).toContain(GROK_GENERATED_FINGERPRINT)
       // The model-adaptation block is baked inline (no per-turn hook on Grok).
       expect(text).toContain("## Driving ")
     }
 
-    const techLead = readFileSync(join(h.cursorDir, "agents", "janus-tech-lead.md"), "utf8")
+    const techLead = readFileSync(join(h.cursorDir, "agents", "janus-agent-tech-lead.md"), "utf8")
     expect(techLead).toContain("## Runtime Bindings (injected by grok-build-adapter)")
     // dispatch-native.md grammar: per-role legal anchored line-1 headers.
     expect(techLead).toContain("[janus-dispatch: protocol=code_plan_review reviews_job_ids=<ids>]")
     expect(techLead).toContain("[janus-dispatch: protocol=code_plan_review stage=plan]")
     expect(techLead).toContain("[janus-dispatch: stage=outline|unit|reader|final reviews_job_ids=<ids>]")
     // Hub prompts address the native subagent types, not OpenCode agent names.
-    expect(techLead).toContain("`janus-code-engineer-junior`")
+    expect(techLead).toContain("`janus-agent-code-engineer-junior`")
     expect(techLead).toContain("`glm-5.3-flash`")
     expect(techLead).not.toContain("opencode-go/")
   })
 
-  it("keeps model syntax out of the exported janus-tech-lead.md body (frontmatter pin only)", async () => {
+  it("keeps model syntax out of the exported janus-agent-tech-lead.md body (frontmatter pin only)", async () => {
     const { ctx, h } = makeFixture()
     await exportGrok(ctx)
-    const text = readFileSync(join(h.cursorDir, "agents", "janus-tech-lead.md"), "utf8")
+    const text = readFileSync(join(h.cursorDir, "agents", "janus-agent-tech-lead.md"), "utf8")
     const body = text.replace(/^---\n[\s\S]*?\n---\n/, "")
     // The static frontmatter `model: <id>` pin is legitimate (asserted above); the
     // body itself carries no model pin line and no per-dispatch model override syntax.
@@ -190,27 +194,56 @@ describe("exportGrok — exported surface", () => {
   it("renders readonly: true in frontmatter exactly for the readonly seats", async () => {
     const { ctx, h } = makeFixture()
     await exportGrok(ctx)
-    for (const role of AGENT_ROLES) {
-      const text = readFileSync(join(h.cursorDir, "agents", `janus-${role}.md`), "utf8")
+    for (const role of GROK_EXPORTED_AGENT_ROLES) {
+      const text = readFileSync(join(h.cursorDir, "agents", `janus-agent-${role}.md`), "utf8")
       const frontmatter = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ""
       expect(frontmatter.includes("readonly: true")).toBe(isNativeReadonlyRole(role))
     }
   })
 
-  it("exports entry commands, the config/models operations commands, and the three skills", async () => {
+  it("exports the entry seats as user-invoked janus-skill-* skills with a Custom Mode badge", async () => {
+    const { ctx, h } = makeFixture()
+    await exportGrok(ctx)
+
+    const skillDirs = readdirSync(join(h.cursorDir, "skills")).filter((name) => name.startsWith("janus-")).sort()
+    expect(skillDirs).toEqual(GROK_ENTRY_SKILL_ROLES.map((role) => grokEntrySkillName(role)).sort())
+    expect(skillDirs).toEqual([
+      "janus-skill-architect",
+      "janus-skill-author",
+      "janus-skill-consultant",
+      "janus-skill-janus",
+      "janus-skill-simple",
+    ])
+    for (const role of GROK_ENTRY_SKILL_ROLES) {
+      const text = readFileSync(join(h.cursorDir, "skills", `janus-skill-${role}`, "SKILL.md"), "utf8")
+      const frontmatter = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ""
+      expect(frontmatter).toContain(`name: janus-skill-${role}\n`)
+      expect(frontmatter).toMatch(/^description: ".+"$/m)
+      expect(frontmatter).toContain("disable-model-invocation: true")
+      expect(frontmatter).toMatch(/^icon: [a-z-]+$/m)
+      expect(frontmatter).toMatch(/^color: [a-z]+$/m)
+      expect(frontmatter).not.toMatch(/^model:/m)
+      expect(text).toContain(GROK_GENERATED_FINGERPRINT)
+      // The main chat's model is the user's pick: no baked adaptation block.
+      expect(text).not.toContain("## Driving ")
+    }
+
+    const architect = readFileSync(join(h.cursorDir, "skills", "janus-skill-architect", "SKILL.md"), "utf8")
+    // Hub prompts address the native subagent types of the dispatch roles.
+    expect(architect).toContain("`janus-agent-tech-lead`")
+    expect(architect).not.toContain("`janus-tech-lead`")
+    const simple = readFileSync(join(h.cursorDir, "skills", "janus-skill-simple", "SKILL.md"), "utf8")
+    // An entry-only seat is named by its entry skill.
+    expect(simple).toContain("`janus-skill-architect`")
+    expect(simple).not.toContain("`janus-agent-architect`")
+  })
+
+  it("exports the config/models operations commands and the three consultation skills", async () => {
     const { ctx, h, installRoot } = makeFixture()
     const result = await exportGrok(ctx)
 
     const commands = readdirSync(join(h.cursorDir, "commands")).sort()
-    expect(commands).toEqual(
-      [
-        ...GROK_ENTRY_COMMAND_ROLES.map((role) => `${grokEntryCommandName(role)}.md`),
-        "janus-config.md",
-        "janus-models.md",
-      ].sort(),
-    )
-    expect(commands).toContain("janus.md")
-    expect(commands).toContain("janus-architect.md")
+    expect(commands).toEqual(["janus-config.md", "janus-models.md"])
     const config = readFileSync(join(h.cursorDir, "commands", "janus-config.md"), "utf8")
     expect(config).toContain(GROK_GENERATED_FINGERPRINT)
     expect(config).toContain(`${BUN} ${installRoot}/dist/janus-config.js --client grok-build`)
@@ -223,6 +256,47 @@ describe("exportGrok — exported surface", () => {
       )
     }
     expect(result.skills.every((o) => o.status === "created")).toBe(true)
+    expect(result.skills).toHaveLength(3 + GROK_ENTRY_SKILL_ROLES.length)
+  })
+
+  it("retires a pre-rename export: old janus-<role> agents and entry commands go, foreign files stay", async () => {
+    const { ctx, h } = makeFixture()
+    const legacy = (body: string): string => `${GROK_GENERATED_FINGERPRINT}\n${body}\n`
+    mkdirSync(join(h.cursorDir, "agents"), { recursive: true })
+    mkdirSync(join(h.cursorDir, "commands"), { recursive: true })
+    mkdirSync(join(h.cursorDir, "skills", "janus-mine"), { recursive: true })
+    for (const role of AGENT_ROLES) {
+      writeFileSync(join(h.cursorDir, "agents", `janus-${role}.md`), `---\nname: janus-${role}\n---\n${legacy("old")}`, "utf8")
+    }
+    for (const name of ["janus.md", "janus-architect.md", "janus-consultant.md", "janus-simple.md", "janus-author.md"]) {
+      writeFileSync(join(h.cursorDir, "commands", name), legacy("old entry"), "utf8")
+    }
+    writeFileSync(join(h.cursorDir, "agents", "janus-notes.md"), "a user's own agent\n", "utf8")
+    writeFileSync(join(h.cursorDir, "skills", "janus-mine", "SKILL.md"), "a user's own skill\n", "utf8")
+
+    const result = await exportGrok(ctx)
+
+    expect(readdirSync(join(h.cursorDir, "agents")).sort()).toEqual(
+      [...GROK_EXPORTED_AGENT_ROLES.map((role) => `${grokAgentName(role)}.md`), "janus-notes.md"].sort(),
+    )
+    expect(readdirSync(join(h.cursorDir, "commands")).sort()).toEqual(["janus-config.md", "janus-models.md"])
+    expect(result.agents.filter((o) => o.note === "retired export")).toHaveLength(AGENT_ROLES.length)
+    expect(result.commands.filter((o) => o.note === "retired export")).toHaveLength(5)
+    expect(readFileSync(join(h.cursorDir, "agents", "janus-notes.md"), "utf8")).toBe("a user's own agent\n")
+    expect(readFileSync(join(h.cursorDir, "skills", "janus-mine", "SKILL.md"), "utf8")).toBe("a user's own skill\n")
+  })
+
+  it("retires a fingerprinted entry skill that is no longer exported", async () => {
+    const { ctx, h } = makeFixture()
+    mkdirSync(join(h.cursorDir, "skills", "janus-skill-retired"), { recursive: true })
+    writeFileSync(
+      join(h.cursorDir, "skills", "janus-skill-retired", "SKILL.md"),
+      `---\nname: janus-skill-retired\n---\n${GROK_GENERATED_FINGERPRINT}\nold\n`,
+      "utf8",
+    )
+    const result = await exportGrok(ctx)
+    expect(() => statSync(join(h.cursorDir, "skills", "janus-skill-retired"))).toThrow()
+    expect(result.skills.find((o) => o.path.includes("janus-skill-retired"))?.note).toBe("retired export")
   })
 
   it("seeds grok-tool-map.json with schema-valid built-in entries marked not userModified", async () => {
@@ -255,7 +329,7 @@ describe("exportGrok — exported surface", () => {
   it("honors model_aliases for the baked prompt block without reclassifying the family", async () => {
     const { ctx, h } = makeFixture({ model_aliases: { gemini38flash: "claudehaiku55" } })
     await exportGrok(ctx)
-    const simple = readFileSync(join(h.cursorDir, "agents", "janus-simple.md"), "utf8")
+    const simple = readFileSync(join(h.cursorDir, "agents", "janus-agent-simple.md"), "utf8")
     expect(simple).toContain("model: gemini-3.8-flash\n")
     expect(simple).toContain("## Driving Claude Haiku 5.5")
     expect(simple).not.toContain("## Driving Gemini 3.8-Flash")
@@ -269,7 +343,7 @@ describe("exportGrok — exported surface", () => {
     expect(result.models.consultant).toBe("claude-sonnet-5-5")
     expect(result.models.architect).toBe("claude-sonnet-5-5")
     expect(result.models.author).toBe("claude-sonnet-5-5")
-    expect(readFileSync(join(h.cursorDir, "agents", "janus-tech-lead.md"), "utf8")).toContain("model: glm-5.3-flash\n")
+    expect(readFileSync(join(h.cursorDir, "agents", "janus-agent-tech-lead.md"), "utf8")).toContain("model: glm-5.3-flash\n")
     expect(resolveGrokRoleModels(GrokBuildConfigSchema.parse({})).architect).toBe(GROK_BUILD_MODEL_DEFAULTS.architect)
   })
 })
@@ -309,18 +383,18 @@ describe("exportGrok — merge-only foreign state", () => {
     mkdirSync(join(h.cursorDir, "agents"), { recursive: true })
     mkdirSync(join(h.cursorDir, "commands"), { recursive: true })
     mkdirSync(join(h.cursorDir, "skills", "consultation"), { recursive: true })
-    writeFileSync(join(h.cursorDir, "agents", "janus-tech-lead.md"), "user agent\n", "utf8")
+    writeFileSync(join(h.cursorDir, "agents", "janus-agent-tech-lead.md"), "user agent\n", "utf8")
     writeFileSync(join(h.cursorDir, "agents", "janus-mine.md"), "user agent 2\n", "utf8")
     writeFileSync(join(h.cursorDir, "commands", "janus-config.md"), "user command\n", "utf8")
     writeFileSync(join(h.cursorDir, "skills", "consultation", "SKILL.md"), "user skill\n", "utf8")
 
     const result = await exportGrok(ctx)
 
-    expect(readFileSync(join(h.cursorDir, "agents", "janus-tech-lead.md"), "utf8")).toBe("user agent\n")
+    expect(readFileSync(join(h.cursorDir, "agents", "janus-agent-tech-lead.md"), "utf8")).toBe("user agent\n")
     expect(readFileSync(join(h.cursorDir, "agents", "janus-mine.md"), "utf8")).toBe("user agent 2\n")
     expect(readFileSync(join(h.cursorDir, "commands", "janus-config.md"), "utf8")).toBe("user command\n")
     expect(readFileSync(join(h.cursorDir, "skills", "consultation", "SKILL.md"), "utf8")).toBe("user skill\n")
-    expect(result.agents.find((o) => o.path.endsWith("janus-tech-lead.md"))?.status).toBe("skipped-foreign")
+    expect(result.agents.find((o) => o.path.endsWith("janus-agent-tech-lead.md"))?.status).toBe("skipped-foreign")
     expect(result.skills.find((o) => o.path.includes("/consultation/"))?.status).toBe("skipped-foreign")
     expect(result.warnings.length).toBeGreaterThanOrEqual(3)
   })
@@ -482,7 +556,7 @@ describe("exportGrok — idempotence and tool-map preservation (guardrail 0.2)",
     expect(readFileSync(path, "utf8")).toBe(before)
     expect(result.warnings.some((w) => w.includes("fail-closed") && w.includes("NOT rewritten"))).toBe(true)
     // The rest of the export still completed.
-    expect(readdirSync(join(h.cursorDir, "agents"))).toHaveLength(19)
+    expect(readdirSync(join(h.cursorDir, "agents"))).toHaveLength(17)
   })
 })
 
@@ -585,10 +659,10 @@ describe("export-time cross-family check", () => {
   it("every default model has a shipped prompt block that the export bakes", async () => {
     const { ctx, h } = makeFixture()
     await exportGrok(ctx)
-    for (const role of AGENT_ROLES) {
+    for (const role of GROK_EXPORTED_AGENT_ROLES) {
       const key = normalizeModelKey(GROK_BUILD_MODEL_DEFAULTS[role])
       const block = readFileSync(join(REPO_ASSETS, "model-prompts", `${key}.md`), "utf8").trim()
-      expect(readFileSync(join(h.cursorDir, "agents", `janus-${role}.md`), "utf8")).toContain(block)
+      expect(readFileSync(join(h.cursorDir, "agents", `janus-agent-${role}.md`), "utf8")).toContain(block)
     }
   })
 })
@@ -662,26 +736,26 @@ describe("inspectGrokInstall", () => {
     writeFileSync(join(h.configDir, "grok-build.jsonc"), JSON.stringify({ tech_lead_model: "gemini-4-argon" }), "utf8")
     const inspection = await inspectGrokInstall(ctx)
     expect(inspection.stalePins).toEqual([
-      { agent: "janus-tech-lead.md", exported: "glm-5.3", expected: "gemini-4-argon" },
+      { agent: "janus-agent-tech-lead.md", exported: "glm-5.3", expected: "gemini-4-argon" },
     ])
-    expect(inspection.problems.join("\n")).toContain('janus-tech-lead.md pins "glm-5.3" but the config resolves "gemini-4-argon"')
+    expect(inspection.problems.join("\n")).toContain('janus-agent-tech-lead.md pins "glm-5.3" but the config resolves "gemini-4-argon"')
   })
 
   it("flags missing files and hook drift, and reports an empty tree as not installed", async () => {
     const { ctx, h } = makeFixture()
     const empty = await inspectGrokInstall(ctx)
-    expect(empty.missingAgents).toHaveLength(19)
+    expect(empty.missingAgents).toHaveLength(17)
     expect(empty.hooks).toBe("missing")
 
     await exportGrok(ctx)
     const { rmSync } = await import("node:fs")
-    rmSync(join(h.cursorDir, "agents", "janus-janus.md"))
+    rmSync(join(h.cursorDir, "agents", "janus-agent-simple.md"))
     const drifted = JSON.parse(readFileSync(join(h.cursorDir, "hooks.json"), "utf8")) as { hooks: Record<string, { timeout: number }[]> }
     const first = drifted.hooks.postToolUse?.[0]
     if (first !== undefined) first.timeout = 99
     writeFileSync(join(h.cursorDir, "hooks.json"), JSON.stringify(drifted), "utf8")
     const inspection = await inspectGrokInstall(ctx)
-    expect(inspection.missingAgents).toEqual(["janus-janus.md"])
+    expect(inspection.missingAgents).toEqual(["janus-agent-simple.md"])
     expect(inspection.hooks).toBe("drifted")
   })
 })
@@ -1106,12 +1180,12 @@ describe("inspectGrokInstall — substantive drift (mutation tests)", () => {
   it("flags a truncated agent body that keeps its fingerprint and pin", async () => {
     const { ctx, h } = makeFixture()
     await exportGrok(ctx)
-    cut(join(h.cursorDir, "agents", "janus-tech-lead.md"))
+    cut(join(h.cursorDir, "agents", "janus-agent-tech-lead.md"))
     const inspection = await inspectGrokInstall(ctx)
     expect(inspection.stalePins).toEqual([])
-    expect(inspection.driftedAgents).toEqual(["janus-tech-lead.md"])
-    expect(inspection.problems.join("\n")).toContain("janus-tech-lead.md")
-    expect(inspection.problems.join("\n")).toContain("differ from what the config exports: janus-tech-lead.md")
+    expect(inspection.driftedAgents).toEqual(["janus-agent-tech-lead.md"])
+    expect(inspection.problems.join("\n")).toContain("janus-agent-tech-lead.md")
+    expect(inspection.problems.join("\n")).toContain("differ from what the config exports: janus-agent-tech-lead.md")
   })
 
   it("flags a truncated command body", async () => {

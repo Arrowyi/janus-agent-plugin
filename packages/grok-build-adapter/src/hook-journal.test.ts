@@ -38,7 +38,7 @@ describe("journal-grok persistence", () => {
       const spec = buildGrokJobSpec({
         jobID: "agent-uuid-1",
         role: "code-engineer-junior",
-        agentName: "janus-code-engineer-junior",
+        agentName: "janus-agent-code-engineer-junior",
         model: "glm-5.3-flash",
         prompt: "Implement the helpers.",
         parentID: "agent-uuid-1",
@@ -64,7 +64,7 @@ describe("journal-grok persistence", () => {
     const spec = buildGrokJobSpec({
       jobID: "continuation-id",
       role: "code-engineer-junior",
-      agentName: "janus-code-engineer-junior",
+      agentName: "janus-agent-code-engineer-junior",
       model: "glm-5.3-flash",
       prompt: "Apply the review fixes.",
       parentID: "agent-uuid-1",
@@ -87,7 +87,7 @@ describe("journal-grok persistence", () => {
       const spec = buildGrokJobSpec({
         jobID: "agent-concurrent",
         role: "tech-lead",
-        agentName: "janus-tech-lead",
+        agentName: "janus-agent-tech-lead",
         model: "glm-5.3",
         prompt: "",
         parentID: "agent-concurrent",
@@ -115,7 +115,7 @@ describe("journal-grok persistence", () => {
       const continuation = buildGrokJobSpec({
         jobID: CONTINUATION_CONCURRENT,
         role: "code-engineer-junior",
-        agentName: "janus-code-engineer-junior",
+        agentName: "janus-agent-code-engineer-junior",
         model: "glm-5.3-flash",
         prompt: "",
         parentID: "agent-root",
@@ -152,7 +152,7 @@ describe("journal-grok persistence", () => {
       const spec = buildGrokJobSpec({
         jobID: "agent-orphan",
         role: "tech-lead",
-        agentName: "janus-tech-lead",
+        agentName: "janus-agent-tech-lead",
         model: "glm-5.3",
         prompt: "",
         parentID: "agent-orphan",
@@ -191,7 +191,7 @@ describe("journal-grok persistence", () => {
       const spec = buildGrokJobSpec({
         jobID: "agent-stalled",
         role: "tech-lead",
-        agentName: "janus-tech-lead",
+        agentName: "janus-agent-tech-lead",
         model: "glm-5.3",
         prompt: "",
         parentID: "agent-stalled",
@@ -225,7 +225,7 @@ describe("journal-grok persistence", () => {
       const spec = buildGrokJobSpec({
         jobID: "agent-race",
         role: "tech-lead",
-        agentName: "janus-tech-lead",
+        agentName: "janus-agent-tech-lead",
         model: "glm-5.3",
         prompt: "",
         parentID: "agent-race",
@@ -254,7 +254,7 @@ describe("journal-grok persistence", () => {
       const spec = buildGrokJobSpec({
         jobID: "agent-cleanup",
         role: "tech-lead",
-        agentName: "janus-tech-lead",
+        agentName: "janus-agent-tech-lead",
         model: "glm-5.3",
         prompt: "",
         parentID: "agent-cleanup",
@@ -287,7 +287,7 @@ describe("journal-grok persistence", () => {
         spec: buildGrokJobSpec({
           jobID: "agent-held",
           role: "tech-lead",
-          agentName: "janus-tech-lead",
+          agentName: "janus-agent-tech-lead",
           model: "glm-5.3",
           prompt: "",
           parentID: "agent-held",
@@ -319,7 +319,7 @@ describe("journal-grok persistence", () => {
       const spec = buildGrokJobSpec({
         jobID: "agent-torn-tail",
         role: "tech-lead",
-        agentName: "janus-tech-lead",
+        agentName: "janus-agent-tech-lead",
         model: "glm-5.3",
         prompt: "",
         parentID: "agent-torn-tail",
@@ -383,7 +383,7 @@ describe("journal-grok persistence", () => {
       const spec = buildGrokJobSpec({
         jobID: "agent-uuid-2",
         role: "tech-lead",
-        agentName: "janus-tech-lead",
+        agentName: "janus-agent-tech-lead",
         model: "glm-5.3",
         prompt: "Plan.",
         parentID: "agent-uuid-2",
@@ -407,7 +407,7 @@ function rootSpec(workspace: string, jobID: string, model = "glm-5.3-flash"): Jo
   return buildGrokJobSpec({
     jobID,
     role: "code-engineer-junior",
-    agentName: "janus-code-engineer-junior",
+    agentName: "janus-agent-code-engineer-junior",
     model,
     prompt: "",
     parentID: jobID,
@@ -422,7 +422,7 @@ function continuationSpec(workspace: string, rootID: string, overrides: Partial<
     ...buildGrokJobSpec({
       jobID: sha256Hex(`tu-${rootID}`),
       role: "code-engineer-junior",
-      agentName: "janus-code-engineer-junior",
+      agentName: "janus-agent-code-engineer-junior",
       model: "glm-5.3-flash",
       prompt: "",
       parentID: rootID,

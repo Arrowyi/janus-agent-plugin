@@ -26,7 +26,7 @@ describe("Grok privileged-path capability context", () => {
     journalGrok: join(test.stateRoot, "journal-grok", test.projectID, "agent.jsonl"),
     grokActive: join(test.stateRoot, "grok-active", test.projectID, "abc.json"),
     config: join(test.configDir, "grok-build.jsonc"),
-    cursor: join(test.cursorDir, "agents", "janus-tech-lead.md"),
+    cursor: join(test.cursorDir, "agents", "janus-agent-tech-lead.md"),
   }
 
   it("derives the four families, dropping ~/.cursor for primary seats", () => {

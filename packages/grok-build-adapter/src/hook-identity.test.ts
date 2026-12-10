@@ -18,7 +18,7 @@ function root(jobID: string): JobSpec {
   return buildGrokJobSpec({
     jobID,
     role: "code-engineer-junior",
-    agentName: "janus-code-engineer-junior",
+    agentName: "janus-agent-code-engineer-junior",
     model: "glm-5.3-flash",
     prompt: "",
     parentID: jobID,
@@ -32,7 +32,7 @@ function continuation(rootID: string, overrides: Partial<JobSpec> = {}): JobSpec
     ...buildGrokJobSpec({
       jobID: sha256Hex("tu"),
       role: "code-engineer-junior",
-      agentName: "janus-code-engineer-junior",
+      agentName: "janus-agent-code-engineer-junior",
       model: "glm-5.3-flash",
       prompt: "",
       parentID: rootID,

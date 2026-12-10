@@ -187,7 +187,7 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
   it("re-exports the agents after a real apply and reports the sync", async () => {
     const harness = makeHarness()
     await exportGrok(harness.context)
-    const janusAgent = join(harness.h.cursorDir, "agents", "janus-janus.md")
+    const janusAgent = join(harness.h.cursorDir, "agents", "janus-agent-code-engineer-junior.md")
     expect(readText(janusAgent)).toContain("## Driving GLM-5.3-Flash")
 
     // Preview: nothing is written, nothing is re-exported.
@@ -201,7 +201,7 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
     ).toBe(0)
     expect(readText(join(harness.h.configDir, "grok-build.jsonc"))).toContain("claudehaiku55")
     expect(harness.text()).toContain("已自动同步 Grok Build 导出")
-    expect(harness.text()).toContain("agents:   2 updated, 17 unchanged")
+    expect(harness.text()).toContain("agents:   16 unchanged, 1 updated")
     const after = readText(janusAgent)
     expect(after).toContain("model: glm-5.3-flash\n")
     expect(after).toContain("## Driving Claude Haiku 5.5")
@@ -211,7 +211,7 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
   it("sets <role>_model to a bare native id end to end: validator-accepted, applied, and synced", async () => {
     const harness = makeHarness()
     await exportGrok(harness.context)
-    const agent = join(harness.h.cursorDir, "agents", "janus-code-engineer-junior.md")
+    const agent = join(harness.h.cursorDir, "agents", "janus-agent-code-engineer-junior.md")
     expect(readText(agent)).toContain("model: glm-5.3-flash\n")
 
     // Preview: accepted by the host validator, shows the diff, writes nothing.
@@ -228,7 +228,7 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
     // The stale pin is gone: the exported agent carries the new model.
     expect(readText(agent)).toContain("model: glm-5.3\n")
     expect(readText(agent)).toContain("## Driving GLM-5.3")
-    expect(readText(join(harness.h.cursorDir, "agents", "janus-code-engineer-senior.md"))).toContain("model: glm-5.3\n")
+    expect(readText(join(harness.h.cursorDir, "agents", "janus-agent-code-engineer-senior.md"))).toContain("model: glm-5.3\n")
   })
 
   it("the host validator still refuses slashed and unpinned ids before anything is written", async () => {
@@ -286,7 +286,7 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
   it("a bare-id apply that sets a same-family pair writes, then the sync re-exports with an advisory warning", async () => {
     const harness = makeHarness()
     await exportGrok(harness.context)
-    const reviewer = join(harness.h.cursorDir, "agents", "janus-code-reviewer-junior.md")
+    const reviewer = join(harness.h.cursorDir, "agents", "janus-agent-code-reviewer-junior.md")
     expect(readText(reviewer)).toContain("model: claude-haiku-5-5")
     expect(
       await harness.run(["--client", "grok-build", "set", "code_reviewer_junior_model", "glm-5.3-flash", "--apply"]),
@@ -301,7 +301,7 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
     const harness = makeHarness()
     await exportGrok(harness.context)
     const pin = (role: string): string =>
-      /^model: (.+)$/m.exec(readText(join(harness.h.cursorDir, "agents", `janus-${role}.md`)))?.[1] ?? ""
+      /^model: (.+)$/m.exec(readText(join(harness.h.cursorDir, "agents", `janus-agent-${role}.md`)))?.[1] ?? ""
     expect(pin("tech-lead")).toBe("glm-5.3")
 
     // The runner writes the model change (the seam stands in for the editor so
@@ -319,7 +319,7 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
     expect(pin("code-engineer-senior")).toBe("glm-5.3")
     // Hub prompts that list the tech-lead's model were re-assembled too.
     expect(harness.text()).toMatch(/agents: +\d+ updated, \d+ unchanged/)
-    expect(readText(join(harness.h.cursorDir, "agents", "janus-janus.md"))).toContain("`gemini-4-neon`")
+    expect(readText(join(harness.h.cursorDir, "skills", "janus-skill-janus", "SKILL.md"))).toContain("`gemini-4-neon`")
   })
 
   it("export-time check: an unpinned model change exits 1, warns about stale pins, and leaves agents as they were", async () => {
@@ -365,7 +365,7 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
     ).toBe(0)
     expect(harness.text()).toContain("warning:")
     expect(harness.text()).toContain('shares family "glm"')
-    expect(readText(join(harness.h.cursorDir, "agents", "janus-code-reviewer-junior.md"))).toContain("model: glm-5.3-flash")
+    expect(readText(join(harness.h.cursorDir, "agents", "janus-agent-code-reviewer-junior.md"))).toContain("model: glm-5.3-flash")
   })
 
   it("does not sync on a preview, a no-op apply, or a failed write", async () => {

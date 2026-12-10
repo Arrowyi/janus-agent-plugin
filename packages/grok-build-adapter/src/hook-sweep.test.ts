@@ -55,7 +55,7 @@ describe("bounded sweeps", () => {
           spec: buildGrokJobSpec({
             jobID,
             role: "tech-lead",
-            agentName: "janus-tech-lead",
+            agentName: "janus-agent-tech-lead",
             model: "glm-5.3",
             prompt: "",
             parentID: continuationOf ?? jobID,
@@ -110,7 +110,7 @@ describe("bounded sweeps", () => {
           spec: buildGrokJobSpec({
             jobID,
             role: "tech-lead",
-            agentName: "janus-tech-lead",
+            agentName: "janus-agent-tech-lead",
             model: "glm-5.3",
             prompt: "",
             parentID: jobID,
@@ -166,7 +166,7 @@ describe("bounded sweeps", () => {
         spec: buildGrokJobSpec({
           jobID: "aged-root",
           role: "tech-lead",
-          agentName: "janus-tech-lead",
+          agentName: "janus-agent-tech-lead",
           model: "glm-5.3",
           prompt: "",
           parentID: "aged-root",
@@ -207,7 +207,7 @@ describe("bounded sweeps", () => {
         spec: buildGrokJobSpec({
           jobID: "aged-root",
           role: "tech-lead",
-          agentName: "janus-tech-lead",
+          agentName: "janus-agent-tech-lead",
           model: "glm-5.3",
           prompt: "",
           parentID: "aged-root",
@@ -248,7 +248,7 @@ describe("bounded sweeps", () => {
         spec: buildGrokJobSpec({
           jobID: "aged-root",
           role: "tech-lead",
-          agentName: "janus-tech-lead",
+          agentName: "janus-agent-tech-lead",
           model: "glm-5.3",
           prompt: "",
           parentID: "aged-root",
@@ -282,7 +282,7 @@ describe("bounded sweeps", () => {
             v: 1,
             kind: "janus",
             tool_use_id: "tu-late-resume",
-            subagent_type: "janus-code-engineer-junior",
+            subagent_type: "janus-agent-code-engineer-junior",
             project_id: test.projectID,
             workspace: test.workspace,
             created_at: NOW,
@@ -314,7 +314,7 @@ describe("bounded sweeps", () => {
           spec: buildGrokJobSpec({
             jobID,
             role: "tech-lead",
-            agentName: "janus-tech-lead",
+            agentName: "janus-agent-tech-lead",
             model: "glm-5.3",
             prompt: "",
             parentID: continuationOf ?? jobID,
@@ -376,7 +376,7 @@ describe("bounded sweeps", () => {
         spec: buildGrokJobSpec({
           jobID: "aged-root",
           role: "tech-lead",
-          agentName: "janus-tech-lead",
+          agentName: "janus-agent-tech-lead",
           model: "glm-5.3",
           prompt: "",
           parentID: "aged-root",
@@ -432,7 +432,7 @@ describe("bounded sweeps", () => {
         spec: buildGrokJobSpec({
           jobID: "agent-root",
           role: "tech-lead",
-          agentName: "janus-tech-lead",
+          agentName: "janus-agent-tech-lead",
           model: "glm-5.3",
           prompt: "",
           parentID: "agent-root",
@@ -449,7 +449,7 @@ describe("bounded sweeps", () => {
         spec: buildGrokJobSpec({
           jobID: CONTINUATION_X,
           role: "code-engineer-junior",
-          agentName: "janus-code-engineer-junior",
+          agentName: "janus-agent-code-engineer-junior",
           model: "glm-5.3-flash",
           prompt: "",
           parentID: "agent-root",
@@ -510,7 +510,7 @@ describe("bounded sweeps", () => {
         v: 1,
         kind: "janus",
         tool_use_id: "tu-unstamped",
-        subagent_type: "janus-code-engineer-junior",
+        subagent_type: "janus-agent-code-engineer-junior",
         subagent_id: "sa-unstamped",
         project_id: test.projectID,
         workspace: test.workspace,
@@ -520,7 +520,7 @@ describe("bounded sweeps", () => {
       })
       const stop = await runGrokHookEvent(
         agentStop({
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           subagentID: "sa-unstamped",
           childConversationID: "agent-unstamped",
           workspace: test.workspace,

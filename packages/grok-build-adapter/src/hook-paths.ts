@@ -20,6 +20,9 @@ import { join } from "node:path"
 
 import type { AgentRoleKey } from "@janus-agent/agent-runtime"
 
+/** Prefix of an exported Janus subagent type (`janus-agent-<role>`). */
+export const GROK_AGENT_PREFIX = "janus-agent-"
+
 /** A live correlation older than this is stale and swept from `grok-active/`. */
 export const GROK_ACTIVE_MAX_AGE_MS = 24 * 3_600_000
 

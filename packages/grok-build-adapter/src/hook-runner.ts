@@ -15,7 +15,7 @@
  * - `preToolUse(Task)`: canonical role, explicit caller identity, the
  *   direct-probe allow-list, the caller DAG, the parent's admission stamp, the
  *   anchored line-1 dispatch header (fresh and resume), the advisory
- *   `janus-tech-lead` transcript watermark, and the launch correlation file.
+ *   `janus-agent-tech-lead` transcript watermark, and the launch correlation file.
  * - inside-subagent `preToolUse`: `kind: "foreign"` passes untouched;
  *   `kind: "janus"` without the admission stamp denies every tool call (the
  *   host ignores a `subagentStart` deny, so the stamp is the sole admission
@@ -83,6 +83,7 @@ import {
   type PersistResult,
 } from "./hook-journal.ts"
 import {
+  GROK_AGENT_PREFIX,
   sha256Hex,
   resolveGrokActiveRoot,
   resolveGrokErrorLogPath,
@@ -204,9 +205,14 @@ function workspaceDirectory(payload: Payload): string {
   return process.cwd()
 }
 
+/**
+ * The dispatch role a `janus-agent-<role>` subagent type names. Any other
+ * `janus-*` type (an entry-only seat, or a stale pre-rename `janus-<role>`
+ * file) is still a Janus launch and is denied fail-closed.
+ */
 function canonicalRole(subagentType: string): DispatchRole | undefined {
-  if (!subagentType.startsWith("janus-")) return undefined
-  return normalizeDispatchRole(subagentType.slice("janus-".length))
+  if (!subagentType.startsWith(GROK_AGENT_PREFIX)) return undefined
+  return normalizeDispatchRole(subagentType.slice(GROK_AGENT_PREFIX.length))
 }
 
 function isJanusType(subagentType: string | undefined): boolean {
@@ -333,7 +339,7 @@ async function handleSubagentStart(
   if (role === undefined) {
     return deny(
       `${subagentType} is not a dispatchable Janus role`,
-      "only canonical dispatch roles may launch here; janus and architect are not dispatchable",
+      `only ${GROK_AGENT_PREFIX}<dispatch role> subagents may launch here; janus and architect are not dispatchable — run janus-grok sync if an older janus-<role> agent file remains`,
     )
   }
   const toolUseID = text(payload, "tool_call_id") ?? text(payload, "subagent_id")
@@ -519,7 +525,7 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   if (role === undefined) {
     return deny(
       `${subagentType} is not a dispatchable Janus role`,
-      "only canonical dispatch roles may be launched; janus and architect are not dispatchable",
+      `only ${GROK_AGENT_PREFIX}<dispatch role> subagents may be launched; janus and architect are not dispatchable — run janus-grok sync if an older janus-<role> agent file remains`,
     )
   }
 

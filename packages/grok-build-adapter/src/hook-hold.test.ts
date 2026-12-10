@@ -37,7 +37,7 @@ async function seedRoot(env: NodeJS.ProcessEnv, workspace: string, jobID: string
     spec: buildGrokJobSpec({
       jobID,
       role: "tech-lead",
-      agentName: "janus-tech-lead",
+      agentName: "janus-agent-tech-lead",
       model: "glm-5.3",
       prompt: "",
       parentID: jobID,
@@ -268,7 +268,7 @@ describe("pinned-evidence holds", () => {
         spec: buildGrokJobSpec({
           jobID: "agent-torn",
           role: "tech-lead",
-          agentName: "janus-tech-lead",
+          agentName: "janus-agent-tech-lead",
           model: "glm-5.3",
           prompt: "",
           parentID: "agent-torn",
@@ -496,7 +496,7 @@ describe("pinned-evidence holds", () => {
             spec: buildGrokJobSpec({
               jobID: "agent-a",
               role: "tech-lead",
-              agentName: "janus-tech-lead",
+              agentName: "janus-agent-tech-lead",
               model: "glm-5.3",
               prompt: "",
               parentID: "agent-a",

@@ -21,7 +21,7 @@ const record = (overrides: Partial<CorrelationRecord> = {}): CorrelationRecord =
   v: 1,
   kind: "janus",
   tool_use_id: "tu-with\nnewline",
-  subagent_type: "janus-tech-lead",
+  subagent_type: "janus-agent-tech-lead",
   project_id: "demo-project-00000000",
   workspace: "/tmp/workspace",
   created_at: 1_700_000_000_000,

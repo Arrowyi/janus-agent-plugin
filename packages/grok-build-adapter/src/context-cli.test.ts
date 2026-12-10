@@ -56,7 +56,7 @@ function seedState(h: HookTestEnv): void {
   const root = buildGrokJobSpec({
     jobID: "agent-uuid-1",
     role: "code-engineer-junior",
-    agentName: "janus-code-engineer-junior",
+    agentName: "janus-agent-code-engineer-junior",
     model: "glm-5.3-flash",
     prompt: "do it",
     parentID: "agent-uuid-1",

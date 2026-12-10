@@ -121,8 +121,8 @@ Restart OpenCode. The plugin registers the 19 agents, the memory MCP, the three 
 
 Grok Build has no plugin entry point, so Janus reaches it by export: `bin/janus-grok install` (or `sync`) writes Janus into `~/.cursor/`. The export contains:
 
-- the `janus-*` agents and `janus*` commands;
-- the three skills (`consultation`, `consultation-design`, `consultation-doc`);
+- the 17 dispatchable roles as `janus-agent-<role>` subagents, and the five entry roles (`janus`, `simple`, `consultant`, `architect`, `author`) as `janus-skill-<role>` skills, which the Agents Window can hold as a Custom Mode for a whole session;
+- the `/janus-config` and `/janus-models` commands and the three skills (`consultation`, `consultation-design`, `consultation-doc`);
 - a `mcp.json` that merges in the `janus-memory` server (MCP: the local tool-server interface) and a `hooks.json` that adds Janus's guard hooks (small scripts Grok Build runs at agent events). Both are merged into your existing files, so other entries stay;
 - `grok-tool-map.json`, the two-way map between Grok Build and Janus tool names. It is seeded under `~/.config/janus-agent/` rather than `~/.cursor/`. On `sync`, Janus regenerates the entries from its current defaults and preserves only the entries you have marked `userModified: true`; unmarked edits and unmarked entries you added are not kept.
 

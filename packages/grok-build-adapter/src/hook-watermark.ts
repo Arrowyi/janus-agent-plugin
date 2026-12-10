@@ -6,7 +6,7 @@
  * later). The runner therefore estimates tokens conservatively as
  * `ceil(characters / 2)` and labels the number as an estimate everywhere it is
  * surfaced. It never blocks: an unreadable or null transcript fails open, a
- * missing `janus-tech-lead` transcript just produces no advisory.
+ * missing `janus-agent-tech-lead` transcript just produces no advisory.
  *
  * Row schema (synthetic fixtures mirror it): `{ role, message: { content:
  * [{ type: "text", text }] } }` plus `{ type: "turn_ended" }` rows.
@@ -64,7 +64,7 @@ export async function readTranscriptTokens(path: string | null | undefined): Pro
 }
 
 /**
- * Build the advisory line for a `janus-tech-lead` launch, or undefined when
+ * Build the advisory line for a `janus-agent-tech-lead` launch, or undefined when
  * the estimate is unknown, the watermark is disabled, or the estimate is below
  * the warn threshold.
  */

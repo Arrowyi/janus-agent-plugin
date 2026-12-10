@@ -73,9 +73,9 @@ function expectDenyBoth(output: GrokHookOutput): void {
 }
 
 async function runTechLeadChain(h: Harness, toolUseID = "tu-tech"): Promise<void> {
-  expect((await h.handle(taskPre({ toolUseID, subagentType: "janus-tech-lead", workspace: h.test.workspace }))).permission).toBe("allow")
+  expect((await h.handle(taskPre({ toolUseID, subagentType: "janus-agent-tech-lead", workspace: h.test.workspace }))).permission).toBe("allow")
   expect(
-    (await h.handle(agentStart({ toolCallID: toolUseID, subagentType: "janus-tech-lead", workspace: h.test.workspace })))
+    (await h.handle(agentStart({ toolCallID: toolUseID, subagentType: "janus-agent-tech-lead", workspace: h.test.workspace })))
       .permission,
   ).toBe("allow")
 }
@@ -98,7 +98,7 @@ async function seedEngineerRoot(h: Harness, jobID: string): Promise<void> {
         spec: buildGrokJobSpec({
           jobID,
           role: "code-engineer-junior",
-          agentName: "janus-code-engineer-junior",
+          agentName: "janus-agent-code-engineer-junior",
           model: "glm-5.3-flash",
           prompt: "",
           parentID: jobID,
@@ -118,7 +118,7 @@ async function completeResume(h: Harness, toolUseID: string, rootID: string): Pr
       await runGrokHookEvent(
         taskPre({
           toolUseID,
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           resume: rootID,
         }),
@@ -132,7 +132,7 @@ async function completeResume(h: Harness, toolUseID: string, rootID: string): Pr
       await runGrokHookEvent(
         agentStart({
           toolCallID: toolUseID,
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           model: "glm-5.3-flash",
         }),
@@ -144,7 +144,7 @@ async function completeResume(h: Harness, toolUseID: string, rootID: string): Pr
   return runGrokHookEvent(
     {
       ...agentStop({
-        subagentType: "janus-code-engineer-junior",
+        subagentType: "janus-agent-code-engineer-junior",
         subagentID: `sa-${toolUseID}`,
         childConversationID: rootID,
         workspace: h.test.workspace,
@@ -212,10 +212,10 @@ describe("hook runner — subagentStart", () => {
       for (const model of ["deepseek-v4.1-flash", "kimi-k3"]) {
         const toolUseID = `tu-${model}`
         expect(
-          (await h.handle(taskPre({ toolUseID, subagentType: "janus-tech-lead", workspace: h.test.workspace }))).permission,
+          (await h.handle(taskPre({ toolUseID, subagentType: "janus-agent-tech-lead", workspace: h.test.workspace }))).permission,
         ).toBe("allow")
         const output = await h.handle(
-          agentStart({ toolCallID: toolUseID, subagentType: "janus-tech-lead", workspace: h.test.workspace, model }),
+          agentStart({ toolCallID: toolUseID, subagentType: "janus-agent-tech-lead", workspace: h.test.workspace, model }),
         )
         expect(output.permission).toBe("allow")
       }
@@ -229,7 +229,7 @@ describe("hook runner — subagentStart", () => {
     try {
       for (const model of ["auto-smart", "auto", "inherit"]) {
         const output = await h.handle(
-          agentStart({ toolCallID: `tu-${model}`, subagentType: "janus-tech-lead", workspace: h.test.workspace, model }),
+          agentStart({ toolCallID: `tu-${model}`, subagentType: "janus-agent-tech-lead", workspace: h.test.workspace, model }),
         )
         expectDenyBoth(output)
       }
@@ -238,7 +238,7 @@ describe("hook runner — subagentStart", () => {
         await h.handle(
           agentStart({
             toolCallID: "tu-mixed",
-            subagentType: "janus-tech-lead",
+            subagentType: "janus-agent-tech-lead",
             workspace: h.test.workspace,
             model: "glm-5.3",
             subagentModel: "auto-smart",
@@ -260,7 +260,7 @@ describe("hook runner — subagentStart", () => {
         spec: buildGrokJobSpec({
           jobID: "agent-root",
           role: "code-engineer-junior",
-          agentName: "janus-code-engineer-junior",
+          agentName: "janus-agent-code-engineer-junior",
           model: "glm-5.3-flash",
           prompt: "",
           parentID: "agent-root",
@@ -273,7 +273,7 @@ describe("hook runner — subagentStart", () => {
           await h.handle(
             taskPre({
               toolUseID: "tu-resume",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               resume: "agent-root",
             }),
@@ -285,7 +285,7 @@ describe("hook runner — subagentStart", () => {
         await h.handle(
           agentStart({
             toolCallID: "tu-resume",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             model: "glm-5.3",
           }),
@@ -296,7 +296,7 @@ describe("hook runner — subagentStart", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-resume",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               model: "glm-5.3-flash",
             }),
@@ -310,7 +310,7 @@ describe("hook runner — subagentStart", () => {
         await h.handle(
           taskPre({
             toolUseID: "tu-resume-lost",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             resume: "agent-unknown",
           }),
@@ -327,7 +327,7 @@ describe("hook runner — subagentStart", () => {
           await h.handle(
             taskPre({
               toolUseID: "tu-resume-empty",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               resume: "agent-empty",
             }),
@@ -338,7 +338,7 @@ describe("hook runner — subagentStart", () => {
         await h.handle(
           agentStart({
             toolCallID: "tu-resume-empty",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             model: "glm-5.3-flash",
           }),
@@ -364,12 +364,28 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
     }
   })
 
+  it("denies an entry-only seat and a pre-rename janus-<role> type at launch and at subagentStart", async () => {
+    const h = harness()
+    try {
+      for (const subagentType of ["janus-agent-architect", "janus-agent-janus", "janus-tech-lead", "janus-skill-architect"]) {
+        const launch = await h.handle(taskPre({ toolUseID: `tu-${subagentType}`, subagentType, workspace: h.test.workspace }))
+        expectDenyBoth(launch)
+        expect(launch.user_message).toContain("is not a dispatchable Janus role")
+        expect(launch.agent_message).toContain("janus-agent-<dispatch role>")
+        const start = await h.handle(agentStart({ toolCallID: `tu-${subagentType}`, subagentType, workspace: h.test.workspace }))
+        expectDenyBoth(start)
+      }
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
   it("restricts senior coding dispatch to the tech-lead (direct-probe allow-list)", async () => {
     const h = harness()
     try {
       expectDenyBoth(
         await h.handle(
-          taskPre({ toolUseID: "tu-senior-main", subagentType: "janus-code-engineer-senior", workspace: h.test.workspace }),
+          taskPre({ toolUseID: "tu-senior-main", subagentType: "janus-agent-code-engineer-senior", workspace: h.test.workspace }),
         ),
       )
 
@@ -382,7 +398,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
               toolUseID: "tu-senior",
               toolName: "Task",
               workspace: h.test.workspace,
-              toolInput: { subagent_type: "janus-code-engineer-senior", prompt: "Implement L3." },
+              toolInput: { subagent_type: "janus-agent-code-engineer-senior", prompt: "Implement L3." },
             }),
           )
         ).permission,
@@ -403,7 +419,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
             toolUseID: "tu-consultant",
             toolName: "Task",
             workspace: h.test.workspace,
-            toolInput: { subagent_type: "janus-consultant", prompt: "Consult." },
+            toolInput: { subagent_type: "janus-agent-consultant", prompt: "Consult." },
           }),
         ),
       )
@@ -422,7 +438,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
             toolUseID: "tu-orphan",
             toolName: "Task",
             workspace: h.test.workspace,
-            toolInput: { subagent_type: "janus-code-engineer-junior", prompt: "Implement." },
+            toolInput: { subagent_type: "janus-agent-code-engineer-junior", prompt: "Implement." },
           }),
         ),
       )
@@ -438,7 +454,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
         await h.handle(
           taskPre({
             toolUseID: "tu-cr-missing",
-            subagentType: "janus-code-reviewer-senior",
+            subagentType: "janus-agent-code-reviewer-senior",
             workspace: h.test.workspace,
             prompt: "Review the diff.",
           }),
@@ -448,7 +464,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
         await h.handle(
           taskPre({
             toolUseID: "tu-cr-stage",
-            subagentType: "janus-code-reviewer-senior",
+            subagentType: "janus-agent-code-reviewer-senior",
             workspace: h.test.workspace,
             prompt: "[janus-dispatch: protocol=code_plan_review stage=final reviews_job_ids=ce-1]\nReview.",
           }),
@@ -458,7 +474,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
         await h.handle(
           taskPre({
             toolUseID: "tu-cr-dupe",
-            subagentType: "janus-code-reviewer-senior",
+            subagentType: "janus-agent-code-reviewer-senior",
             workspace: h.test.workspace,
             prompt:
               "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-1]\n" +
@@ -485,7 +501,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
           spec: buildGrokJobSpec({
             jobID,
             role: "code-engineer-senior",
-            agentName: "janus-code-engineer-senior",
+            agentName: "janus-agent-code-engineer-senior",
             model,
             prompt: "",
             parentID: jobID,
@@ -504,7 +520,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
           await h.handle(
             taskPre({
               toolUseID: "tu-conflict",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-agent-code-reviewer-senior",
               workspace: h.test.workspace,
               prompt: reviewed("ce-glm"),
               model: "glm-5.3",
@@ -517,7 +533,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-conflict",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-agent-code-reviewer-senior",
               workspace: h.test.workspace,
               model: "glm-5.3",
             }),
@@ -532,7 +548,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
           await h.handle(
             taskPre({
               toolUseID: "tu-ok",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-agent-code-reviewer-senior",
               workspace: h.test.workspace,
               prompt: reviewed("ce-glm"),
               model: "claude-sonnet-5-5",
@@ -545,7 +561,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-ok",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-agent-code-reviewer-senior",
               workspace: h.test.workspace,
               model: "claude-sonnet-5-5",
             }),
@@ -556,7 +572,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
       // A code-reviewer compares the reviewed job, so a missing caller model still admits.
       const noReference = taskPre({
         toolUseID: "tu-no-ref",
-        subagentType: "janus-code-reviewer-senior",
+        subagentType: "janus-agent-code-reviewer-senior",
         workspace: h.test.workspace,
         prompt: reviewed("ce-glm"),
       })
@@ -567,7 +583,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-no-ref",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-agent-code-reviewer-senior",
               workspace: h.test.workspace,
               model: "claude-sonnet-5-5",
             }),
@@ -578,7 +594,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
 
       const noReferenceSame = taskPre({
         toolUseID: "tu-no-ref-same",
-        subagentType: "janus-code-reviewer-senior",
+        subagentType: "janus-agent-code-reviewer-senior",
         workspace: h.test.workspace,
         prompt: reviewed("ce-glm"),
       })
@@ -587,7 +603,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
       const sameFamily = await h.handle(
         agentStart({
           toolCallID: "tu-no-ref-same",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           workspace: h.test.workspace,
           model: "glm-5.3",
         }),
@@ -608,7 +624,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
       const launch = async (toolUseID: string, prompt: string, model: string, callerModel?: string) => {
         const pre = taskPre({
           toolUseID,
-          subagentType: "janus-solution-reviewer",
+          subagentType: "janus-agent-solution-reviewer",
           workspace: h.test.workspace,
           prompt,
           ...(callerModel !== undefined ? { model: callerModel } : {}),
@@ -618,7 +634,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
         return h.handle(
           agentStart({
             toolCallID: toolUseID,
-            subagentType: "janus-solution-reviewer",
+            subagentType: "janus-agent-solution-reviewer",
             workspace: h.test.workspace,
             model,
           }),
@@ -655,7 +671,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
         await h.handle(
           taskPre({
             toolUseID: "tu-proto",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             prompt: "[janus-dispatch: protocol=code_plan_review]\nImplement.",
           }),
@@ -673,7 +689,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
         await h.handle(
           taskPre({
             toolUseID: "tu-resume-header",
-            subagentType: "janus-code-reviewer-junior",
+            subagentType: "janus-agent-code-reviewer-junior",
             workspace: h.test.workspace,
             prompt: "Review again.",
             resume: "ce-1",
@@ -691,7 +707,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
       const withTranscript = await h.handle(
         taskPre({
           toolUseID: "tu-wm",
-          subagentType: "janus-tech-lead",
+          subagentType: "janus-agent-tech-lead",
           workspace: h.test.workspace,
           transcriptPath: join(h.test.fixturesDir, "transcript-tech-lead.jsonl"),
         }),
@@ -702,7 +718,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
       const nullTranscript = await h.handle(
         taskPre({
           toolUseID: "tu-wm-null",
-          subagentType: "janus-tech-lead",
+          subagentType: "janus-agent-tech-lead",
           workspace: h.test.workspace,
           transcriptPath: null,
         }),
@@ -745,13 +761,13 @@ describe("hook runner — inside-subagent preToolUse", () => {
           toolUseID: "tu-ce",
           toolName: "Task",
           workspace: h.test.workspace,
-          toolInput: { subagent_type: "janus-code-engineer-junior", prompt: "Implement." },
+          toolInput: { subagent_type: "janus-agent-code-engineer-junior", prompt: "Implement." },
         }),
       )
       await h.handle(
         agentStart({
           toolCallID: "tu-ce",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           model: "glm-5.3-flash",
         }),
@@ -772,7 +788,7 @@ describe("hook runner — inside-subagent preToolUse", () => {
       for (const path of [
         join(h.test.stateRoot, "journal-grok", "p", "j.jsonl"),
         join(h.test.configDir, "grok-build.jsonc"),
-        join(h.test.cursorDir, "agents", "janus-tech-lead.md"),
+        join(h.test.cursorDir, "agents", "janus-agent-tech-lead.md"),
       ]) {
         expectDenyBoth(
           await h.handle(
@@ -801,7 +817,7 @@ describe("hook runner — inside-subagent preToolUse", () => {
         janusCorrelation(
           {
             toolUseID: "tu-cr",
-            subagentType: "janus-code-reviewer-junior",
+            subagentType: "janus-agent-code-reviewer-junior",
             workspace: h.test.workspace,
             projectID: h.test.projectID,
           },
@@ -865,7 +881,7 @@ describe("hook runner — inside-subagent preToolUse", () => {
         janusCorrelation(
           {
             toolUseID: "tu-live",
-            subagentType: "janus-tech-lead",
+            subagentType: "janus-agent-tech-lead",
             workspace: h.test.workspace,
             projectID: h.test.projectID,
           },
@@ -926,13 +942,13 @@ describe("hook runner — double-redundant persistence", () => {
         toolUseID,
         toolName: "Task",
         workspace: h.test.workspace,
-        toolInput: { subagent_type: "janus-code-engineer-junior", prompt: "Implement." },
+        toolInput: { subagent_type: "janus-agent-code-engineer-junior", prompt: "Implement." },
       }),
     )
     await h.handle(
       agentStart({
         toolCallID: toolUseID,
-        subagentType: "janus-code-engineer-junior",
+        subagentType: "janus-agent-code-engineer-junior",
         workspace: h.test.workspace,
         model: "glm-5.3-flash",
       }),
@@ -945,7 +961,7 @@ describe("hook runner — double-redundant persistence", () => {
       await startEngineer(h)
       const post = taskPost({
         toolUseID: "tu-eng",
-        subagentType: "janus-code-engineer-junior",
+        subagentType: "janus-agent-code-engineer-junior",
         workspace: h.test.workspace,
         agentID: "agent-eng",
       })
@@ -972,7 +988,7 @@ describe("hook runner — double-redundant persistence", () => {
       await h.handle(
         taskPost({
           toolUseID: "tu-eng",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           agentID: "agent-eng",
         }),
@@ -984,20 +1000,20 @@ describe("hook runner — double-redundant persistence", () => {
           toolUseID: "tu-resume-x",
           toolName: "Task",
           workspace: h.test.workspace,
-          toolInput: { subagent_type: "janus-code-engineer-junior", prompt: "Fix.", resume: "agent-eng" },
+          toolInput: { subagent_type: "janus-agent-code-engineer-junior", prompt: "Fix.", resume: "agent-eng" },
         }),
       )
       await h.handle(
         agentStart({
           toolCallID: "tu-resume-x",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           model: "glm-5.3-flash",
         }),
       )
       const stop = await h.handle(
         agentStop({
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           subagentID: "sa-tu-resume-x",
           childConversationID: "agent-eng",
           workspace: h.test.workspace,
@@ -1019,7 +1035,7 @@ describe("hook runner — double-redundant persistence", () => {
       const post = await h.handle(
         taskPost({
           toolUseID: "tu-resume-x",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           agentID: "agent-eng",
           resume: "agent-eng",
@@ -1045,7 +1061,7 @@ describe("hook runner — double-redundant persistence", () => {
         spec: buildGrokJobSpec({
           jobID: "agent-hold",
           role: "code-engineer-junior",
-          agentName: "janus-code-engineer-junior",
+          agentName: "janus-agent-code-engineer-junior",
           model: "glm-5.3-flash",
           prompt: "",
           parentID: "agent-hold",
@@ -1061,7 +1077,7 @@ describe("hook runner — double-redundant persistence", () => {
           await h.handle(
             taskPre({
               toolUseID: "tu-resume-hold",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               resume: "agent-hold",
             }),
@@ -1078,7 +1094,7 @@ describe("hook runner — double-redundant persistence", () => {
       const drift = await h.handle(
         agentStart({
           toolCallID: "tu-resume-hold",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           model: "glm-5.3",
         }),
@@ -1090,7 +1106,7 @@ describe("hook runner — double-redundant persistence", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-resume-hold",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               model: "glm-5.3-flash",
             }),
@@ -1105,7 +1121,7 @@ describe("hook runner — double-redundant persistence", () => {
       await h.handle(
         taskPre({
           toolUseID: "tu-cr-hold",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           workspace: h.test.workspace,
           prompt: reviewed,
           model: "glm-5.3-flash",
@@ -1114,7 +1130,7 @@ describe("hook runner — double-redundant persistence", () => {
       const conflict = await h.handle(
         agentStart({
           toolCallID: "tu-cr-hold",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           workspace: h.test.workspace,
           model: "glm-5.3",
         }),
@@ -1126,7 +1142,7 @@ describe("hook runner — double-redundant persistence", () => {
       await h.handle(
         taskPre({
           toolUseID: "tu-cr-hold-ok",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           workspace: h.test.workspace,
           prompt: reviewed,
           model: "glm-5.3-flash",
@@ -1137,7 +1153,7 @@ describe("hook runner — double-redundant persistence", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-cr-hold-ok",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-agent-code-reviewer-senior",
               workspace: h.test.workspace,
               model: "claude-sonnet-5-5",
             }),
@@ -1150,7 +1166,7 @@ describe("hook runner — double-redundant persistence", () => {
       // one durable backup hold through any sweep that decided to unlink earlier.
       const stop = await h.handle(
         agentStop({
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           subagentID: "sa-tu-resume-hold",
           childConversationID: "agent-hold",
           workspace: h.test.workspace,
@@ -1182,7 +1198,7 @@ describe("hook runner — double-redundant persistence", () => {
         spec: buildGrokJobSpec({
           jobID: "agent-refuse",
           role: "code-engineer-junior",
-          agentName: "janus-code-engineer-junior",
+          agentName: "janus-agent-code-engineer-junior",
           model: "glm-5.3-flash",
           prompt: "",
           parentID: "agent-refuse",
@@ -1196,7 +1212,7 @@ describe("hook runner — double-redundant persistence", () => {
           await h.handle(
             taskPre({
               toolUseID: "tu-resume-refuse",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               resume: "agent-refuse",
             }),
@@ -1209,7 +1225,7 @@ describe("hook runner — double-redundant persistence", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-resume-refuse",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               model: "glm-5.3-flash",
             }),
@@ -1223,7 +1239,7 @@ describe("hook runner — double-redundant persistence", () => {
 
       const stop = await h.handle({
         ...agentStop({
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           subagentID: "sa-tu-resume-refuse",
           childConversationID: "agent-refuse",
           workspace: h.test.workspace,
@@ -1257,7 +1273,7 @@ describe("hook runner — double-redundant persistence", () => {
         spec: buildGrokJobSpec({
           jobID: "agent-readdir",
           role: "code-engineer-junior",
-          agentName: "janus-code-engineer-junior",
+          agentName: "janus-agent-code-engineer-junior",
           model: "glm-5.3-flash",
           prompt: "",
           parentID: "agent-readdir",
@@ -1271,7 +1287,7 @@ describe("hook runner — double-redundant persistence", () => {
           await runGrokHookEvent(
             taskPre({
               toolUseID: "tu-readdir",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               resume: "agent-readdir",
             }),
@@ -1285,7 +1301,7 @@ describe("hook runner — double-redundant persistence", () => {
           await runGrokHookEvent(
             agentStart({
               toolCallID: "tu-readdir",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               model: "glm-5.3-flash",
             }),
@@ -1302,7 +1318,7 @@ describe("hook runner — double-redundant persistence", () => {
         stop = await runGrokHookEvent(
           {
             ...agentStop({
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               subagentID: "sa-tu-readdir",
               childConversationID: "agent-readdir",
               workspace: h.test.workspace,
@@ -1476,7 +1492,7 @@ describe("hook runner — double-redundant persistence", () => {
           buildGrokJobSpec({
             jobID: sha256Hex("tu-b"),
             role: "code-engineer-junior",
-            agentName: "janus-code-engineer-junior",
+            agentName: "janus-agent-code-engineer-junior",
             model: "glm-5.3-flash",
             prompt: "",
             parentID: "agent-other",
@@ -1491,7 +1507,7 @@ describe("hook runner — double-redundant persistence", () => {
       await runGrokHookEvent(
         taskPre({
           toolUseID: "tu-foreign-cont",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           resume: "agent-rooted",
         }),
@@ -1501,7 +1517,7 @@ describe("hook runner — double-redundant persistence", () => {
       const start = await runGrokHookEvent(
         agentStart({
           toolCallID: "tu-foreign-cont",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           model: "glm-5.3-flash",
         }),
@@ -1524,7 +1540,7 @@ describe("hook runner — double-redundant persistence", () => {
         buildGrokJobSpec({
           jobID: sha256Hex("tu-bind"),
           role: "code-engineer-junior",
-          agentName: "janus-code-engineer-junior",
+          agentName: "janus-agent-code-engineer-junior",
           model: "glm-5.3-flash",
           prompt: "",
           parentID: "agent-other",
@@ -1558,7 +1574,7 @@ describe("hook runner — double-redundant persistence", () => {
       await runGrokHookEvent(
         taskPre({
           toolUseID: "tu-mismatch",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           resume: "agent-resumed",
         }),
@@ -1568,7 +1584,7 @@ describe("hook runner — double-redundant persistence", () => {
       const start = await runGrokHookEvent(
         agentStart({
           toolCallID: "tu-mismatch",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           model: "glm-5.3-flash",
         }),
@@ -1579,7 +1595,7 @@ describe("hook runner — double-redundant persistence", () => {
       const stop = await runGrokHookEvent(
         {
           ...agentStop({
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             subagentID: "sa-tu-mismatch",
             childConversationID: "agent-reported-other",
             workspace: h.test.workspace,
@@ -1607,14 +1623,14 @@ describe("hook runner — double-redundant persistence", () => {
       let hash = "a".repeat(64)
       const options = { env: h.test.env, now: () => NOW, journal: h.store, coreHash: async () => hash }
       await runGrokHookEvent(
-        taskPre({ toolUseID: "tu-skew", subagentType: "janus-code-engineer-junior", workspace: h.test.workspace }),
+        taskPre({ toolUseID: "tu-skew", subagentType: "janus-agent-code-engineer-junior", workspace: h.test.workspace }),
         [],
         options,
       )
       await runGrokHookEvent(
         agentStart({
           toolCallID: "tu-skew",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           model: "glm-5.3-flash",
         }),
@@ -1625,7 +1641,7 @@ describe("hook runner — double-redundant persistence", () => {
       const post = await runGrokHookEvent(
         taskPost({
           toolUseID: "tu-skew",
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           workspace: h.test.workspace,
           agentID: "agent-skew",
         }),
@@ -1637,7 +1653,7 @@ describe("hook runner — double-redundant persistence", () => {
       const swept: unknown[] = []
       const stop = await runGrokHookEvent(
         agentStop({
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           subagentID: "sa-tu-skew",
           childConversationID: "agent-skew",
           workspace: h.test.workspace,
@@ -1663,7 +1679,7 @@ describe("hook runner — double-redundant persistence", () => {
         janusCorrelation(
           {
             toolUseID: "tu-stop-fail",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             projectID: h.test.projectID,
           },
@@ -1676,7 +1692,7 @@ describe("hook runner — double-redundant persistence", () => {
 
       const output = await runGrokHookEvent(
         agentStop({
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           subagentID: "sa-stop-fail",
           childConversationID: "agent-stop-fail",
           workspace: h.test.workspace,
@@ -1701,7 +1717,7 @@ describe("hook runner — double-redundant persistence", () => {
       await startEngineer(h, "tu-eng2")
       const stop = await h.handle(
         agentStop({
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           subagentID: "sa-tu-eng2",
           childConversationID: "agent-redundant",
           workspace: h.test.workspace,
@@ -1723,7 +1739,7 @@ describe("hook runner — double-redundant persistence", () => {
       const path = correlationPath(h.test.activeRoot, h.test.projectID, "tu-eng")
       const payload = taskPost({
         toolUseID: "tu-eng",
-        subagentType: "janus-code-engineer-junior",
+        subagentType: "janus-agent-code-engineer-junior",
         workspace: h.test.workspace,
         agentID: "agent-eng",
       })
@@ -1806,12 +1822,12 @@ describe("hook runner — admission stamp", () => {
     const h = harness()
     try {
       expect(
-        (await h.handle(taskPre({ toolUseID: "tu-pin", subagentType: "janus-tech-lead", workspace: h.test.workspace })))
+        (await h.handle(taskPre({ toolUseID: "tu-pin", subagentType: "janus-agent-tech-lead", workspace: h.test.workspace })))
           .permission,
       ).toBe("allow")
       expectDenyBoth(
         await h.handle(
-          agentStart({ toolCallID: "tu-pin", subagentType: "janus-tech-lead", workspace: h.test.workspace, model: "auto" }),
+          agentStart({ toolCallID: "tu-pin", subagentType: "janus-agent-tech-lead", workspace: h.test.workspace, model: "auto" }),
         ),
       )
       const unstamped = await h.correlation("tu-pin")
@@ -1825,7 +1841,7 @@ describe("hook runner — admission stamp", () => {
       expect(
         (
           await h.handle(
-            agentStart({ toolCallID: "tu-pin", subagentType: "janus-tech-lead", workspace: h.test.workspace }),
+            agentStart({ toolCallID: "tu-pin", subagentType: "janus-agent-tech-lead", workspace: h.test.workspace }),
           )
         ).permission,
       ).toBe("allow")
@@ -1842,13 +1858,13 @@ describe("hook runner — admission stamp", () => {
       try {
         await seedUnstamped(h, {
           toolUseID: "tu-hdr",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           role: "code-reviewer-senior",
         })
         const start = await h.handle(
           agentStart({
             toolCallID: "tu-hdr",
-            subagentType: "janus-code-reviewer-senior",
+            subagentType: "janus-agent-code-reviewer-senior",
             workspace: h.test.workspace,
             model: "claude-sonnet-5-5",
           }),
@@ -1863,7 +1879,7 @@ describe("hook runner — admission stamp", () => {
         expectDenyBoth(await h.handle(readPayload(h, "tu-hdr", "tu-hdr-read")))
 
         const stop = agentStop({
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           subagentID: "sa-tu-hdr",
           childConversationID: "agent-hdr",
           workspace: h.test.workspace,
@@ -1871,7 +1887,7 @@ describe("hook runner — admission stamp", () => {
         })
         const post = taskPost({
           toolUseID: "tu-hdr",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           workspace: h.test.workspace,
           agentID: "agent-hdr",
         })
@@ -1900,7 +1916,7 @@ describe("hook runner — admission stamp", () => {
         spec: buildGrokJobSpec({
           jobID: "ce-glm",
           role: "code-engineer-senior",
-          agentName: "janus-code-engineer-senior",
+          agentName: "janus-agent-code-engineer-senior",
           model: "glm-5.3-flash",
           prompt: "",
           parentID: "ce-glm",
@@ -1913,7 +1929,7 @@ describe("hook runner — admission stamp", () => {
           await h.handle(
             taskPre({
               toolUseID: "tu-conflict-stamp",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-agent-code-reviewer-senior",
               workspace: h.test.workspace,
               prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-glm]\nReview.",
               model: "glm-5.3",
@@ -1926,7 +1942,7 @@ describe("hook runner — admission stamp", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-conflict-stamp",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-agent-code-reviewer-senior",
               workspace: h.test.workspace,
               model: "glm-5.3",
             }),
@@ -1945,7 +1961,7 @@ describe("hook runner — admission stamp", () => {
       const post = await h.handle(
         taskPost({
           toolUseID: "tu-conflict-stamp",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           workspace: h.test.workspace,
           agentID: "agent-conflict-stamp",
         }),
@@ -1958,7 +1974,7 @@ describe("hook runner — admission stamp", () => {
       // unchanged: an admitted, persisted record is removed (no orphan).
       const stop = await h.handle(
         agentStop({
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           subagentID: "sa-tu-conflict-stamp",
           childConversationID: "agent-conflict-stamp",
           workspace: h.test.workspace,
@@ -1978,7 +1994,7 @@ describe("hook runner — admission stamp", () => {
     try {
       // Role resolution comes first: an unstamped record with no canonical role
       // is denied as such, not as an admission failure.
-      await seedUnstamped(h, { toolUseID: "tu-norole", subagentType: "janus-code-engineer-junior" })
+      await seedUnstamped(h, { toolUseID: "tu-norole", subagentType: "janus-agent-code-engineer-junior" })
       const noRole = await h.handle(readPayload(h, "tu-norole", "tu-norole-read"))
       expectDenyBoth(noRole)
       expect(noRole.agent_message ?? "").toContain("no canonical role")
@@ -1990,7 +2006,7 @@ describe("hook runner — admission stamp", () => {
         janusCorrelation(
           {
             toolUseID: "tu-stamped-map",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             projectID: h.test.projectID,
           },
@@ -2012,7 +2028,7 @@ describe("hook runner — admission stamp", () => {
       // or reorder the admission denial.
       await seedUnstamped(h, {
         toolUseID: "tu-unstamped-map",
-        subagentType: "janus-code-engineer-junior",
+        subagentType: "janus-agent-code-engineer-junior",
         role: "code-engineer-junior",
       })
       const unstampedMap = await runGrokHookEvent(
@@ -2047,10 +2063,10 @@ describe("hook runner — admission stamp", () => {
     try {
       // A preToolUse-only parent record is unstamped: subagentStart never passed.
       expect(
-        (await h.handle(taskPre({ toolUseID: "tu-parent", subagentType: "janus-tech-lead", workspace: h.test.workspace })))
+        (await h.handle(taskPre({ toolUseID: "tu-parent", subagentType: "janus-agent-tech-lead", workspace: h.test.workspace })))
           .permission,
       ).toBe("allow")
-      for (const child of ["janus-code-engineer-junior", "general-purpose"]) {
+      for (const child of ["janus-agent-code-engineer-junior", "general-purpose"]) {
         const output = await h.handle(
           insideTool({
             parentToolCallID: "tu-parent",
@@ -2171,7 +2187,7 @@ describe("hook runner — journal admission gates", () => {
     options: { readonly withToolUseID?: boolean } = {},
   ): Record<string, unknown> => {
     const payload = agentStop({
-      subagentType: "janus-code-engineer-junior",
+      subagentType: "janus-agent-code-engineer-junior",
       subagentID: `sa-${toolUseID}`,
       childConversationID: agentID,
       workspace: h.test.workspace,
@@ -2183,7 +2199,7 @@ describe("hook runner — journal admission gates", () => {
   const engineerPost = (h: Harness, toolUseID: string, agentID: string, resume?: string): Record<string, unknown> =>
     taskPost({
       toolUseID,
-      subagentType: "janus-code-engineer-junior",
+      subagentType: "janus-agent-code-engineer-junior",
       workspace: h.test.workspace,
       agentID,
       ...(resume !== undefined ? { resume } : {}),
@@ -2195,7 +2211,7 @@ describe("hook runner — journal admission gates", () => {
         await h.handle(
           taskPre({
             toolUseID,
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             ...(resume !== undefined ? { resume } : {}),
           }),
@@ -2207,7 +2223,7 @@ describe("hook runner — journal admission gates", () => {
         await h.handle(
           agentStart({
             toolCallID: toolUseID,
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             model: "glm-5.3-flash",
           }),
@@ -2288,7 +2304,7 @@ describe("hook runner — journal admission gates", () => {
           spec: buildGrokJobSpec({
             jobID: "ce-glm",
             role: "code-engineer-senior",
-            agentName: "janus-code-engineer-senior",
+            agentName: "janus-agent-code-engineer-senior",
             model: "glm-5.3-flash",
             prompt: "",
             parentID: "ce-glm",
@@ -2303,7 +2319,7 @@ describe("hook runner — journal admission gates", () => {
             await h.handle(
               taskPre({
                 toolUseID: "tu-guard",
-                subagentType: "janus-code-reviewer-junior",
+                subagentType: "janus-agent-code-reviewer-junior",
                 workspace: h.test.workspace,
                 prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-glm]\nReview.",
                 model: "claude-haiku-5-5",
@@ -2315,14 +2331,14 @@ describe("hook runner — journal admission gates", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-guard",
-              subagentType: "janus-code-reviewer-junior",
+              subagentType: "janus-agent-code-reviewer-junior",
               workspace: h.test.workspace,
               model: "claude-haiku-5-5",
             }),
           ),
         )
         const stop = agentStop({
-          subagentType: "janus-code-reviewer-junior",
+          subagentType: "janus-agent-code-reviewer-junior",
           subagentID: "sa-tu-guard",
           childConversationID: "agent-guard",
           workspace: h.test.workspace,
@@ -2330,7 +2346,7 @@ describe("hook runner — journal admission gates", () => {
         })
         const post = taskPost({
           toolUseID: "tu-guard",
-          subagentType: "janus-code-reviewer-junior",
+          subagentType: "janus-agent-code-reviewer-junior",
           workspace: h.test.workspace,
           agentID: "agent-guard",
         })
@@ -2365,7 +2381,7 @@ describe("hook runner — journal admission gates", () => {
             await h.handle(
               taskPre({
                 toolUseID: "tu-pin-deny",
-                subagentType: "janus-code-engineer-junior",
+                subagentType: "janus-agent-code-engineer-junior",
                 workspace: h.test.workspace,
               }),
             )
@@ -2375,7 +2391,7 @@ describe("hook runner — journal admission gates", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-pin-deny",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               model: "auto",
             }),
@@ -2429,7 +2445,7 @@ describe("hook runner — journal admission gates", () => {
         await h.handle(
           taskPre({
             toolUseID: "tu-never",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             resume: "agent-missing",
           }),
@@ -2476,7 +2492,7 @@ describe("hook runner — journal admission gates", () => {
         janusCorrelation(
           {
             toolUseID: "tu-nochild",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             projectID: h.test.projectID,
           },
@@ -2484,7 +2500,7 @@ describe("hook runner — journal admission gates", () => {
         ),
       )
       const noChild = agentStop({
-        subagentType: "janus-code-engineer-junior",
+        subagentType: "janus-agent-code-engineer-junior",
         subagentID: "sa-tu-nochild",
         childConversationID: "agent-nochild",
         workspace: h.test.workspace,
@@ -2504,7 +2520,7 @@ describe("hook runner — journal admission gates", () => {
         janusCorrelation(
           {
             toolUseID: "tu-norole-stop",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             projectID: h.test.projectID,
           },
@@ -2513,7 +2529,7 @@ describe("hook runner — journal admission gates", () => {
       )
       const noRole = await h.handle(
         agentStop({
-          subagentType: "janus-code-engineer-junior",
+          subagentType: "janus-agent-code-engineer-junior",
           subagentID: "sa-tu-norole-stop",
           childConversationID: "agent-norole",
           workspace: h.test.workspace,
@@ -2539,7 +2555,7 @@ describe("hook runner — journal admission gates", () => {
             await h.handle(
               taskPre({
                 toolUseID: "tu-denied-resume",
-                subagentType: "janus-code-engineer-junior",
+                subagentType: "janus-agent-code-engineer-junior",
                 workspace: h.test.workspace,
                 resume: "agent-denied",
               }),
@@ -2551,7 +2567,7 @@ describe("hook runner — journal admission gates", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-denied-resume",
-              subagentType: "janus-code-engineer-junior",
+              subagentType: "janus-agent-code-engineer-junior",
               workspace: h.test.workspace,
               model: "glm-5.3",
             }),
@@ -2583,7 +2599,7 @@ describe("hook runner — exception injection (fail-closed matrix)", () => {
       await h.handle(
         taskPre({
           toolUseID: "tu-x",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           workspace: h.test.workspace,
           prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-1]\nReview.",
           model: "claude-sonnet-5-5",
@@ -2597,7 +2613,7 @@ describe("hook runner — exception injection (fail-closed matrix)", () => {
       const output = await runGrokHookEvent(
         agentStart({
           toolCallID: "tu-x",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-agent-code-reviewer-senior",
           workspace: h.test.workspace,
           model: "claude-sonnet-5-5",
         }),
@@ -2635,7 +2651,7 @@ describe("hook runner — exception injection (fail-closed matrix)", () => {
         janusCorrelation(
           {
             toolUseID: "tu-throw",
-            subagentType: "janus-code-engineer-junior",
+            subagentType: "janus-agent-code-engineer-junior",
             workspace: h.test.workspace,
             projectID: h.test.projectID,
           },
@@ -2673,7 +2689,7 @@ describe("hook runner — exception injection (fail-closed matrix)", () => {
       const output = await runGrokHookEvent(
         taskPre({
           toolUseID: "tu-noenv",
-          subagentType: "janus-tech-lead",
+          subagentType: "janus-agent-tech-lead",
           workspace: h.test.workspace,
         }),
         [],

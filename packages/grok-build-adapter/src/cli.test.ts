@@ -87,7 +87,7 @@ function janusCorrelation(h: HookTestEnv, createdAt: number): CorrelationRecord 
     v: 1,
     kind: "janus",
     tool_use_id: "toolu_1",
-    subagent_type: "janus-code-engineer-junior",
+    subagent_type: "janus-agent-code-engineer-junior",
     project_id: h.projectID,
     workspace: h.workspace,
     created_at: createdAt,
@@ -128,8 +128,8 @@ describe("janus-grok install / sync / uninstall", () => {
   it("install exports the surface and reports the summary without sweeping", async () => {
     const harness = makeHarness()
     expect(await harness.run("install")).toBe(0)
-    expect(readdirSync(join(harness.h.cursorDir, "agents"))).toHaveLength(19)
-    expect(harness.text()).toContain("agents:   19 created")
+    expect(readdirSync(join(harness.h.cursorDir, "agents"))).toHaveLength(17)
+    expect(harness.text()).toContain("agents:   17 created")
     expect(harness.text()).toContain("grok-tool-map.json: seeded")
     expect(harness.sweeps).toEqual([])
   })
@@ -155,7 +155,7 @@ describe("janus-grok install / sync / uninstall", () => {
 
     harness.out.length = 0
     expect(await harness.run("sync")).toBe(0)
-    expect(harness.text()).toContain("agents:   19 unchanged")
+    expect(harness.text()).toContain("agents:   17 unchanged")
     expect(harness.text()).toContain("grok-tool-map.json: unchanged")
   })
 
@@ -323,7 +323,7 @@ describe("janus-grok validate — four outcomes (guardrails 0.2 / 0.3)", () => {
     )
     harness.out.length = 0
     expect(await harness.run("validate")).toBe(1)
-    expect(harness.text()).toContain('janus-tech-lead.md pins "glm-5.3" but the config resolves "gemini-4-argon"')
+    expect(harness.text()).toContain('janus-agent-tech-lead.md pins "glm-5.3" but the config resolves "gemini-4-argon"')
   })
 
   it("--sweep runs a forced sweep first; --json emits the structured report", async () => {

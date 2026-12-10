@@ -251,17 +251,25 @@ export function resolveGrokRoleModels(
   return models
 }
 
+/** The split result of the export-time model check. */
+export interface ExportedRoleModelCheck {
+  /** Fails the export: unpinned `auto`/`auto-smart`/`inherit` role models. */
+  readonly errors: readonly string[]
+  /** Advisory only: a same-family review-coupled pair is admitted with a note. */
+  readonly advisories: readonly string[]
+}
+
 /**
  * The export-time guardrail over the RESOLVED models (shipped defaults plus the
  * user's overrides): every role model must be a pinned concrete id, and no
- * review-coupled seat pair may resolve both sides to the same known vendor
- * family (a side with no mapped family never blocks). Returns one message per
- * violation.
+ * review-coupled seat pair should resolve both sides to the same known vendor
+ * family (a side with no mapped family never notes). Unpinned models are
+ * errors; a same-family pair is an advisory (same-family review is admitted).
  */
 export function checkExportedRoleModels(
   models: Readonly<Record<AgentRoleKey, string>>,
   resolver: ModelIdentityResolver,
-): string[] {
+): ExportedRoleModelCheck {
   const errors: string[] = []
   for (const role of AGENT_ROLES) {
     const identity = resolver.resolve(models[role])
@@ -269,18 +277,19 @@ export function checkExportedRoleModels(
       errors.push(`${role}: model "${models[role]}" is not pinned (auto/auto-smart/inherit name no concrete model)`)
     }
   }
+  const advisories: string[] = []
   for (const [executor, reviewer] of GROK_BUILD_REVIEW_COUPLED_ROLE_PAIRS) {
     const executorModel = models[executor]
     const reviewerModel = models[reviewer]
     const executorFamily = resolver.resolve(executorModel).family
     const reviewerFamily = resolver.resolve(reviewerModel).family
     if (executorFamily !== undefined && executorFamily === reviewerFamily) {
-      errors.push(
-        `review-coupled pair ${executor}=${executorModel} / ${reviewer}=${reviewerModel} shares family "${executorFamily}"`,
+      advisories.push(
+        `review-coupled pair ${executor}=${executorModel} / ${reviewer}=${reviewerModel} shares family "${executorFamily}" — same-family review is admitted with this advisory; prefer different vendor families`,
       )
     }
   }
-  return errors
+  return { errors, advisories }
 }
 
 /* ------------------------------------------------------------------------- *
@@ -569,7 +578,7 @@ Actions: \`catalog [group]\` (list groups/fields), \`describe <key>\`, \`get [ke
 Rules:
 - Writes are two-phase: run the write WITHOUT \`--apply\` first, show the user the preview, and re-run with \`--apply\` only after the user confirms that exact preview.
 - Models are bare native Grok Build ids (for example \`glm-5.3\`); a provider-slashed id is rejected.
-- After a successful \`--apply\` the CLI re-exports the \`janus-*\` agent pins itself (the same as \`janus-grok sync\`), so a model change never leaves stale pins. Report its export summary and any cross-family error it prints.
+- After a successful \`--apply\` the CLI re-exports the \`janus-*\` agent pins itself (the same as \`janus-grok sync\`), so a model change never leaves stale pins. Report its export summary and any cross-family WARNING it prints (an unpinned model still errors and refuses the export).
 
 User arguments are whatever the user typed after the command.`
 }
@@ -582,7 +591,7 @@ function modelsCommandBody(ctx: GrokExportContext): string {
 Inventory and switch the Janus suite's models. This is an operations task: do not dispatch other agents and do not write memory.
 
 1. Inventory: run \`${grok} models\` (the live \`grok models\` list when the CLI is installed, the verified catalog otherwise) and show the user the per-role model table it prints.
-2. Switch: use the picker \`${config} --client grok-build pick <role>_model\`, then \`set <role>_model <id>\` as a preview, and apply with \`--apply\` only after the user confirms. Seats whose reviews are coupled must stay on different vendor families; the export step rejects a violation.
+2. Switch: use the picker \`${config} --client grok-build pick <role>_model\`, then \`set <role>_model <id>\` as a preview, and apply with \`--apply\` only after the user confirms. Seats whose reviews are coupled should stay on different vendor families; the export step warns on a same-family pair (an unpinned model still fails the export).
 3. Health: \`${grok} validate\` reports install drift, tool-map corruption and hook liveness.`
 }
 
@@ -973,9 +982,10 @@ export async function exportGrok(ctx: GrokExportContext): Promise<GrokExportResu
   const models = resolveGrokRoleModels(config, defaultModels)
   const resolver = createGrokBuildModelIdentityResolver(config.model_aliases)
 
+  const { errors, advisories } = checkExportedRoleModels(models, resolver)
   const problems = [
     ...(defaultModels === GROK_BUILD_MODEL_DEFAULTS ? checkGrokBuildModelDefaults() : []),
-    ...checkExportedRoleModels(models, resolver),
+    ...errors,
   ]
 
   const runnerPath = join(ctx.installRoot, "dist", GROK_HOOK_RUNNER_FILE)
@@ -986,7 +996,9 @@ export async function exportGrok(ctx: GrokExportContext): Promise<GrokExportResu
   }
   if (problems.length > 0) throw new GrokExportError(problems)
 
-  const warnings: string[] = []
+  // A same-family review-coupled pair is admitted: it surfaces
+  // as a warning, never a refusal.
+  const warnings: string[] = [...advisories]
 
   // Merge targets are parsed before the first write so an unparseable foreign
   // file aborts the whole export untouched.

@@ -756,6 +756,62 @@ describe("agent prompt contracts", () => {
     expect(techLead).toContain("=== EOF .review-final-rN.patch ===")
   })
 
+  it("the hub fragments and tech-lead carry the host-conditioned model-escalation contract", async () => {
+    const hub = await readFile(
+      new URL("../../../assets/principles/dispatch-hub.md", import.meta.url),
+      "utf8",
+    )
+    const native = await readFile(
+      new URL("../../../assets/principles/dispatch-native.md", import.meta.url),
+      "utf8",
+    )
+    const techLead = await readAgentPrompt("tech-lead.md")
+
+    // (a) OpenCode hub: the optional per-dispatch model override is user-approved only,
+    // is single-dispatch, and reverts to the configured default when omitted
+    expect(hub).toContain("a temporary single-dispatch override of the role's configured model")
+    expect(hub).toContain("Pass it only when the user explicitly requested or approved that model")
+    expect(hub).toContain("never silently self-escalate")
+    expect(hub).toContain("Omit it on later dispatches to revert to the configured default")
+    expect(hub).toContain("`janus_dispatch_continue` has no model argument")
+
+    // (b) static-export host: one pinned model per subagent, no per-dispatch override
+    expect(native).toContain("pin one model per subagent in the exported frontmatter")
+    expect(native).toContain("no per-dispatch `model` override on a native host launch")
+
+    // (c) tech-lead escalation workflow: escalated session, same-session fix rounds,
+    // an escalated three-round cap, bare jobs + escalated_models ledger fields, the
+    // automatic revert at the next milestone, and the static-host blocker fallback
+    expect(techLead).toContain("launch a fresh escalated coding session on that model")
+    expect(techLead).toContain("continuing that same escalated session through every fix round")
+    expect(techLead).toContain("a fresh escalated three-round breaker cap")
+    expect(techLead).toContain("bare ids in `jobs: [...]`")
+    expect(techLead).toContain("escalated_models: [<id>=<provider/model>]")
+    expect(techLead).toContain("escalated_models: [<id>=<provider/model>, ...]")
+    expect(techLead).toContain("omit the override at `M_{k+1}`")
+    expect(techLead).toContain("reverts fail-safe to the default unless the user re-approves")
+    // step-cap continuations inside the escalated milestone stay on the escalated model
+    expect(techLead).toContain("`subagent_steps` continuations keep the escalated model")
+    // Stage-2 repair rounds stay on the default model without an explicit user override
+    expect(techLead).toContain(
+      "Stage-2 repair rounds stay on the default model unless the user explicitly approves an override",
+    )
+    // the stop behavior writes checkpoint: blocked and offers the escalation when supported
+    expect(techLead).toContain("preserve `.baseline-mK/` and the current tree, write `checkpoint: blocked`")
+    expect(techLead).toContain("report the details and the default model, and wait for the user")
+    expect(techLead).toContain("offer a temporary escalation for the remaining work of `M_k`")
+    expect(techLead).toContain("manual config or model adjustment or human intervention")
+
+    // (d) literal absence: no janus_dispatch call shape carries a model key
+    expect(techLead).not.toMatch(/janus_dispatch(?:_continue)?\s*\([^)]*\bmodel\b/)
+
+    // (e) the three relay rules are distinctly worded per file (the duplicate-sentence
+    // lint enforces the full sentences; these pin one distinctive phrase each)
+    expect(hub).toContain("hand that reminder to the user in your next user-facing report or status block")
+    expect(native).toContain("relay that notice in the user-facing report you deliver next")
+    expect(techLead).toContain("relay the reminder to the user in your next status block")
+  })
+
   it("janus and writer route code-adjacent maintenance to the tech-lead", async () => {
     const janus = await readAgentPrompt("janus.md")
     const writer = await readAgentPrompt("author-writer.md")

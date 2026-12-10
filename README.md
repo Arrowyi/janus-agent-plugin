@@ -79,7 +79,7 @@ Every agent's model is configurable (`*_model` fields), and every prompt layers 
   }
   ```
 
-  Each client reads its own config file at `$XDG_CONFIG_HOME/janus-agent/<clientId>.jsonc` (`XDG_CONFIG_HOME` is the standard per-user config-folder variable on Linux and macOS): `~/.config/janus-agent/opencode.jsonc` for OpenCode and `~/.config/janus-agent/grok-build.jsonc` for Grok Build. Reviewer seats must not share a model or model family with the work they review, so pick reviewer models from a different family than the matching engineer and writer models. Each role also has an `<role>_agent` field (for example `code_engineer_junior_agent` and `code_reviewer_senior_agent`) that overrides the agent name OpenCode shows. Dispatch failures print a remediation hint naming the exact config field.
+  Each client reads its own config file at `$XDG_CONFIG_HOME/janus-agent/<clientId>.jsonc` (`XDG_CONFIG_HOME` is the standard per-user config-folder variable on Linux and macOS): `~/.config/janus-agent/opencode.jsonc` for OpenCode and `~/.config/janus-agent/grok-build.jsonc` for Grok Build. A reviewer seat sharing a model or model family with the work it reviews is admitted with a non-blocking reminder the hub relays; picking reviewer models from a different family than the matching engineer and writer models is still recommended. Each role also has an `<role>_agent` field (for example `code_engineer_junior_agent` and `code_reviewer_senior_agent`) that overrides the agent name OpenCode shows. Dispatch failures print a remediation hint naming the exact config field.
 
 ## Install
 

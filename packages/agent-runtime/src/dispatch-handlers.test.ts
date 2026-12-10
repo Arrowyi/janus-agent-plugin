@@ -32,6 +32,8 @@ import {
   type FixtureMessage,
 } from "./dispatch-test-fixtures.ts"
 import { DISPATCH_MARKER, type KeyedMutex } from "./dispatch-contract.ts"
+import { createReviewAdvisoryTracker } from "./review-advisory.ts"
+import { hasAuthorReviewerReport, UNRESOLVED_REPORT_NOTE } from "./dispatch-review-report.ts"
 
 const CALLER = "ses_caller"
 const config = JanusPluginConfigSchema.parse({})
@@ -85,6 +87,47 @@ function completedWithTokens(tokens: number): { readonly info: FixtureAssistantM
     },
     parts: [{ type: "text", text: "work" }],
   }
+}
+
+function completedReply(sessionID: string, requestMessageID: string): FixtureMessage {
+  return {
+    info: {
+      id: `msg-reply-${sessionID}`,
+      sessionID,
+      role: "assistant",
+      parentID: requestMessageID,
+      time: { created: 0, completed: 0 },
+      modelID: "m",
+      providerID: "p",
+      finish: "stop",
+    } as FixtureAssistantMessage,
+    parts: [{ type: "text", text: "binding probe done" }],
+  }
+}
+
+/** Real lifecycle against the fake host; every submitted turn completes at once. */
+function autoCompletingLifecycle(host: FakeHost): DispatchLifecycle {
+  const base = host.session.promptAsync.bind(host.session)
+  host.session.promptAsync = async (input) => {
+    const result = await base(input)
+    host.seedMessages(input.path.id, [completedReply(input.path.id, input.body.messageID!)])
+    return result
+  }
+  return createDispatchLifecycle({ sessionPort: host, journal: host.journal, clock: createFakeClock(0) })
+}
+
+type LaunchInputOf = Parameters<DispatchLifecycle["launch"]>[0]
+
+/** A lifecycle fake that records every launch input and replays `results` in order. */
+function scriptedLaunch(...results: string[]): { readonly lifecycle: DispatchLifecycle; readonly inputs: LaunchInputOf[] } {
+  const inputs: LaunchInputOf[] = []
+  const lifecycle = lifecycleOf({
+    launch: async (input) => {
+      inputs.push(input)
+      return results[inputs.length - 1] ?? "launched"
+    },
+  })
+  return { inputs, lifecycle }
 }
 
 describe("resolveRoleTarget", () => {
@@ -294,33 +337,6 @@ describe("runDispatchHandler: create-model binding decision (compare-and-skip)",
     const create = host.calls.find((call) => (call as { method: string }).method === "create")
     if (create === undefined) throw new Error("missing create call")
     return create as CreateCallBody
-  }
-
-  function completedReply(sessionID: string, requestMessageID: string): FixtureMessage {
-    return {
-      info: {
-        id: `msg-reply-${sessionID}`,
-        sessionID,
-        role: "assistant",
-        parentID: requestMessageID,
-        time: { created: 0, completed: 0 },
-        modelID: "m",
-        providerID: "p",
-        finish: "stop",
-      } as FixtureAssistantMessage,
-      parts: [{ type: "text", text: "binding probe done" }],
-    }
-  }
-
-  /** Real lifecycle against the fake host; every submitted turn completes at once. */
-  function autoCompletingLifecycle(host: FakeHost): DispatchLifecycle {
-    const base = host.session.promptAsync.bind(host.session)
-    host.session.promptAsync = async (input) => {
-      const result = await base(input)
-      host.seedMessages(input.path.id, [completedReply(input.path.id, input.body.messageID!)])
-      return result
-    }
-    return createDispatchLifecycle({ sessionPort: host, journal: host.journal, clock: createFakeClock(0) })
   }
 
   it("leaves the create model unset for a tierless, modeless dispatch (host agent model wins)", async () => {
@@ -908,5 +924,374 @@ describe("runPermissionReplyHandler", () => {
       { sessionID: "ses_child", requestID: "", reply: "once" },
     )
     expect(result).toMatch(/^Error: invalid permission reply args/)
+  })
+})
+
+const advisoryCount = (text: string): number => text.split("[review-model-advisory:").length - 1
+
+/** A bare-JSON reviewer reply matching the author-reviewer report contract. */
+const REVIEW_REPORT_REPLY = JSON.stringify({ stage: "final", verdict: "revise", resolved: false })
+
+/** Seed an author-writer unit whose model shares the reviewer's family. */
+async function seedWriterJob(host: FakeHost, model = "opencode-go/kimi-k3.1-pro"): Promise<string> {
+  const created = await createJob(host, {
+    parentID: CALLER,
+    directory: FAKE_DIRECTORY,
+    role: "author-writer-senior",
+    agentName: "author-writer-senior",
+    modelChain: [model],
+    prompt: "write",
+    clock: createFakeClock(0),
+  })
+  if (!created.ok) throw created.error
+  return created.value.jobID
+}
+
+function reviewerDispatchArgs(writerJobID: string): { role: string; prompt: string; stage: "final"; reviews_job_ids: ReadonlyArray<string> } {
+  return { role: "author-reviewer-senior", prompt: "review", stage: "final", reviews_job_ids: [writerJobID] }
+}
+
+describe("runDispatchHandler: per-call model override", () => {
+  it("binds a valid override unconditionally, past the compare-and-skip", async () => {
+    const host = createFakeSdk()
+    const launch = scriptedLaunch()
+    const roleModel = resolveRoleTarget(config, "code-engineer-junior").model
+    if (roleModel === undefined) throw new Error("missing default model")
+
+    const result = await runDispatchHandler(deps(host, { lifecycle: launch.lifecycle }), caller, {
+      role: "code-engineer-junior",
+      prompt: "code",
+      model: roleModel,
+    })
+
+    expect(result).toBe("launched")
+    expect(launch.inputs).toHaveLength(1)
+    expect(launch.inputs[0]?.modelChain).toEqual([roleModel])
+    // The chain head equals the role scalar, so the compare-and-skip alone
+    // would leave the create model unset; an explicit override always binds.
+    expect(launch.inputs[0]?.bindModels).toBe(true)
+  })
+
+  it("create-binds the override and echoes it in the completed handle", async () => {
+    const host = createFakeSdk()
+    const result = await runDispatchHandler(
+      deps(host, { lifecycle: autoCompletingLifecycle(host) }),
+      caller,
+      { role: "simple", prompt: "hi", model: "test-provider/override-model", return_handle: true },
+    )
+    const envelope = JSON.parse(result) as {
+      status: string
+      attempt: { model: string | null }
+    }
+    expect(envelope.status).toBe("completed")
+    expect(envelope.attempt.model).toBe("test-provider/override-model")
+    const create = host.calls.find((call) => call.method === "create") as
+      | { input: { body: { model?: { providerID: string; modelID: string } } } }
+      | undefined
+    expect(create?.input.body.model).toEqual({ providerID: "test-provider", modelID: "override-model" })
+  })
+
+  it("routes the override to the review guard instead of the resolved default", async () => {
+    const host = createFakeSdk()
+    const reviewed = await createJob(host, {
+      parentID: CALLER,
+      directory: FAKE_DIRECTORY,
+      role: "code-engineer-junior",
+      agentName: "code-engineer-junior",
+      modelChain: ["opencode-go/kimi-k3.1-pro"],
+      prompt: "probe",
+      clock: createFakeClock(0),
+    })
+    if (!reviewed.ok) throw reviewed.error
+    const launch = scriptedLaunch()
+
+    const result = await runDispatchHandler(deps(host, { lifecycle: launch.lifecycle }), caller, {
+      role: "code-reviewer-junior",
+      prompt: "review",
+      reviews_job_ids: [reviewed.value.jobID],
+      // The resolved default (claude family) does not overlap; the override
+      // moves the reviewer into the reviewed job's family.
+      model: "opencode-go/kimi-k3.2-flash",
+    })
+
+    // A same-family pair is admitted with an advisory naming the override, so
+    // the guard provably saw the effective model.
+    expect(result).toContain(
+      "review-model reminder: code-reviewer-junior runs opencode-go/kimi-k3.2-flash",
+    )
+    expect(advisoryCount(result)).toBe(1)
+    expect(launch.inputs[0]?.modelChain).toEqual(["opencode-go/kimi-k3.2-flash"])
+    expect(launch.inputs[0]?.bindModels).toBe(true)
+  })
+
+  it("resolves the configured default again when the next dispatch omits model", async () => {
+    const host = createFakeSdk()
+    const launch = scriptedLaunch()
+    const shared = deps(host, { lifecycle: launch.lifecycle })
+    const configSnapshot = JSON.stringify(config)
+    const defaultModel = resolveRoleTarget(config, "code-engineer-junior").model ?? null
+
+    await runDispatchHandler(shared, caller, { role: "code-engineer-junior", prompt: "code", model: "test/override" })
+    await runDispatchHandler(shared, caller, { role: "code-engineer-junior", prompt: "code" })
+
+    expect(launch.inputs).toHaveLength(2)
+    expect(launch.inputs[1]?.modelChain).toEqual([defaultModel])
+    expect(launch.inputs[1]?.bindModels).toBe(false)
+    expect(JSON.stringify(config)).toBe(configSnapshot)
+  })
+})
+
+describe("runDispatchHandler: model override validation fails closed", () => {
+  const invalidOverrides: ReadonlyArray<{ readonly label: string; readonly model: unknown; readonly expected: string }> = [
+    { label: "a non-string model", model: 7, expected: "model must be a string in provider/model form" },
+    { label: "an empty string", model: "", expected: 'invalid model ""' },
+    { label: "outer whitespace", model: " a/b ", expected: 'invalid model " a/b "' },
+    { label: "a missing slash", model: "noslash", expected: 'invalid model "noslash"' },
+  ]
+
+  it("rejects every malformed class before the review guard, any launch, and any journal write", async () => {
+    for (const { label, model, expected } of invalidOverrides) {
+      const host = createFakeSdk()
+      let launched = 0
+      const result = await runDispatchHandler(
+        deps(host, { lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }) }),
+        caller,
+        // A reviewer seat without reviews_job_ids fails the guard; the model
+        // error must win, proving validation sits before that guard.
+        { role: "code-reviewer-senior", prompt: "review", model },
+      )
+      expect([label, result.startsWith("Error:")]).toEqual([label, true])
+      expect(result).toContain(expected)
+      expect(result).not.toContain("requires reviews_job_ids")
+      expect(launched).toBe(0)
+      expect(host.journal.records.size).toBe(0)
+    }
+  })
+
+  it("rejects an override on a writer seat whose delegate keeps host model selection", async () => {
+    const host = createFakeSdk()
+    let launched = 0
+    const result = await runDispatchHandler(
+      deps(host, {
+        config: configWith({ writer_delegate_agent: "host-writer" }),
+        lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }),
+      }),
+      caller,
+      { role: "author-writer-senior", prompt: "write", model: "provider/writer-model" },
+    )
+    expect(result).toStartWith("Error:")
+    expect(result).toContain("writer_delegate_agent")
+    expect(launched).toBe(0)
+    expect(host.journal.records.size).toBe(0)
+  })
+
+  it("fails closed on a problem returned by the validator seam", async () => {
+    const host = createFakeSdk()
+    let launched = 0
+    const seen: string[] = []
+    const result = await runDispatchHandler(
+      deps(host, {
+        validateModelOverride: async (modelId) => {
+          seen.push(modelId)
+          return "provider is not registered for this host"
+        },
+        lifecycle: lifecycleOf({ launch: async () => { launched += 1; return "launched" } }),
+      }),
+      caller,
+      { role: "code-engineer-junior", prompt: "code", model: "provider/unknown-model" },
+    )
+    expect(seen).toEqual(["provider/unknown-model"])
+    expect(result).toStartWith("Error: invalid model")
+    expect(result).toContain("provider/unknown-model")
+    expect(result).toContain("provider is not registered for this host")
+    expect(launched).toBe(0)
+    expect(host.journal.records.size).toBe(0)
+  })
+
+  it("applies the shape checks when no validator seam is wired", async () => {
+    const host = createFakeSdk()
+    const launch = scriptedLaunch()
+    const shared = deps(host, { lifecycle: launch.lifecycle })
+
+    expect(await runDispatchHandler(shared, caller, { role: "code-engineer-junior", prompt: "code", model: "noslash" })).toContain(
+      'invalid model "noslash"',
+    )
+    expect(launch.inputs).toHaveLength(0)
+    expect(await runDispatchHandler(shared, caller, { role: "code-engineer-junior", prompt: "code", model: "provider/ok" })).toBe("launched")
+    expect(launch.inputs[0]?.modelChain).toEqual(["provider/ok"])
+  })
+})
+
+describe("review-advisory delivery", () => {
+  const cancelledEnvelope = JSON.stringify({
+    v: 1,
+    status: "cancelled",
+    job_id: "ses_job",
+    role: "author-reviewer-senior",
+    attempt: { index: 0, model: "opencode-go/kimi-k3.1-pro" },
+    session_id: "ses_job",
+    waited_ms: 0,
+    reason: "cancelled by caller",
+    next: "janus_dispatch_cancel",
+  })
+
+  it("delivers a first detection once and dedupes the identical redetection", async () => {
+    const host = createFakeSdk()
+    const writer = await seedWriterJob(host)
+    const launch = scriptedLaunch(REVIEW_REPORT_REPLY, REVIEW_REPORT_REPLY)
+    const shared = deps(host, { lifecycle: launch.lifecycle, reviewAdvisoryTracker: createReviewAdvisoryTracker() })
+
+    const first = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+    const second = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+
+    expect(first.startsWith(`${REVIEW_REPORT_REPLY}\n[review-model-advisory: `)).toBe(true)
+    expect(first).toContain("review-model reminder: author-reviewer-senior runs opencode-go/kimi-k3.1-pro")
+    expect(advisoryCount(first)).toBe(1)
+    expect(second).toBe(REVIEW_REPORT_REPLY)
+    expect(launch.inputs).toHaveLength(2)
+  })
+
+  it("keeps the key when the return is an Error string", async () => {
+    const host = createFakeSdk()
+    const writer = await seedWriterJob(host)
+    const launch = scriptedLaunch("Error: reviewer turn failed", REVIEW_REPORT_REPLY)
+    const shared = deps(host, { lifecycle: launch.lifecycle, reviewAdvisoryTracker: createReviewAdvisoryTracker() })
+
+    const failed = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+    const retried = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+
+    expect(failed).toBe("Error: reviewer turn failed")
+    expect(retried).toStartWith(`${REVIEW_REPORT_REPLY}\n[review-model-advisory: review-model reminder: author-reviewer-senior`)
+    expect(advisoryCount(retried)).toBe(1)
+  })
+
+  it("keeps the key when the return is a cancelled envelope", async () => {
+    const host = createFakeSdk()
+    const writer = await seedWriterJob(host)
+    const launch = scriptedLaunch(cancelledEnvelope, REVIEW_REPORT_REPLY)
+    const shared = deps(host, { lifecycle: launch.lifecycle, reviewAdvisoryTracker: createReviewAdvisoryTracker() })
+
+    const cancelled = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+    const retried = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+
+    expect(cancelled).toBe(cancelledEnvelope)
+    expect(advisoryCount(retried)).toBe(1)
+  })
+
+  it("attaches the advisory to a completed envelope instead of appending text", async () => {
+    const host = createFakeSdk()
+    const writer = await seedWriterJob(host)
+
+    const result = await runDispatchHandler(
+      deps(host, { lifecycle: autoCompletingLifecycle(host) }),
+      caller,
+      { ...reviewerDispatchArgs(writer), return_handle: true },
+    )
+
+    const envelope = JSON.parse(result) as { status: string; report_check?: string; review_advisories?: ReadonlyArray<string> }
+    expect(envelope.status).toBe("completed")
+    expect(envelope.report_check).toBe("unresolved")
+    expect(envelope.review_advisories).toHaveLength(1)
+    expect(envelope.review_advisories?.[0]).toContain("review-model reminder:")
+    expect(result).not.toContain("[review-model-advisory:")
+  })
+
+  it("delivers on the dispatch and stays silent on the continuation of that pair", async () => {
+    const host = createFakeSdk()
+    const writer = await seedWriterJob(host)
+    const reviewer = await createJob(host, {
+      parentID: CALLER,
+      directory: FAKE_DIRECTORY,
+      role: "author-reviewer-senior",
+      agentName: "author-reviewer-senior",
+      modelChain: ["opencode-go/kimi-k3.1-pro"],
+      prompt: "review",
+      clock: createFakeClock(0),
+      stage: "final",
+    })
+    if (!reviewer.ok) throw reviewer.error
+    const shared = deps(host, {
+      lifecycle: lifecycleOf({ launch: async () => REVIEW_REPORT_REPLY, continue: async () => REVIEW_REPORT_REPLY }),
+      reviewAdvisoryTracker: createReviewAdvisoryTracker(),
+    })
+
+    const dispatched = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+    const continued = await runContinueHandler(shared, caller, {
+      session_id: reviewer.value.jobID,
+      prompt: "again",
+      reviews_job_ids: [writer],
+    })
+
+    expect(advisoryCount(dispatched)).toBe(1)
+    expect(continued).toBe(REVIEW_REPORT_REPLY)
+  })
+
+  it("delivers the advisory on a continuation when the pair was never seen", async () => {
+    const host = createFakeSdk()
+    const writer = await seedWriterJob(host)
+    const reviewer = await createJob(host, {
+      parentID: CALLER,
+      directory: FAKE_DIRECTORY,
+      role: "author-reviewer-senior",
+      agentName: "author-reviewer-senior",
+      modelChain: ["opencode-go/kimi-k3.1-pro"],
+      prompt: "review",
+      clock: createFakeClock(0),
+      stage: "final",
+    })
+    if (!reviewer.ok) throw reviewer.error
+
+    const result = await runContinueHandler(
+      deps(host, {
+        lifecycle: lifecycleOf({ continue: async () => REVIEW_REPORT_REPLY }),
+        reviewAdvisoryTracker: createReviewAdvisoryTracker(),
+      }),
+      caller,
+      { session_id: reviewer.value.jobID, prompt: "again", reviews_job_ids: [writer] },
+    )
+
+    expect(result).toStartWith(`${REVIEW_REPORT_REPLY}\n[review-model-advisory: review-model reminder: author-reviewer-senior runs opencode-go/kimi-k3.1-pro`)
+  })
+
+  it("keeps the author-reviewer decoration, appends the advisory, and watermarks last", async () => {
+    const validHost = createFakeSdk()
+    const validWriter = await seedWriterJob(validHost)
+    validHost.seedMessages(CALLER, [completedWithTokens(260_000)])
+    const valid = await runDispatchHandler(
+      deps(validHost, { lifecycle: scriptedLaunch(REVIEW_REPORT_REPLY).lifecycle }),
+      caller,
+      reviewerDispatchArgs(validWriter),
+    )
+
+    // The advisory line never breaks the bare-JSON report span.
+    expect(hasAuthorReviewerReport(valid)).toBe(true)
+    expect(valid).not.toContain(UNRESOLVED_REPORT_NOTE)
+    expect(advisoryCount(valid)).toBe(1)
+    expect(valid.indexOf("[review-model-advisory:")).toBeLessThan(valid.indexOf("[context-watermark:"))
+
+    const unresolvedHost = createFakeSdk()
+    const unresolvedWriter = await seedWriterJob(unresolvedHost)
+    const unresolved = await runDispatchHandler(
+      deps(unresolvedHost, { lifecycle: scriptedLaunch(JSON.stringify({ verdict: "pass" })).lifecycle }),
+      caller,
+      reviewerDispatchArgs(unresolvedWriter),
+    )
+
+    expect(unresolved).toContain(UNRESOLVED_REPORT_NOTE)
+    expect(hasAuthorReviewerReport(unresolved)).toBe(false)
+    expect(advisoryCount(unresolved)).toBe(1)
+    expect(unresolved.indexOf(UNRESOLVED_REPORT_NOTE)).toBeLessThan(unresolved.indexOf("[review-model-advisory:"))
+  })
+
+  it("passes advisories through every time when no tracker is wired", async () => {
+    const host = createFakeSdk()
+    const writer = await seedWriterJob(host)
+    const shared = deps(host, { lifecycle: scriptedLaunch(REVIEW_REPORT_REPLY).lifecycle })
+
+    const first = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+    const second = await runDispatchHandler(shared, caller, reviewerDispatchArgs(writer))
+
+    expect(advisoryCount(first)).toBe(1)
+    expect(advisoryCount(second)).toBe(1)
   })
 })

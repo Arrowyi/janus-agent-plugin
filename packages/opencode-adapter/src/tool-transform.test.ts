@@ -126,6 +126,14 @@ describe("createJanusToolDefinitions", () => {
     }
   })
 
+  it("documents the user-approved single-dispatch model override", () => {
+    const dispatch = definitionOf(harness().deps, DISPATCH_TOOL_NAMES.dispatch)
+    expect(dispatch.description).toContain('the USER explicitly requested or approved')
+    expect(dispatch.description).toContain("temporary single-dispatch override of the configured role model")
+    expect(dispatch.description).toContain("Omit it on later dispatches to revert to the configured default")
+    expect(dispatch.description).toContain("never silently self-escalate")
+  })
+
   it("carries an explicit object JSON Schema input per tool", () => {
     const definitions = createJanusToolDefinitions(harness().deps)
     const schemas = new Map(
@@ -145,7 +153,11 @@ describe("createJanusToolDefinitions", () => {
       "protocol",
       "reviews_job_ids",
       "stage",
+      "model",
     ])
+    expect((schemas.get(DISPATCH_TOOL_NAMES.dispatch)?.properties as Record<string, unknown>).model).toEqual({
+      type: "string",
+    })
     expect(Object.keys((schemas.get(DISPATCH_TOOL_NAMES.wait)?.properties as object) ?? {})).toEqual([
       "job_id",
       "wait_ms",
@@ -189,6 +201,76 @@ describe("createJanusToolDefinitions", () => {
     ])
     expect(keysProperties).not.toHaveProperty("key")
     expect(keysProperties).not.toHaveProperty("value")
+  })
+
+  it("janus_dispatch shares one advisory tracker across dispatches (first detection delivers once)", async () => {
+    // The tracker is created inside createJanusToolDefinitions, so no tracker
+    // rides through deps: the dedupe must come from the shared wiring.
+    const writerJobID = "ses_writer_job"
+    const reply = JSON.stringify({ stage: "final", verdict: "revise", resolved: false })
+    const journal = {
+      append: async () => ({ ok: true, value: undefined }),
+      read: async (input: { readonly jobID: string }) =>
+        input.jobID === writerJobID
+          ? {
+              ok: true,
+              value: [
+                {
+                  v: 1,
+                  kind: "job-spec",
+                  role: "author-writer-senior",
+                  agent_name: "author-writer-senior",
+                  // Shares the author-reviewer-senior default model's family,
+                  // so the review guard detects the overlap and emits the advisory.
+                  model_chain: ["opencode-go/kimi-k3.1-pro"],
+                  prompt: "write",
+                  parent_id: CALLER,
+                  directory: DIRECTORY,
+                  created_at: 1_000_000,
+                },
+              ],
+            }
+          : { ok: true, value: [] },
+      deleteByJobId: async () => {},
+    } as unknown as DispatchJournal
+    const launchInputs: Array<Parameters<DispatchLifecycle["launch"]>[0]> = []
+    const h = harness({
+      journal,
+      lifecycle: {
+        async launch(input) {
+          launchInputs.push(input)
+          return reply
+        },
+        async wait() {
+          return "waited"
+        },
+        async continue() {
+          return "continued"
+        },
+      },
+    })
+
+    const definitions = createJanusToolDefinitions(h.deps)
+    const dispatch = definitions.find((entry) => entry.name === DISPATCH_TOOL_NAMES.dispatch)
+    if (dispatch === undefined) throw new Error("missing janus_dispatch tool")
+    const reviewerArgs = {
+      role: "author-reviewer-senior",
+      prompt: "review",
+      stage: "final",
+      reviews_job_ids: [writerJobID],
+    }
+    const first = await dispatch.execute(reviewerArgs, CONTEXT)
+    const second = await dispatch.execute(reviewerArgs, CONTEXT)
+
+    // Both launches happened through the same tool definition.
+    expect(launchInputs).toHaveLength(2)
+    expect(launchInputs[0]?.role).toBe("author-reviewer-senior")
+    expect(launchInputs[1]?.role).toBe("author-reviewer-senior")
+    // First detection appends the advisory line to the bare-JSON reply; the
+    // identical redetection delivers nothing.
+    expect(first.content.startsWith(`${reply}\n[review-model-advisory: `)).toBe(true)
+    expect(first.content).toContain("review-model reminder: author-reviewer-senior runs opencode-go/kimi-k3.1-pro")
+    expect(second.content).toBe(reply)
   })
 })
 
@@ -282,6 +364,89 @@ describe("tool execute: workspace directory via ctx.session.get", () => {
       { directory: DIRECTORY, role: "code-engineer-junior" },
       { directory: DIRECTORY, role: "code-engineer-junior" },
     ])
+  })
+
+  it("janus_dispatch forwards a non-string model verbatim and the handler fails closed", async () => {
+    const h = harness({ env })
+    const output = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch).execute(
+      { role: "common-explorer", prompt: "search", model: 42 },
+      CONTEXT,
+    )
+    // The handler's own type check fired: a shell-level coercion to "42" would
+    // have produced the provider/model shape error instead.
+    expect(output.content).toContain("Error: model must be a string in provider/model form")
+    expect(h.launched).toEqual([])
+  })
+
+  it("janus_dispatch forwards a valid model string into the handler args", async () => {
+    const launchInputs: Array<Parameters<DispatchLifecycle["launch"]>[0]> = []
+    const h = harness({
+      env,
+      lifecycle: {
+        async launch(input) {
+          launchInputs.push(input)
+          return "dispatched"
+        },
+        async wait() {
+          return "waited"
+        },
+        async continue() {
+          return "continued"
+        },
+      },
+    })
+    const output = await definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch).execute(
+      { role: "common-explorer", prompt: "search", model: "opencode-go/glm-5.3" },
+      CONTEXT,
+    )
+    expect(output).toEqual({ content: "dispatched" })
+    // The override outranks mode/tier routing and always binds the create model.
+    expect(launchInputs[0]?.modelChain).toEqual(["opencode-go/glm-5.3"])
+    expect(launchInputs[0]?.bindModels).toBe(true)
+  })
+
+  it("the wired model validator seam runs per call with no memoized rejection", async () => {
+    const root = mkdtempSync(join(tmpdir(), "janus-tool-model-seam-"))
+    try {
+      const cache = join(root, "cache")
+      mkdirSync(join(cache, "opencode"), { recursive: true })
+      writeFileSync(join(root, "c.jsonc"), "{}", "utf8")
+      writeFileSync(join(cache, "opencode", "models.json"), JSON.stringify({ "opencode-go": { name: "Go" } }), "utf8")
+      const h = harness({
+        env: {
+          JANUS_CONFIG: join(root, "c.jsonc"),
+          HOME: join(root, "home"),
+          XDG_DATA_HOME: join(root, "data"),
+          XDG_CACHE_HOME: cache,
+          XDG_CONFIG_HOME: join(root, "config"),
+        },
+      })
+      const dispatch = definitionOf(h.deps, DISPATCH_TOOL_NAMES.dispatch)
+      const rejected = await dispatch.execute(
+        { role: "common-explorer", prompt: "search", model: "unknown/gpt-x" },
+        CONTEXT,
+      )
+      expect(rejected.content).toContain('invalid model "unknown/gpt-x"')
+      expect(rejected.content).toContain(`未配置 provider "unknown"`)
+      expect(h.launched).toEqual([])
+
+      // The provider becomes serveable between two calls on the SAME deps: the
+      // per-call validator re-derives the serving inventory, so the earlier
+      // rejection is not memoized.
+      writeFileSync(
+        join(cache, "opencode", "models.json"),
+        JSON.stringify({ "opencode-go": { name: "Go" }, unknown: { name: "Unknown" } }),
+        "utf8",
+      )
+      const accepted = await dispatch.execute(
+        { role: "common-explorer", prompt: "search", model: "unknown/gpt-x" },
+        CONTEXT,
+      )
+      expect(accepted).toEqual({ content: "dispatched" })
+      expect(h.launched).toEqual([{ directory: DIRECTORY, role: "common-explorer" }])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it("janus_dispatch_wait resolves the directory and wraps the handler text", async () => {

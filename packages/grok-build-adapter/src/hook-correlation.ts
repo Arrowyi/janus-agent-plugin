@@ -51,6 +51,12 @@ export interface CorrelationRecord {
   /** Hash of the executing hook bundle, compared at completion for skew advisory. */
   readonly core_hash?: string
   /**
+   * Review-model advisories the admission guard returned (same-family review
+   * pairs). Written once at the admission stamp; emitted read-only at
+   * completion and never written back by the emit paths.
+   */
+  readonly review_advisories?: ReadonlyArray<string>
+  /**
    * The admission stamp: written by `subagentStart` only after every deny and
    * throw point has passed. An unstamped `kind: "janus"` record is a session
    * the host may still be running after a denied launch, so every tool call
@@ -82,6 +88,17 @@ function parseHeaderBlock(value: unknown): ParsedDispatchHeader | undefined {
   return header
 }
 
+/**
+ * `review_advisories` is admitted only as a non-empty array of non-empty
+ * strings; any other shape (non-array, empty array, or a blank/non-string
+ * entry) is dropped and the record survives without the field.
+ */
+function parseReviewAdvisories(value: unknown): ReadonlyArray<string> | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined
+  if (!value.every((entry): entry is string => typeof entry === "string" && entry.length > 0)) return undefined
+  return value
+}
+
 /** Validate a raw parsed JSON value into a correlation record (or undefined). */
 export function parseCorrelation(value: unknown): CorrelationRecord | undefined {
   if (!isRecord(value)) return undefined
@@ -97,6 +114,7 @@ export function parseCorrelation(value: unknown): CorrelationRecord | undefined 
   }
   if (createdAt === undefined) return undefined
   const header = parseHeaderBlock(value.dispatch)
+  const reviewAdvisories = parseReviewAdvisories(value.review_advisories)
   return {
     v: 1,
     kind: value.kind,
@@ -119,6 +137,7 @@ export function parseCorrelation(value: unknown): CorrelationRecord | undefined 
       ? { transcript_path: value.transcript_path }
       : {}),
     ...(stringField(value.core_hash) !== undefined ? { core_hash: value.core_hash as string } : {}),
+    ...(reviewAdvisories !== undefined ? { review_advisories: reviewAdvisories } : {}),
     ...(value.admitted === true ? { admitted: true as const } : {}),
   }
 }

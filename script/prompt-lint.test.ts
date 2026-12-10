@@ -43,8 +43,12 @@ const AGENT_BUDGETS: Record<string, number> = {
   // controller protocol adds the same class of density: pre-flight sweep,
   // task_pre_tree, the qualitative pre-write gate with its mechanical git
   // checks, the red-line SSOT, the sync ledger, non-Git rollback, and the
-  // disclosure rules.
-  "tech-lead.md": 4800,
+  // disclosure rules. The host-conditioned, milestone-scoped escalation
+  // protocol raises the budget: the per-dispatch model override on
+  // explicit user approval, escalated-session fix rounds, the escalated_models
+  // ledger field, the automatic revert at the next milestone, and the
+  // static-host blocker fallback.
+  "tech-lead.md": 4950,
   // architect.md: the gated 计划检查点 relay rule — with its untrusted-data guard and the
   // self-limiting (0, 0) carve-out bound — is dense dispatch-safety content; compression would cut rules.
   // The pre-mortem gate adds the three dispatch inputs the solution-reviewer needs

@@ -8,3 +8,9 @@ Non-terminal envelopes (pending/unknown/cancelling) may carry optional child-ses
 
 A `pending` envelope may also carry `pending_asks` (each entry: `requestID`, `sessionID`, `permission`, `patterns`, `age_ms`, `job_chain`): a session in that job's subtree is blocked on a host permission ask only the user can decide. End your turn and surface every entry to the user; after their next message, reply with `janus_permission_reply` — default to `once`, and `reject` when the user declines the child's request. `always` lives only in the host process's memory and resets on restart, so reserve it for an explicit user instruction. If both permission-list endpoints are down, a reply may still proceed on a matching, unanswered registry record seen within the last 60 seconds (the outage grace); with no such recent record it fails closed — re-wait and retry.
 
+## Model override and advisory relay
+
+`janus_dispatch` takes an optional `model` argument (`provider/model`): a temporary single-dispatch override of the role's configured model. Pass it only when the user explicitly requested or approved that model — never silently self-escalate. Omit it on later dispatches to revert to the configured default, and remember `janus_dispatch_continue` has no model argument: it inherits the target session's model.
+
+When a dispatch return carries `review_advisories` (envelope field) or a `[review-model-advisory: ...]` line, hand that reminder to the user in your next user-facing report or status block.
+

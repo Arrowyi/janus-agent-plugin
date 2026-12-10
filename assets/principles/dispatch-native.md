@@ -10,3 +10,5 @@ Per-role legal header keys:
 Resume an existing specialist with the root `agentId` the host returned for the first launch: pass it as the resume value and reuse that same root id for every later fix round. Never resume from a fix round's id or from a fresh `tool_use_id`; the root id is the only stable handle.
 
 Read the project context — the design state dir, the journal, and the workspace state dirs — with the pure read-only `bin/janus-context <dir>` helper. It never writes, never dispatches, and never touches memory; treat its output as a read-only reference.
+
+Static-export hosts pin one model per subagent in the exported frontmatter; there is no per-dispatch `model` override on a native host launch. When a Task completion's additional_context carries a `[review-model-advisory: ...]` notice, relay that notice in the user-facing report you deliver next.

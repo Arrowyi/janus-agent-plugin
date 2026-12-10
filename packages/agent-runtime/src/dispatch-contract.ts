@@ -367,6 +367,9 @@ export const DispatchEnvelopeSchema = envelopeBaseSchema.extend({
   // Pending permission asks escalated from a dispatched sub-session to the
   // top-level caller. Surfaced only on non-terminal envelopes.
   pending_asks: z.array(PendingAskSchema).nonempty().optional(),
+  // Review-model advisories the caller attaches to a reviewer return. The
+  // strict schema rejects an empty array (no advisories means no field).
+  review_advisories: z.array(z.string().min(1)).nonempty().optional(),
 })
 
 export type DispatchEnvelope = z.infer<typeof DispatchEnvelopeSchema>
@@ -396,6 +399,9 @@ export const DispatchCompletedEnvelopeSchema = z
     // Set on an author-reviewer completion whose text carries no parseable
     // structured review report.
     report_check: z.literal("unresolved").optional(),
+    // Review-model advisories the caller attaches to a reviewer return. The
+    // strict schema rejects an empty array (no advisories means no field).
+    review_advisories: z.array(z.string().min(1)).nonempty().optional(),
   })
   .strict()
 

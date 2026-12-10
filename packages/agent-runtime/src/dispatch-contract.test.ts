@@ -465,6 +465,66 @@ describe("outcome envelope parser (successor parity tests)", () => {
     expect(parseOutcomeEnvelope(JSON.stringify({ ...makeCancelledEnvelope(), pending_asks: [sampleAsk()] })).ok).toBe(false)
     expect(parseOutcomeEnvelope(JSON.stringify({ ...makeCompletedEnvelope(), pending_asks: [sampleAsk()] })).ok).toBe(false)
   })
+
+  it("round-trips review advisories on the nonterminal and completed forms only", () => {
+    const parsed = assertOk(parseOutcomeEnvelope(JSON.stringify({ ...makeEnvelope("cancelling"), review_advisories: ["redo the review"] })))
+    if (parsed.status !== "cancelling") throw new Error("expected a cancelling envelope")
+    expect(parsed.review_advisories).toEqual(["redo the review"])
+    const completed = assertOk(parseOutcomeEnvelope(JSON.stringify({ ...makeCompletedEnvelope(), review_advisories: ["redo the review"] })))
+    if (completed.status !== "completed") throw new Error("expected a completed envelope")
+    expect(completed.review_advisories).toEqual(["redo the review"])
+    for (const bad of [
+      { review_advisories: [] },
+      { review_advisories: [""] },
+      { review_advisories: "redo" },
+    ]) {
+      expect(parseOutcomeEnvelope(JSON.stringify({ ...makeEnvelope("pending"), ...bad })).ok).toBe(false)
+    }
+    expect(parseOutcomeEnvelope(JSON.stringify({ ...makeCancelledEnvelope(), review_advisories: ["redo the review"] })).ok).toBe(false)
+  })
+})
+
+describe("job-spec schema pin (journal rollback compatibility)", () => {
+  it("carries exactly the pinned key set", () => {
+    const full = makeJobSpec({
+      protocol: "counter_evidence",
+      stage: "plan",
+      tier: "standard",
+      bind_models: true,
+      session_id: FAKE_SESSION_ID,
+      continued_from: FAKE_JOB_ID,
+    })
+    const parsed = assertOk(parseJournalRecord(full))
+    expect(Object.keys(parsed).sort()).toEqual([
+      "v", "kind", "role", "agent_name", "model_chain", "prompt", "parent_id", "directory",
+      "created_at", "protocol", "stage", "tier", "bind_models", "session_id", "continued_from",
+    ].sort())
+    // The strict schema rejects any key outside the pinned set.
+    expect(parseJournalRecord({ ...full, unknown_field: 1 }).ok).toBe(false)
+  })
+
+  it("parses a concrete model_chain plus bind_models: true identically under the v1 schema", () => {
+    const withBinding = makeJobSpec({ role: "code-engineer-senior", bind_models: true })
+    const plain = makeJobSpec({ role: "code-engineer-senior" })
+    const parsedWithBinding = assertOk(parseJournalRecord(withBinding))
+    const parsedPlain = assertOk(parseJournalRecord(plain))
+    // The kind is asserted unconditionally so this pin can never pass
+    // vacuously when a record parsed to another journal record kind.
+    expect(parsedWithBinding.kind).toBe("job-spec")
+    expect(parsedPlain.kind).toBe("job-spec")
+    if (parsedWithBinding.kind !== "job-spec" || parsedPlain.kind !== "job-spec") {
+      throw new Error("expected job-spec records")
+    }
+    expect(parsedWithBinding.bind_models).toBe(true)
+    expect(parsedWithBinding.model_chain).toEqual(["opencode-go/qwen3.8-max"])
+    expect(parsedWithBinding.role).toBe("code-engineer-senior")
+    expect(parsedWithBinding.v).toBe(1)
+    expect(parsedWithBinding.kind).toBe("job-spec")
+    expect(parsedWithBinding.parent_id).toBe(parsedPlain.parent_id)
+    expect(parsedWithBinding.directory).toBe(parsedPlain.directory)
+    expect(parsedWithBinding.created_at).toBe(parsedPlain.created_at)
+    expect(parsedPlain.bind_models).toBeUndefined()
+  })
 })
 
 describe("permission reply args and pending-ask schemas", () => {

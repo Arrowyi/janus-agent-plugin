@@ -5,7 +5,8 @@ import { CONTEXT_WATERMARK_DEFAULTS, JanusPluginConfigSchema, MODEL_DEFAULTS, re
 import { LEAF_DISPATCH_DENY } from "./role-specs.ts"
 import { createModelIdentityResolver, normalizeModelKey } from "./model-identity.ts"
 import { resolveAsset } from "./asset-paths.ts"
-import { resolveModelFamily, readCallerContextTokens, enforceDispatchReviewGuard, enforceContinueReviewGuard, enforcePermissionReplyGuard, evaluateContextWatermark, type PermissionReplyGuardInput } from "./dispatch-guard.ts"
+import { resolveModelFamily, readCallerContextTokens, enforceDispatchReviewGuard, enforceContinueReviewGuard, enforcePermissionReplyGuard, evaluateContextWatermark, type PermissionReplyGuardInput, type ReviewGuardOutcome } from "./dispatch-guard.ts"
+import type { ReviewAdvisory } from "./review-advisory.ts"
 import { FAKE_DIRECTORY, FAKE_PARENT_ID, createFakeClock, createFakeSdk, createJob, PermissionAskRegistry, type FakeHost, type FixtureAssistantMessage, type FixtureMessage, type FixturePart, type FixtureSession } from "./dispatch-test-fixtures.ts"
 import { DISPATCH_MARKER, type DispatchTier } from "./dispatch-contract.ts"
 
@@ -439,8 +440,13 @@ describe("review-seat seniority floor", () => {
       reviewsJobIDs: [jobID],
       reviewerModel: "opencode-go/deepseek-v4.1-flash",
     })
-    expect(sameFamily.ok).toBe(false)
-    if (!sameFamily.ok) expect(sameFamily.message).toContain("model conflict")
+    expect(sameFamily.ok).toBe(true)
+    if (sameFamily.ok) {
+      expect(sameFamily.advisories?.map((advisory) => advisory.key)).toEqual([
+        "solution-reviewer|deepseekv41flash|code-engineer-senior|deepseekv41flash",
+      ])
+      expect(sameFamily.advisories?.[0]?.message).toContain(jobID)
+    }
   })
 
   it("leaves stage plan and design_premortem solution-reviewer dispatches ungated by the floor", async () => {
@@ -567,15 +573,19 @@ describe("author-reviewer guard", () => {
     if (!wrongRole.ok) expect(wrongRole.message).toContain("author-writer unit jobs")
   })
 
-  it("rejects a reviewer in the same model family as the writer and cites the seat config keys", async () => {
+  it("admits a reviewer in the same model family as the writer and keeps the seat config keys in the reminder", async () => {
     const fake = createFakeSdk()
     const jobID = await writerJob(fake)
     const outcome = await dispatchGuard(fake, { reviewsJobIDs: [jobID], reviewerModel: "opencode-go/claude-haiku-5-5" })
-    expect(outcome.ok).toBe(false)
-    if (!outcome.ok) {
-      expect(outcome.message).toContain("model conflict")
-      expect(outcome.message).toContain("author_reviewer_junior_model / author_reviewer_senior_model or tier_models")
-      expect(outcome.message).toContain("author_writer_junior_model / author_writer_senior_model or tier_models")
+    expect(outcome.ok).toBe(true)
+    if (outcome.ok) {
+      expect(outcome.advisories?.map((advisory) => advisory.key)).toEqual([
+        "author-reviewer-senior|claudehaiku55|author-writer-senior|claudesonnet55",
+      ])
+      const message = outcome.advisories?.[0]?.message ?? ""
+      expect(message).toContain("same model or model family")
+      expect(message).toContain("author_reviewer_junior_model / author_reviewer_senior_model or tier_models")
+      expect(message).toContain("author_writer_junior_model / author_writer_senior_model or tier_models")
     }
   })
 
@@ -1136,8 +1146,12 @@ describe("review-guard hardening options (native-host strict mode)", () => {
       },
       { referenceAuthorModel: "opencode-go/claude-haiku-5-5", requireExplicitAuthorModel: true },
     )
-    expect(conflict.ok).toBe(false)
-    if (!conflict.ok) expect(conflict.message).toContain("model conflict")
+    expect(conflict.ok).toBe(true)
+    if (conflict.ok) {
+      expect(conflict.advisories?.map((advisory) => advisory.key)).toEqual([
+        "solution-reviewer|claudesonnet55|tech-lead|claudehaiku55",
+      ])
+    }
 
     const pass = await dispatchGuard(
       fake,
@@ -1179,8 +1193,12 @@ describe("review-guard hardening options (native-host strict mode)", () => {
       { role: "solution-reviewer", protocol: "code_plan_review", stage: "plan", reviewerModel: "sonnet-x" },
       { referenceAuthorModel: "claude-y", modelIdentityResolver: resolver, requireExplicitAuthorModel: true },
     )
-    expect(conflict.ok).toBe(false)
-    if (!conflict.ok) expect(conflict.message).toContain("model conflict")
+    expect(conflict.ok).toBe(true)
+    if (conflict.ok) {
+      expect(conflict.advisories?.map((advisory) => advisory.key)).toEqual([
+        "solution-reviewer|sonnetx|tech-lead|claudey",
+      ])
+    }
   })
 
   it("uses adapter-specific family identities for the reviewed-job comparison (custom-map collision)", async () => {
@@ -1213,8 +1231,12 @@ describe("review-guard hardening options (native-host strict mode)", () => {
       { role: "code-reviewer-senior", reviewerModel: "sonnet-x", reviewsJobIDs: [jobID] },
       { modelIdentityResolver: resolver },
     )
-    expect(conflict.ok).toBe(false)
-    if (!conflict.ok) expect(conflict.message).toContain("model conflict")
+    expect(conflict.ok).toBe(true)
+    if (conflict.ok) {
+      expect(conflict.advisories?.map((advisory) => advisory.key)).toEqual([
+        "code-reviewer-senior|sonnetx|code-engineer-senior|claudey",
+      ])
+    }
   })
 
   it("does not treat a borrowed prompt alias as the same model (different family passes)", async () => {
@@ -1236,5 +1258,350 @@ describe("review-guard hardening options (native-host strict mode)", () => {
       { referenceAuthorModel: "opencode-go/glm-5.3", modelIdentityResolver: resolver, requireExplicitAuthorModel: true },
     )
     expect(outcome).toEqual({ ok: true })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Review-seat model overlap advisories
+//
+// A reviewer that runs the same model — or the same vendor family — as the
+// author it reviews is admitted with a non-blocking ReviewAdvisory instead of a
+// hard denial. Every structural, integrity, seniority-floor, and isPinned check
+// stays a hard failure, and a hard failure always wins over collected
+// advisories.
+// ---------------------------------------------------------------------------
+
+describe("review-seat model overlap advisories", () => {
+  const guardConfig = JanusPluginConfigSchema.parse({})
+  const reviewerModel = "opencode-go/kimi-k3.1-pro"
+
+  async function seedJob(
+    fake: FakeHost,
+    role: "code-engineer-junior" | "code-engineer-senior" | "author-writer-junior" | "author-writer-senior",
+    modelChain: ReadonlyArray<string | null>,
+  ): Promise<string> {
+    const created = await createJob(fake, {
+      parentID: FAKE_PARENT_ID,
+      directory: FAKE_DIRECTORY,
+      role,
+      agentName: role,
+      modelChain,
+      prompt: "work",
+      clock: createFakeClock(),
+    })
+    if (!created.ok) throw created.error
+    return created.value.jobID
+  }
+
+  function dispatchGuard(fake: FakeHost, overrides: Partial<Parameters<typeof enforceDispatchReviewGuard>[1]>) {
+    return enforceDispatchReviewGuard(fake.journal, {
+      role: "code-reviewer-senior",
+      protocol: undefined,
+      stage: undefined,
+      reviewsJobIDs: undefined,
+      reviewerModel,
+      config: guardConfig,
+      directory: FAKE_DIRECTORY,
+      ...overrides,
+    })
+  }
+
+  function continueGuard(fake: FakeHost, overrides: Partial<Parameters<typeof enforceContinueReviewGuard>[1]>) {
+    return enforceContinueReviewGuard(fake.journal, {
+      targetRole: "code-reviewer-senior",
+      targetProtocol: undefined,
+      targetModel: reviewerModel,
+      reviewsJobIDs: undefined,
+      config: guardConfig,
+      directory: FAKE_DIRECTORY,
+      ...overrides,
+    })
+  }
+
+  function advisoriesOf(outcome: ReviewGuardOutcome): ReadonlyArray<ReviewAdvisory> {
+    if (!outcome.ok) throw new Error(`expected the guard to admit, it failed with: ${outcome.message}`)
+    return outcome.advisories ?? []
+  }
+
+  function keysOf(outcome: ReviewGuardOutcome): ReadonlyArray<string> {
+    return advisoriesOf(outcome).map((advisory) => advisory.key)
+  }
+
+  function combinedMessage(outcome: ReviewGuardOutcome): string {
+    return advisoriesOf(outcome)
+      .map((advisory) => advisory.message)
+      .join("\n")
+  }
+
+  it("admits a code-reviewer dispatch that runs the reviewed job's exact model and returns one keyed advisory", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedJob(fake, "code-engineer-senior", ["opencode-go/glm-5.3-flash"])
+
+    const outcome = await dispatchGuard(fake, {
+      reviewsJobIDs: [jobID],
+      reviewerModel: "opencode-go/glm-5.3-flash",
+    })
+
+    expect(keysOf(outcome)).toEqual(["code-reviewer-senior|glm53flash|code-engineer-senior|glm53flash"])
+    const message = combinedMessage(outcome)
+    expect(message).toContain("code-reviewer-senior")
+    expect(message).toContain("opencode-go/glm-5.3-flash")
+    expect(message).toContain(jobID)
+    expect(message).toContain("non-blocking reminder")
+    expect(message).toContain("human choice")
+    expect(message).toContain("relay this reminder to the user")
+    expect(message).toContain("code_reviewer_senior_model or tier_models")
+    expect(message).toContain("code_engineer_senior_model or tier_models")
+    expect(message.trim().length).toBeGreaterThan(0)
+  })
+
+  it("admits a family-level overlap on a different model and keys the advisory on both models", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedJob(fake, "code-engineer-senior", ["opencode-go/glm-5.3-flash"])
+
+    const outcome = await dispatchGuard(fake, {
+      reviewsJobIDs: [jobID],
+      reviewerModel: "opencode-go/glm-5.3",
+    })
+
+    expect(keysOf(outcome)).toEqual(["code-reviewer-senior|glm53|code-engineer-senior|glm53flash"])
+    const message = combinedMessage(outcome)
+    expect(message).toContain("same model or model family")
+    expect(message).toContain(jobID)
+  })
+
+  it("collects advisories across every reviewed job and dedupes repeated keys", async () => {
+    const fake = createFakeSdk()
+    const firstGlmFlash = await seedJob(fake, "code-engineer-junior", ["opencode-go/glm-5.3-flash"])
+    const secondGlmFlash = await seedJob(fake, "code-engineer-junior", ["vendor-prefix/glm-5.3-flash"])
+    const glmBase = await seedJob(fake, "code-engineer-junior", ["opencode-go/glm-5.3"])
+
+    const outcome = await dispatchGuard(fake, {
+      role: "code-reviewer-junior",
+      reviewerModel: "opencode-go/glm-5.3-flash",
+      reviewsJobIDs: [firstGlmFlash, secondGlmFlash, glmBase],
+    })
+
+    expect(keysOf(outcome)).toEqual([
+      "code-reviewer-junior|glm53flash|code-engineer-junior|glm53flash",
+      "code-reviewer-junior|glm53flash|code-engineer-junior|glm53",
+    ])
+    expect(combinedMessage(outcome)).toContain(glmBase)
+  })
+
+  it("lets a seniority-floor violation win over an advisory collected from an earlier job", async () => {
+    const fake = createFakeSdk()
+    const sameFamilyJunior = await seedJob(fake, "code-engineer-junior", ["opencode-go/glm-5.3-flash"])
+    const seniorJob = await seedJob(fake, "code-engineer-senior", ["opencode-go/deepseek-v4.1-flash"])
+
+    const outcome = await dispatchGuard(fake, {
+      role: "code-reviewer-junior",
+      reviewerModel: "opencode-go/glm-5.3",
+      reviewsJobIDs: [sameFamilyJunior, seniorJob],
+    })
+
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) {
+      expect(outcome.message).toContain("seniority floor")
+      expect(outcome.message).toContain(seniorJob)
+    }
+    expect(Object.keys(outcome)).toEqual(["ok", "message"])
+  })
+
+  it("lets a load failure win over an advisory collected from an earlier job", async () => {
+    const fake = createFakeSdk()
+    const sameFamilyJob = await seedJob(fake, "code-engineer-senior", ["opencode-go/glm-5.3-flash"])
+
+    const outcome = await dispatchGuard(fake, {
+      reviewerModel: "opencode-go/glm-5.3-flash",
+      reviewsJobIDs: [sameFamilyJob, "ce-missing"],
+    })
+
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain("ce-missing")
+    expect(Object.keys(outcome)).toEqual(["ok", "message"])
+  })
+
+  it("admits a reviewed job that pins no model with a per-job advisory keyed on the job id", async () => {
+    const fake = createFakeSdk()
+    const firstUnpinned = await seedJob(fake, "code-engineer-senior", [null])
+    const secondUnpinned = await seedJob(fake, "code-engineer-senior", [null])
+
+    const outcome = await dispatchGuard(fake, {
+      reviewsJobIDs: [firstUnpinned, secondUnpinned],
+    })
+
+    expect(keysOf(outcome)).toEqual([
+      `code-reviewer-senior|kimik31pro|code-engineer-senior|job:${firstUnpinned}`,
+      `code-reviewer-senior|kimik31pro|code-engineer-senior|job:${secondUnpinned}`,
+    ])
+    const message = combinedMessage(outcome)
+    expect(message).toContain("pins no model")
+    expect(message).toContain("model_chain[0] is null")
+    expect(message).toContain(firstUnpinned)
+    expect(message).toContain("code_engineer_senior_model or tier_models")
+  })
+
+  it("admits an author-reviewer in the writer's model family and keeps both seat config keys in the reminder", async () => {
+    const fake = createFakeSdk()
+    const writerJob = await seedJob(fake, "author-writer-senior", ["opencode/claude-sonnet-5-5"])
+
+    const outcome = await dispatchGuard(fake, {
+      role: "author-reviewer-senior",
+      stage: "final",
+      reviewerModel: "opencode-go/claude-haiku-5-5",
+      reviewsJobIDs: [writerJob],
+    })
+
+    expect(keysOf(outcome)).toEqual(["author-reviewer-senior|claudehaiku55|author-writer-senior|claudesonnet55"])
+    const message = combinedMessage(outcome)
+    expect(message).toContain("author_reviewer_junior_model / author_reviewer_senior_model or tier_models")
+    expect(message).toContain("author_writer_junior_model / author_writer_senior_model or tier_models")
+  })
+
+  it("admits an author-reviewer continuation against an unpinned writer job with a per-job advisory", async () => {
+    const fake = createFakeSdk()
+    const writerJob = await seedJob(fake, "author-writer-senior", [null])
+
+    const outcome = await continueGuard(fake, {
+      targetRole: "author-reviewer-senior",
+      targetStage: "final",
+      reviewsJobIDs: [writerJob],
+    })
+
+    expect(keysOf(outcome)).toEqual([`author-reviewer-senior|kimik31pro|author-writer-senior|job:${writerJob}`])
+    expect(combinedMessage(outcome)).toContain("pins no model")
+  })
+
+  it("admits a code-reviewer continuation on the reviewed job's model family", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedJob(fake, "code-engineer-senior", ["opencode-go/glm-5.3"])
+
+    const outcome = await continueGuard(fake, {
+      targetModel: "opencode-go/glm-5.3-flash",
+      reviewsJobIDs: [jobID],
+    })
+
+    expect(keysOf(outcome)).toEqual(["code-reviewer-senior|glm53flash|code-engineer-senior|glm53"])
+    expect(combinedMessage(outcome)).toContain("start a fresh review dispatch")
+  })
+
+  it("admits a plan-contract continuation against the tech-lead model and returns the reference advisory", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedJob(fake, "code-engineer-senior", ["opencode-go/deepseek-v4.1-flash"])
+
+    const outcome = await continueGuard(fake, {
+      targetRole: "solution-reviewer",
+      targetProtocol: "code_plan_review",
+      targetModel: "opencode-go/glm-5.3-flash",
+      reviewsJobIDs: [jobID],
+    })
+
+    expect(keysOf(outcome)).toEqual(["solution-reviewer|glm53flash|tech-lead|glm53"])
+    expect(combinedMessage(outcome)).toContain("tech_lead_model")
+  })
+
+  it("merges the tech-lead reference advisory with the per-job advisories at stage final and dedupes them", async () => {
+    const fake = createFakeSdk()
+    const firstJob = await seedJob(fake, "code-engineer-senior", ["opencode-go/glm-5.3-flash"])
+    const secondJob = await seedJob(fake, "code-engineer-senior", ["opencode-go/glm-5.3-flash"])
+
+    const outcome = await dispatchGuard(fake, {
+      role: "solution-reviewer",
+      protocol: "code_plan_review",
+      stage: "final",
+      reviewerModel: "opencode-go/glm-5.3-flash",
+      reviewsJobIDs: [firstJob, secondJob],
+    })
+
+    expect(keysOf(outcome)).toEqual([
+      "solution-reviewer|glm53flash|tech-lead|glm53",
+      "solution-reviewer|glm53flash|code-engineer-senior|glm53flash",
+    ])
+    const message = combinedMessage(outcome)
+    expect(message).toContain("tech_lead_model")
+    expect(message).toContain(firstJob)
+  })
+
+  it("lets a stage-final hard failure win over the collected tech-lead advisory", async () => {
+    const fake = createFakeSdk()
+
+    const outcome = await dispatchGuard(fake, {
+      role: "solution-reviewer",
+      protocol: "code_plan_review",
+      stage: "final",
+      reviewerModel: "opencode-go/glm-5.3-flash",
+      reviewsJobIDs: ["ce-missing"],
+    })
+
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.message).toContain("ce-missing")
+    expect(Object.keys(outcome)).toEqual(["ok", "message"])
+  })
+
+  it("admits a stage-plan reference overlap with one advisory and still rejects the structural failures", async () => {
+    const fake = createFakeSdk()
+    const sameAsTechLead = await dispatchGuard(fake, {
+      role: "solution-reviewer",
+      protocol: "code_plan_review",
+      stage: "plan",
+      reviewerModel: "opencode-go/glm-5.3",
+    })
+    expect(keysOf(sameAsTechLead)).toEqual(["solution-reviewer|glm53|tech-lead|glm53"])
+
+    const noReviewerModel = await dispatchGuard(fake, {
+      role: "solution-reviewer",
+      protocol: "code_plan_review",
+      stage: "plan",
+      reviewerModel: undefined,
+    })
+    expect(noReviewerModel.ok).toBe(false)
+    if (!noReviewerModel.ok) expect(noReviewerModel.message).toContain("solution-reviewer model is not pinned")
+    expect(Object.keys(noReviewerModel)).toEqual(["ok", "message"])
+
+    const noIds = await dispatchGuard(fake, {
+      reviewerModel: "opencode-go/glm-5.3-flash",
+      reviewsJobIDs: undefined,
+    })
+    expect(noIds.ok).toBe(false)
+    if (!noIds.ok) expect(noIds.message).toContain("requires reviews_job_ids")
+  })
+
+  it("keeps the reviewer's-own-model, group, and isPinned checks hard against an unpinned reviewed job", async () => {
+    const fake = createFakeSdk()
+    const unpinnedJob = await seedJob(fake, "code-engineer-senior", [null])
+    const writerJob = await seedJob(fake, "author-writer-senior", ["opencode/claude-sonnet-5-5"])
+
+    const noReviewerModel = await dispatchGuard(fake, {
+      reviewerModel: "",
+      reviewsJobIDs: [unpinnedJob],
+    })
+    expect(noReviewerModel.ok).toBe(false)
+    if (!noReviewerModel.ok) expect(noReviewerModel.message).toContain("code-reviewer-senior model is not pinned")
+
+    const wrongGroup = await dispatchGuard(fake, {
+      role: "author-reviewer-senior",
+      stage: "final",
+      reviewsJobIDs: [writerJob, unpinnedJob],
+    })
+    expect(wrongGroup.ok).toBe(false)
+    if (!wrongGroup.ok) expect(wrongGroup.message).toContain("author-writer unit jobs")
+
+    const resolver = createModelIdentityResolver()
+    const unpinnedReviewer = await enforceDispatchReviewGuard(
+      fake.journal,
+      {
+        role: "code-reviewer-senior",
+        protocol: undefined,
+        stage: undefined,
+        reviewsJobIDs: [unpinnedJob],
+        reviewerModel: "inherit",
+        config: guardConfig,
+        directory: FAKE_DIRECTORY,
+      },
+      { modelIdentityResolver: resolver },
+    )
+    expect(unpinnedReviewer.ok).toBe(false)
+    if (!unpinnedReviewer.ok) expect(unpinnedReviewer.message).toContain("not pinned")
   })
 })

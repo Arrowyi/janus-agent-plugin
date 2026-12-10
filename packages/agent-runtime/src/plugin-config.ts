@@ -154,7 +154,8 @@ export const JanusPluginConfigSchema = z
   author_writer_senior_enabled: z.boolean().default(true),
   // author's independent read-only document reviewer seats; separate from the
   // R&D code-reviewer so document review never depends on a design.md
-  // baseline or shares the writer's model family.
+  // baseline. A reviewer sharing the writer's model family is admitted with
+  // a relayed non-blocking advisory.
   author_reviewer_junior_agent: z.string().default("author-reviewer-junior"),
   author_reviewer_junior_model: z.string().optional(),
   author_reviewer_junior_enabled: z.boolean().default(true),

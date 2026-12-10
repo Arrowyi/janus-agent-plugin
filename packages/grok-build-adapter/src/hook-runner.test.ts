@@ -497,7 +497,8 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
       const reviewed = (jobID: string): string =>
         `[janus-dispatch: protocol=code_plan_review reviews_job_ids=${jobID}]\nReview the diff.`
 
-      // Same family as the reviewed job: denied at subagentStart.
+      // Same family as the reviewed job: admitted at subagentStart, with the
+      // overlap left to the review-advisory layer.
       expect(
         (
           await h.handle(
@@ -511,16 +512,19 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
           )
         ).permission,
       ).toBe("allow")
-      expectDenyBoth(
-        await h.handle(
-          agentStart({
-            toolCallID: "tu-conflict",
-            subagentType: "janus-code-reviewer-senior",
-            workspace: h.test.workspace,
-            model: "glm-5.3",
-          }),
-        ),
-      )
+      expect(
+        (
+          await h.handle(
+            agentStart({
+              toolCallID: "tu-conflict",
+              subagentType: "janus-code-reviewer-senior",
+              workspace: h.test.workspace,
+              model: "glm-5.3",
+            }),
+          )
+        ).permission,
+      ).toBe("allow")
+      expect((await h.correlation("tu-conflict"))?.admitted).toBe(true)
 
       // A different family passes.
       expect(
@@ -588,8 +592,8 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
           model: "glm-5.3",
         }),
       )
-      expectDenyBoth(sameFamily)
-      expect(sameFamily.agent_message ?? "").toContain("model conflict")
+      expect(sameFamily.permission).toBe("allow")
+      expect((await h.correlation("tu-no-ref-same"))?.admitted).toBe(true)
       expect(sameFamily.agent_message ?? "").not.toContain("referenceAuthorModel")
     } finally {
       h.test.cleanup()
@@ -626,17 +630,17 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
       expect((await h.correlation("tu-plan-cross"))?.admitted).toBe(true)
 
       const sameAsTechLead = await launch("tu-plan-same", plan, "claude-opus-5-5-medium")
-      expectDenyBoth(sameAsTechLead)
-      expect(sameAsTechLead.agent_message ?? "").toContain("tech-lead")
+      expect(sameAsTechLead.permission).toBe("allow")
+      expect((await h.correlation("tu-plan-same"))?.admitted).toBe(true)
       expect(sameAsTechLead.agent_message ?? "").not.toContain("referenceAuthorModel")
 
       const callerWins = await launch("tu-plan-caller", plan, "gemini-4-hydrogen", "gemini-4-neon")
-      expectDenyBoth(callerWins)
-      expect(callerWins.agent_message ?? "").toContain("model conflict")
+      expect(callerWins.permission).toBe("allow")
+      expect((await h.correlation("tu-plan-caller"))?.admitted).toBe(true)
 
       const sameAsArchitect = await launch("tu-premortem-same", premortem, "gemini-4-hydrogen")
-      expectDenyBoth(sameAsArchitect)
-      expect(sameAsArchitect.agent_message ?? "").toContain("architect")
+      expect(sameAsArchitect.permission).toBe("allow")
+      expect((await h.correlation("tu-premortem-same"))?.admitted).toBe(true)
 
       expect((await launch("tu-premortem-cross", premortem, "claude-sonnet-5-5")).permission).toBe("allow")
     } finally {
@@ -1094,9 +1098,9 @@ describe("hook runner — double-redundant persistence", () => {
         ).permission,
       ).toBe("allow")
 
-      // 4) The review guard reads the reviewed root through the hold: a
-      // same-family reviewer is rejected naming the job, a cross-family
-      // reviewer passes.
+      // 4) The review guard reads the reviewed root through the hold: the
+      // canonical name is gone, so only the hold can supply the model, and the
+      // guard admits the same-family reviewer rather than failing the read.
       const reviewed = "[janus-dispatch: protocol=code_plan_review reviews_job_ids=agent-hold]\nReview."
       await h.handle(
         taskPre({
@@ -1115,8 +1119,9 @@ describe("hook runner — double-redundant persistence", () => {
           model: "glm-5.3",
         }),
       )
-      expectDenyBoth(conflict)
-      expect(conflict.agent_message ?? "").toContain("agent-hold")
+      expect(conflict.permission).toBe("allow")
+      expect((await h.correlation("tu-cr-hold"))?.admitted).toBe(true)
+      expect((await h.correlation("tu-cr-hold"))?.review_advisories).toBeDefined()
 
       await h.handle(
         taskPre({
@@ -1710,6 +1715,50 @@ describe("hook runner — double-redundant persistence", () => {
       h.test.cleanup()
     }
   })
+
+  it("drops a malformed review_advisories field on the read path: no crash, no emission", async () => {
+    const h = harness()
+    try {
+      await startEngineer(h)
+      const path = correlationPath(h.test.activeRoot, h.test.projectID, "tu-eng")
+      const payload = taskPost({
+        toolUseID: "tu-eng",
+        subagentType: "janus-code-engineer-junior",
+        workspace: h.test.workspace,
+        agentID: "agent-eng",
+      })
+      const expectNoEmission = async (label: string): Promise<void> => {
+        const output = await h.handle(payload)
+        expect(output.permission).toBe("allow")
+        expect(output.additional_context ?? "", label).not.toContain("[review-model-advisory")
+        expect(output.additional_context ?? "", label).toContain("[janus-journal]")
+      }
+
+      // Non-array value.
+      const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
+      raw.review_advisories = 'review-coupled pair ... shares family "glm"'
+      writeFileSync(path, `${JSON.stringify(raw)}\n`, "utf8")
+      await expectNoEmission("non-array")
+
+      // A non-string entry drops the whole field.
+      raw.review_advisories = ["a", 42]
+      writeFileSync(path, `${JSON.stringify(raw)}\n`, "utf8")
+      await expectNoEmission("non-string entry")
+
+      // A blank-string entry drops the whole field.
+      raw.review_advisories = ["a", ""]
+      writeFileSync(path, `${JSON.stringify(raw)}\n`, "utf8")
+      await expectNoEmission("blank entry")
+
+      // A valid array is emitted.
+      raw.review_advisories = ['review-model reminder: shares family "glm"']
+      writeFileSync(path, `${JSON.stringify(raw)}\n`, "utf8")
+      const valid = await h.handle(payload)
+      expect(valid.additional_context ?? "").toContain('[review-model-advisory: review-model reminder: shares family "glm"]')
+    } finally {
+      h.test.cleanup()
+    }
+  })
 })
 
 describe("hook runner — admission stamp", () => {
@@ -1841,7 +1890,7 @@ describe("hook runner — admission stamp", () => {
     }
   })
 
-  it("leaves a cross-family review conflict unstamped and tool-dead", async () => {
+  it("admits a same-family review conflict with the advisory stamp and keeps the session tool-live", async () => {
     const h = harness()
     try {
       await persistJobSpec(h.store, {
@@ -1872,20 +1921,53 @@ describe("hook runner — admission stamp", () => {
           )
         ).permission,
       ).toBe("allow")
-      expectDenyBoth(
-        await h.handle(
-          agentStart({
-            toolCallID: "tu-conflict-stamp",
-            subagentType: "janus-code-reviewer-senior",
-            workspace: h.test.workspace,
-            model: "glm-5.3",
-          }),
-        ),
-      )
+      expect(
+        (
+          await h.handle(
+            agentStart({
+              toolCallID: "tu-conflict-stamp",
+              subagentType: "janus-code-reviewer-senior",
+              workspace: h.test.workspace,
+              model: "glm-5.3",
+            }),
+          )
+        ).permission,
+      ).toBe("allow")
       const record = await h.correlation("tu-conflict-stamp")
       expect(record?.subagent_id).toBe("sa-tu-conflict-stamp")
-      expect(record?.admitted).toBeUndefined()
-      expectDenyBoth(await h.handle(readPayload(h, "tu-conflict-stamp", "tu-conflict-read")))
+      expect(record?.admitted).toBe(true)
+      // The admission write carries the guard's advisories once.
+      expect(record?.review_advisories).toBeDefined()
+      expect(record?.review_advisories?.join(" ")).toContain("review-model reminder: code-reviewer-senior runs glm-5.3")
+      expect((await h.handle(readPayload(h, "tu-conflict-stamp", "tu-conflict-read"))).permission).toBe("allow")
+
+      // postToolUse(Task) relays the stored advisories read-only into additional_context.
+      const post = await h.handle(
+        taskPost({
+          toolUseID: "tu-conflict-stamp",
+          subagentType: "janus-code-reviewer-senior",
+          workspace: h.test.workspace,
+          agentID: "agent-conflict-stamp",
+        }),
+      )
+      expect(post.permission).toBe("allow")
+      expect(post.additional_context ?? "").toContain("[review-model-advisory:")
+      expect(post.additional_context ?? "").toContain("review-model reminder")
+
+      // The subagentStop backup relays them too, then the deletion semantics are
+      // unchanged: an admitted, persisted record is removed (no orphan).
+      const stop = await h.handle(
+        agentStop({
+          subagentType: "janus-code-reviewer-senior",
+          subagentID: "sa-tu-conflict-stamp",
+          childConversationID: "agent-conflict-stamp",
+          workspace: h.test.workspace,
+          model: "glm-5.3",
+        }),
+      )
+      expect(stop.permission).toBe("allow")
+      expect(stop.additional_context ?? "").toContain("[review-model-advisory:")
+      expect(await h.correlation("tu-conflict-stamp")).toBeUndefined()
     } finally {
       h.test.cleanup()
     }
@@ -2214,15 +2296,17 @@ describe("hook runner — journal admission gates", () => {
             createdAt: 1,
           }),
         })
+        // A junior review seat against a senior job is denied by the seniority
+        // floor, so the launch never gets stamped.
         expect(
           (
             await h.handle(
               taskPre({
                 toolUseID: "tu-guard",
-                subagentType: "janus-code-reviewer-senior",
+                subagentType: "janus-code-reviewer-junior",
                 workspace: h.test.workspace,
                 prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-glm]\nReview.",
-                model: "glm-5.3",
+                model: "claude-haiku-5-5",
               }),
             )
           ).permission,
@@ -2231,22 +2315,22 @@ describe("hook runner — journal admission gates", () => {
           await h.handle(
             agentStart({
               toolCallID: "tu-guard",
-              subagentType: "janus-code-reviewer-senior",
+              subagentType: "janus-code-reviewer-junior",
               workspace: h.test.workspace,
-              model: "glm-5.3",
+              model: "claude-haiku-5-5",
             }),
           ),
         )
         const stop = agentStop({
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-code-reviewer-junior",
           subagentID: "sa-tu-guard",
           childConversationID: "agent-guard",
           workspace: h.test.workspace,
-          model: "glm-5.3",
+          model: "claude-haiku-5-5",
         })
         const post = taskPost({
           toolUseID: "tu-guard",
-          subagentType: "janus-code-reviewer-senior",
+          subagentType: "janus-code-reviewer-junior",
           workspace: h.test.workspace,
           agentID: "agent-guard",
         })

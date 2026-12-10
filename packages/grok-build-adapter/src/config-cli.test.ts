@@ -283,18 +283,18 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
     expect(opencode.text()).toContain("校验失败")
   })
 
-  it("a bare-id apply that breaks a review-coupled pair writes, then the sync refuses with a stale-pin warning", async () => {
+  it("a bare-id apply that sets a same-family pair writes, then the sync re-exports with an advisory warning", async () => {
     const harness = makeHarness()
     await exportGrok(harness.context)
     const reviewer = join(harness.h.cursorDir, "agents", "janus-code-reviewer-junior.md")
-    const before = readText(reviewer)
+    expect(readText(reviewer)).toContain("model: claude-haiku-5-5")
     expect(
       await harness.run(["--client", "grok-build", "set", "code_reviewer_junior_model", "glm-5.3-flash", "--apply"]),
-    ).toBe(1)
+    ).toBe(0)
     expect(readText(join(harness.h.configDir, "grok-build.jsonc"))).toContain("glm-5.3-flash")
-    expect(harness.err.join("\n")).toContain("shares family")
-    expect(harness.err.join("\n")).toContain("the exported pins may be stale")
-    expect(readText(reviewer)).toBe(before)
+    expect(harness.text()).toContain("warning:")
+    expect(harness.text()).toContain('shares family "glm"')
+    expect(readText(reviewer)).toContain("model: glm-5.3-flash")
   })
 
   it("a model change never leaves stale exported pins", async () => {
@@ -322,12 +322,35 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
     expect(readText(join(harness.h.cursorDir, "agents", "janus-janus.md"))).toContain("`gemini-4-neon`")
   })
 
-  it("export-time cross-family check: a bad model change exits 1, warns about stale pins, and leaves agents as they were", async () => {
+  it("export-time check: an unpinned model change exits 1, warns about stale pins, and leaves agents as they were", async () => {
     const harness = makeHarness()
     await exportGrok(harness.context)
     const before = readdirSync(join(harness.h.cursorDir, "agents")).map((name) => readText(join(harness.h.cursorDir, "agents", name)))
 
     const writeBad: RunAction = async () => {
+      writeFileSync(
+        join(harness.h.configDir, "grok-build.jsonc"),
+        JSON.stringify({ code_reviewer_junior_model: "auto-smart" }),
+        "utf8",
+      )
+      return "已写入: code_reviewer_junior_model"
+    }
+    expect(
+      await harness.run(["--client", "grok-build", "set", "code_reviewer_junior_model", "auto-smart", "--apply"], { runAction: writeBad }),
+    ).toBe(1)
+    const err = harness.err.join("\n")
+    expect(err).toContain("the exported pins may be stale")
+    expect(err).toContain("is not pinned")
+    expect(err).toContain("janus-grok sync")
+    const after = readdirSync(join(harness.h.cursorDir, "agents")).map((name) => readText(join(harness.h.cursorDir, "agents", name)))
+    expect(after).toEqual(before)
+  })
+
+  it("export-time check: a same-family model change via the seam syncs with an advisory warning", async () => {
+    const harness = makeHarness()
+    await exportGrok(harness.context)
+
+    const writeSameFamily: RunAction = async () => {
       writeFileSync(
         join(harness.h.configDir, "grok-build.jsonc"),
         JSON.stringify({ code_reviewer_junior_model: "glm-5.3-flash" }),
@@ -336,14 +359,13 @@ describe("janus-config — grok-build apply auto-runs the export sync (design C3
       return "已写入: code_reviewer_junior_model"
     }
     expect(
-      await harness.run(["--client", "grok-build", "set", "code_reviewer_junior_model", "glm-5.3-flash", "--apply"], { runAction: writeBad }),
-    ).toBe(1)
-    const err = harness.err.join("\n")
-    expect(err).toContain("the exported pins may be stale")
-    expect(err).toContain("shares family")
-    expect(err).toContain("janus-grok sync")
-    const after = readdirSync(join(harness.h.cursorDir, "agents")).map((name) => readText(join(harness.h.cursorDir, "agents", name)))
-    expect(after).toEqual(before)
+      await harness.run(["--client", "grok-build", "set", "code_reviewer_junior_model", "glm-5.3-flash", "--apply"], {
+        runAction: writeSameFamily,
+      }),
+    ).toBe(0)
+    expect(harness.text()).toContain("warning:")
+    expect(harness.text()).toContain('shares family "glm"')
+    expect(readText(join(harness.h.cursorDir, "agents", "janus-code-reviewer-junior.md"))).toContain("model: glm-5.3-flash")
   })
 
   it("does not sync on a preview, a no-op apply, or a failed write", async () => {

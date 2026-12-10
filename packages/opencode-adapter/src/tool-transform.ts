@@ -15,6 +15,7 @@
  */
 import {
   CONFIG_ACTIONS,
+  createReviewAdvisoryTracker,
   DISPATCH_PROTOCOLS,
   DISPATCH_STAGES,
   PERMISSION_REPLY_DECISIONS,
@@ -39,6 +40,7 @@ import {
   type KeyedMutex,
   type PermissionAskLedger,
   type PermissionReplyDecision,
+  type ReviewAdvisoryTracker,
   type Clock,
 } from "@janus-agent/agent-runtime"
 
@@ -224,7 +226,7 @@ export async function createOpencodeModelValidator(
   }
 }
 
-function handlerDeps(deps: JanusToolDeps): DispatchHandlerDeps {
+function handlerDeps(deps: JanusToolDeps, reviewAdvisoryTracker: ReviewAdvisoryTracker): DispatchHandlerDeps {
   return {
     sessionPort: deps.sessionPort,
     permissionPort: deps.permissionPort,
@@ -237,6 +239,11 @@ function handlerDeps(deps: JanusToolDeps): DispatchHandlerDeps {
     clientId: deps.clientId,
     env: deps.env,
     ...(deps.config !== undefined ? { config: deps.config } : {}),
+    // Per-call validator: every dispatch re-derives the serving inventory, so
+    // a provider added or authed later is usable on the next call and every
+    // rejection is fresh (no memoization, no cached failure).
+    validateModelOverride: async (modelId) => (await createOpencodeModelValidator(deps.env))(modelId),
+    reviewAdvisoryTracker,
   }
 }
 
@@ -260,12 +267,15 @@ async function withCaller(
  * the host-neutral runtime; only the V2 context-to-handler mapping lives here.
  */
 export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[] {
-  const dispatchDeps = handlerDeps(deps)
+  // One process-scoped tracker passed to every handler: first-detection
+  // advisory dedupe is shared across all dispatches from this process.
+  const reviewAdvisoryTracker = createReviewAdvisoryTracker()
+  const dispatchDeps = handlerDeps(deps, reviewAdvisoryTracker)
 
   const dispatch: ToolDefinition = {
     name: DISPATCH_TOOL_NAMES.dispatch,
     description:
-      "Dispatch ONLY to a dispatchable role (consultant, tech-lead, author, simple, common-explorer, consultant-analyst, consultant-critic, consultant-auditor, solution-reviewer, code-engineer-junior, code-engineer-senior, code-reviewer-junior, code-reviewer-senior, author-writer-junior, author-writer-senior, author-reviewer-junior, author-reviewer-senior). Returns its result or a recoverable job id if still working after a soft wait; call janus_dispatch_wait with that job id to continue waiting. Optional mode, tier, and protocol select the model and prepend a methodology card to the first turn. Pass return_handle: true to receive a completed JSON envelope (job_id, session_id, attempt, text) instead of plain text on success, whose session_id can be reused with janus_dispatch_continue; pending and failed results are unchanged. A non-tech-lead caller may dispatch only code-engineer-junior, for zero-persistent-change probes; hand persistent coding tasks to tech-lead.",
+      "Dispatch ONLY to a dispatchable role (consultant, tech-lead, author, simple, common-explorer, consultant-analyst, consultant-critic, consultant-auditor, solution-reviewer, code-engineer-junior, code-engineer-senior, code-reviewer-junior, code-reviewer-senior, author-writer-junior, author-writer-senior, author-reviewer-junior, author-reviewer-senior). Returns its result or a recoverable job id if still working after a soft wait; call janus_dispatch_wait with that job id to continue waiting. Optional mode, tier, and protocol select the model and prepend a methodology card to the first turn. Optional model is a \"provider/model\" id the USER explicitly requested or approved — a temporary single-dispatch override of the configured role model. Omit it on later dispatches to revert to the configured default, and never silently self-escalate. Pass return_handle: true to receive a completed JSON envelope (job_id, session_id, attempt, text) instead of plain text on success, whose session_id can be reused with janus_dispatch_continue; pending and failed results are unchanged. A non-tech-lead caller may dispatch only code-engineer-junior, for zero-persistent-change probes; hand persistent coding tasks to tech-lead.",
     input: {
       type: "object",
       properties: {
@@ -277,6 +287,7 @@ export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[
         protocol: { type: "string", enum: [...DISPATCH_PROTOCOLS] },
         reviews_job_ids: { type: "array", items: { type: "string" } },
         stage: { type: "string", enum: [...DISPATCH_STAGES] },
+        model: { type: "string" },
       },
       required: ["role", "prompt"],
     },
@@ -293,6 +304,9 @@ export function createJanusToolDefinitions(deps: JanusToolDeps): ToolDefinition[
           ...(asString(input.protocol) !== undefined ? { protocol: asString(input.protocol) as DispatchProtocol } : {}),
           ...(reviews !== undefined ? { reviews_job_ids: reviews } : {}),
           ...(asString(input.stage) !== undefined ? { stage: asString(input.stage) as DispatchStage } : {}),
+          // Forward the RAW value: a non-string model must reach the handler
+          // verbatim and fail closed there; the shell never coerces.
+          ...(Object.hasOwn(input, "model") && input.model !== undefined ? { model: input.model } : {}),
         })
       })
     },

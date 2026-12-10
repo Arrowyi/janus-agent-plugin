@@ -165,6 +165,17 @@ describe("exportGrok — exported surface", () => {
     expect(techLead).not.toContain("opencode-go/")
   })
 
+  it("keeps model syntax out of the exported janus-tech-lead.md body (frontmatter pin only)", async () => {
+    const { ctx, h } = makeFixture()
+    await exportGrok(ctx)
+    const text = readFileSync(join(h.cursorDir, "agents", "janus-tech-lead.md"), "utf8")
+    const body = text.replace(/^---\n[\s\S]*?\n---\n/, "")
+    // The static frontmatter `model: <id>` pin is legitimate (asserted above); the
+    // body itself carries no model pin line and no per-dispatch model override syntax.
+    expect(body).not.toMatch(/^model:/m)
+    expect(body).not.toMatch(/janus_dispatch(?:_continue)?\s*\([^)]*\bmodel\b/)
+  })
+
   it("sets readonly only for seats with no write or shell surface", () => {
     expect(isNativeReadonlyRole("solution-reviewer")).toBe(true)
     expect(isNativeReadonlyRole("code-reviewer-senior")).toBe(true)
@@ -514,44 +525,55 @@ describe("exportGrok — mcp memory entry", () => {
 })
 
 describe("export-time cross-family check", () => {
-  it("fires on a deliberately bad default override and writes nothing", async () => {
+  it("admits a same-family pair from a bad default override with an advisory warning", async () => {
     const bad = { ...GROK_BUILD_MODEL_DEFAULTS, "code-reviewer-junior": GROK_BUILD_MODEL_DEFAULTS["code-engineer-junior"] }
     const { ctx, h } = makeFixture(undefined, { defaultModels: bad })
-    let error: unknown
-    try {
-      await exportGrok(ctx)
-    } catch (caught) {
-      error = caught
-    }
-    expect(error).toBeInstanceOf(GrokExportError)
-    expect((error as GrokExportError).problems.join("\n")).toContain(
+    const result = await exportGrok(ctx)
+    expect(result.warnings.join("\n")).toContain(
       'code-engineer-junior=glm-5.3-flash / code-reviewer-junior=glm-5.3-flash shares family "glm"',
     )
-    expect(Object.keys(readTree(h.cursorDir))).toEqual([])
+    expect(Object.keys(readTree(h.cursorDir))).not.toEqual([])
   })
 
-  it("fires on a user config override that breaks a review-coupled pair", async () => {
+  it("admits a same-family pair from a user config override with an advisory warning", async () => {
     const { ctx, h } = makeFixture({ code_reviewer_senior_model: "glm-5.3" })
-    await expect(exportGrok(ctx)).rejects.toThrow("shares family")
+    const result = await exportGrok(ctx)
+    expect(result.warnings.join("\n")).toContain('shares family "glm"')
+    expect(Object.keys(readTree(h.cursorDir))).not.toEqual([])
+  })
+
+  it("still refuses an unpinned role model and writes nothing", async () => {
+    const { ctx, h } = makeFixture({ simple_model: "auto-smart" })
+    await expect(exportGrok(ctx)).rejects.toThrow('simple: model "auto-smart" is not pinned')
     expect(Object.keys(readTree(h.cursorDir))).toEqual([])
   })
 
-  it("rejects an unpinned role model and a same-family kimi pair, never an unmapped family", () => {
+  it("errors on an unpinned role model, advises on a same-family kimi pair, never on an unmapped family", () => {
     const resolver = GROK_BUILD_MODEL_IDENTITY_RESOLVER
     const unpinned = { ...GROK_BUILD_MODEL_DEFAULTS, simple: "auto-smart" } as Record<AgentRoleKey, string>
-    expect(checkExportedRoleModels(unpinned, resolver).join("\n")).toContain("simple: model \"auto-smart\" is not pinned")
+    const unpinnedCheck = checkExportedRoleModels(unpinned, resolver)
+    expect(unpinnedCheck.errors.join("\n")).toContain("simple: model \"auto-smart\" is not pinned")
+    expect(unpinnedCheck.advisories).toEqual([])
     // author-writer-senior runs claude-sonnet-5-5: a kimi reviewer is cross-family.
     const kimiReviewer = { ...GROK_BUILD_MODEL_DEFAULTS, "author-reviewer-senior": "kimi-k3" } as Record<AgentRoleKey, string>
-    expect(checkExportedRoleModels(kimiReviewer, resolver)).toEqual([])
+    const kimiReviewerCheck = checkExportedRoleModels(kimiReviewer, resolver)
+    expect(kimiReviewerCheck.errors).toEqual([])
+    expect(kimiReviewerCheck.advisories).toEqual([])
     const kimiPair = {
       ...GROK_BUILD_MODEL_DEFAULTS,
       "author-writer-senior": "kimi-k3.1-pro",
       "author-reviewer-senior": "kimi-k3",
     } as Record<AgentRoleKey, string>
-    expect(checkExportedRoleModels(kimiPair, resolver).join("\n")).toContain('shares family "kimi"')
+    const kimiPairCheck = checkExportedRoleModels(kimiPair, resolver)
+    expect(kimiPairCheck.errors).toEqual([])
+    expect(kimiPairCheck.advisories.join("\n")).toContain('shares family "kimi"')
     const unmapped = { ...GROK_BUILD_MODEL_DEFAULTS, "code-reviewer-senior": "deepseek-v4.1-flash" } as Record<AgentRoleKey, string>
-    expect(checkExportedRoleModels(unmapped, resolver)).toEqual([])
-    expect(checkExportedRoleModels(GROK_BUILD_MODEL_DEFAULTS, resolver)).toEqual([])
+    const unmappedCheck = checkExportedRoleModels(unmapped, resolver)
+    expect(unmappedCheck.errors).toEqual([])
+    expect(unmappedCheck.advisories).toEqual([])
+    const shipped = checkExportedRoleModels(GROK_BUILD_MODEL_DEFAULTS, resolver)
+    expect(shipped.errors).toEqual([])
+    expect(shipped.advisories).toEqual([])
   })
 
   it("refuses relative roots (explicit absolute roots only)", async () => {

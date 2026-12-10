@@ -38,6 +38,11 @@ import {
   type JanusPluginConfig,
 } from "./plugin-config.ts"
 import { annotateAuthorReviewerReturn } from "./dispatch-review-report.ts"
+import {
+  applyReviewAdvisories,
+  type ReviewAdvisory,
+  type ReviewAdvisoryTracker,
+} from "./review-advisory.ts"
 import { PROTOCOL_ROLES, loadProtocolCard, prependProtocolCard } from "./dispatch-protocol.ts"
 import type { DispatchLifecycle } from "./dispatch-lifecycle.ts"
 import type { PermissionAskLedger } from "./pending-ask-registry.ts"
@@ -81,6 +86,17 @@ export interface DispatchHandlerDeps extends HandlerCoreDeps {
   /** Config override (tests); defaults to loading the env config. */
   readonly config?: JanusPluginConfig
   readonly env?: NodeJS.ProcessEnv
+  /**
+   * Adapter-supplied model-id validator for a per-call `model` override: a
+   * returned string is the reason the model is unusable and fails the dispatch
+   * closed; `undefined` accepts it.
+   */
+  readonly validateModelOverride?: (modelId: string) => Promise<string | undefined>
+  /**
+   * Delivered-advisory ledger. Absent means advisories pass through on every
+   * dispatch and nothing is ever marked seen (a tracker-less construction).
+   */
+  readonly reviewAdvisoryTracker?: ReviewAdvisoryTracker
 }
 
 export interface RoleTarget {
@@ -299,6 +315,68 @@ export interface DispatchHandlerArgs {
   readonly protocol?: DispatchProtocol
   readonly reviews_job_ids?: ReadonlyArray<string>
   readonly stage?: DispatchStage
+  /**
+   * Per-call model override in `provider/model` form. Outranks mode/tier
+   * routing, the role scalar, and the shipped default, and always binds the
+   * create model. Validated before any session or journal record exists.
+   */
+  readonly model?: unknown
+}
+
+const MODEL_OVERRIDE_PATTERN = /^[^\s/]+\/\S+$/
+
+type ModelOverrideResult =
+  | { readonly ok: true; readonly model: string }
+  | { readonly ok: false; readonly message: string }
+
+/**
+ * Validate a per-call `model` override. Every failure is final before the
+ * review guard runs, before any session is created, and before any journal
+ * record is written. The raw value is never trimmed: surrounding whitespace is
+ * a caller error, not a value to repair silently.
+ */
+async function resolveModelOverride(
+  deps: DispatchHandlerDeps,
+  config: JanusPluginConfig,
+  role: DispatchRole,
+  model: unknown,
+): Promise<ModelOverrideResult> {
+  if (typeof model !== "string") {
+    return { ok: false, message: "model must be a string in provider/model form (e.g. opencode/claude-sonnet-5-5)" }
+  }
+  if (!MODEL_OVERRIDE_PATTERN.test(model)) {
+    return { ok: false, message: `invalid model "${model}"; expected provider/model with no surrounding whitespace` }
+  }
+  if (isAuthorWriterRole(role) && config.writer_delegate_agent !== undefined) {
+    return {
+      ok: false,
+      message: `model override is not supported for ${role} while writer_delegate_agent is set: a configured delegate keeps host model selection; unset writer_delegate_agent or dispatch without model`,
+    }
+  }
+  const problem = await deps.validateModelOverride?.(model)
+  if (typeof problem === "string") {
+    return { ok: false, message: `invalid model "${model}": ${problem}` }
+  }
+  return { ok: true, model }
+}
+
+/**
+ * Peek-then-commit delivery of the unseen advisories on a dispatch return. The
+ * pairs are committed only when the return actually carried them, so an
+ * `Error:` return or a cancelled envelope leaves the key for the next
+ * detection. A tracker-less dependency passes every advisory through and never
+ * marks anything seen.
+ */
+function deliverReviewAdvisories(
+  tracker: ReviewAdvisoryTracker | undefined,
+  callerSessionID: string,
+  text: string,
+  advisories: ReadonlyArray<ReviewAdvisory>,
+): string {
+  if (advisories.length === 0) return text
+  const delivered = applyReviewAdvisories(text, advisories)
+  if (delivered.delivered && tracker !== undefined) tracker.markSeen(callerSessionID, advisories)
+  return delivered.text
 }
 
 export async function runDispatchHandler(
@@ -375,29 +453,52 @@ export async function runDispatchHandler(
     }
   }
 
+  // Per-call model override: validated fail-closed at this point — before the
+  // review guard reads the journal, before any session exists, and before any
+  // journal record is written.
+  const override = args.model === undefined ? undefined : await resolveModelOverride(deps, config, role, args.model)
+  if (override !== undefined && !override.ok) {
+    return applyContextWatermark(`Error: ${override.message}`, callerTokens, watermark)
+  }
+
   const { agentName, model } = resolveRoleTarget(config, role, { mode, tier })
-  const modelChain: Array<string | null> =
-    isAuthorWriterRole(role) && config.writer_delegate_agent !== undefined
-      ? [model ?? null]
-      : resolveRoleModelChain(config, role, { mode, tier }).map((m) => m ?? null)
-  // Compare-and-skip: pin the resolved model at session creation only when
-  // the mode/tier routing actually changed it against the role's plain scalar
-  // (value comparison, so an explicit tier that resolves to the scalar also
-  // skips). Otherwise the create model stays unset and the host agent's own
-  // model — plugin-registered or user-overridden at the host level — stands.
-  const chainHead = modelChain[0] ?? null
-  const bindModels = chainHead !== null && chainHead !== resolveRoleModel(config, role)
+  let modelChain: Array<string | null>
+  let bindModels: boolean
+  if (override !== undefined) {
+    modelChain = [override.model]
+    // An override always binds: leaving the create model unset would hand the
+    // turn back to the host agent's own model.
+    bindModels = true
+  } else {
+    modelChain =
+      isAuthorWriterRole(role) && config.writer_delegate_agent !== undefined
+        ? [model ?? null]
+        : resolveRoleModelChain(config, role, { mode, tier }).map((m) => m ?? null)
+    // Compare-and-skip: pin the resolved model at session creation only when
+    // the mode/tier routing actually changed it against the role's plain scalar
+    // (value comparison, so an explicit tier that resolves to the scalar also
+    // skips). Otherwise the create model stays unset and the host agent's own
+    // model — plugin-registered or user-overridden at the host level — stands.
+    const chainHead = modelChain[0] ?? null
+    bindModels = chainHead !== null && chainHead !== resolveRoleModel(config, role)
+  }
+  const effectiveModel = override !== undefined ? override.model : model
 
   const guard = await enforceDispatchReviewGuard(deps.journal, {
     role,
     protocol: args.protocol,
     stage: args.stage,
     reviewsJobIDs: args.reviews_job_ids,
-    reviewerModel: model,
+    reviewerModel: effectiveModel,
     config,
     directory: caller.directory,
   })
   if (!guard.ok) return applyContextWatermark(`Error: ${guard.message}`, callerTokens, watermark)
+
+  const advisories = guard.advisories ?? []
+  const unseen = deps.reviewAdvisoryTracker !== undefined
+    ? deps.reviewAdvisoryTracker.peekUnseen(caller.sessionID, advisories)
+    : advisories
 
   const launched = await deps.lifecycle.launch({
     role,
@@ -414,13 +515,14 @@ export async function runDispatchHandler(
     ...(tier !== undefined ? { tier } : {}),
   })
   const dispatched = isAuthorReviewerRole(role) ? annotateAuthorReviewerReturn(launched) : launched
+  const delivered = deliverReviewAdvisories(deps.reviewAdvisoryTracker, caller.sessionID, dispatched, unseen)
   await recordSurfacedTurnWatermark(deps.sessionPort, deps.askRegistry, {
-    text: dispatched,
+    text: delivered,
     callerSessionID: caller.sessionID,
     directory: caller.directory,
     now: deps.clock.now(),
   })
-  return applyContextWatermark(dispatched, callerTokens, watermark)
+  return applyContextWatermark(delivered, callerTokens, watermark)
 }
 
 export interface WaitHandlerArgs {
@@ -541,6 +643,11 @@ export async function runContinueHandler(
   })
   if (!guard.ok) return `Error: ${guard.message}`
 
+  const advisories = guard.advisories ?? []
+  const unseen = deps.reviewAdvisoryTracker !== undefined
+    ? deps.reviewAdvisoryTracker.peekUnseen(caller.sessionID, advisories)
+    : advisories
+
   const callerTokens = await readCallerContextTokens(deps.sessionPort, caller.sessionID, caller.directory)
 
   let outcome: string
@@ -581,13 +688,14 @@ export async function runContinueHandler(
     throw error
   }
   const continued = isAuthorReviewerRole(role) ? annotateAuthorReviewerReturn(outcome) : outcome
+  const delivered = deliverReviewAdvisories(deps.reviewAdvisoryTracker, caller.sessionID, continued, unseen)
   await recordSurfacedTurnWatermark(deps.sessionPort, deps.askRegistry, {
-    text: continued,
+    text: delivered,
     callerSessionID: caller.sessionID,
     directory: caller.directory,
     now: deps.clock.now(),
   })
-  return applyContextWatermark(continued, callerTokens, watermark)
+  return applyContextWatermark(delivered, callerTokens, watermark)
 }
 
 export interface CancelHandlerArgs {

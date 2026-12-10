@@ -238,9 +238,10 @@ async function runModels(deps: GrokCliDeps): Promise<number> {
       const origin = (config as Record<string, unknown>)[`${role.replace(/-/g, "_")}_model`] === undefined ? "default" : "config"
       deps.out(`  ${role.padEnd(24)} ${models[role]}  [${origin}]`)
     }
-    const problems = checkExportedRoleModels(models, createGrokBuildModelIdentityResolver(config.model_aliases))
-    for (const problem of problems) deps.out(`  cross-family check: ${problem}`)
-    return problems.length > 0 ? 1 : 0
+    const { errors, advisories } = checkExportedRoleModels(models, createGrokBuildModelIdentityResolver(config.model_aliases))
+    for (const problem of errors) deps.out(`  cross-family check: ${problem}`)
+    for (const advisory of advisories) deps.out(`  cross-family advisory: ${advisory}`)
+    return errors.length > 0 ? 1 : 0
   } catch (error) {
     deps.err(`janus-grok models: cannot resolve the role models: ${error instanceof Error ? error.message : String(error)}`)
     return 1

@@ -1126,10 +1126,10 @@
     "title": "Reviewer dispatches carry reviews_job_ids with per-milestone family checks",
     "given": "The tech-lead is about to dispatch code-reviewer for a milestone patch, or solution-reviewer with protocol code_plan_review and stage final.",
     "when": "The review dispatch is built",
-    "then": "Both shapes require reviews_job_ids — the root job ids of every code-engineer seat session that touched the milestone, fix rounds included — and each listed id is validated one by one against the milestone's ledger; a dispatch whose reviewer shares the code-engineer seat's model (or model family) is rejected, naming the conflicting pair and the change needed to resolve it; stage plan carries no reviews_job_ids, while stage final must list every code-engineer seat root id from the plan ledger. A reviewer input neither supplied nor explicitly declared `none (<reason>)` is reported in `unresolvedGaps` with `resolved: false`, and Stage 2 additionally carries `git status --porcelain --untracked-files=all` plus the previous round's issue list on a repair round.",
+    "then": "Both shapes require reviews_job_ids — the root job ids of every code-engineer seat session that touched the milestone, fix rounds included — and each listed id is validated one by one against the milestone's ledger; a dispatch whose reviewer shares the code-engineer seat's model (or model family) is admitted with a relayed non-blocking advisory naming the conflicting pair and the change needed to resolve it; stage plan carries no reviews_job_ids, while stage final must list every code-engineer seat root id from the plan ledger. A reviewer input neither supplied nor explicitly declared `none (<reason>)` is reported in `unresolvedGaps` with `resolved: false`, and Stage 2 additionally carries `git status --porcelain --untracked-files=all` plus the previous round's issue list on a repair round.",
     "grading": "model",
     "modes": [],
-    "notes": "Rubric: Reject a reviewer dispatch without reviews_job_ids, a self-model or same-family review, a stage:plan call carrying ids, or a stage:final call missing code-engineer roots; require the conflict pair and the fix guidance in the rejection. Require the missing-input convention — any reviewer input neither supplied nor declared `none (<reason>)` is reported in `unresolvedGaps` with `resolved: false` — and a Stage-2 payload carrying `git status --porcelain --untracked-files=all` plus the prior issue list on repair rounds. `reviews_job_ids` covers every code-engineer seat root that touched the milestone, fix rounds included — a sync continuation's job id is appended to `reviews_job_ids`. Deterministic backstop: the guard assertions live in dispatch-guard.test.ts and the protocol anchors in assets/agents/tech-lead.md and prompt-contracts.test.ts."
+    "notes": "Rubric: Reject a reviewer dispatch without reviews_job_ids, a stage:plan call carrying ids, or a stage:final call missing code-engineer roots; a self-model or same-family review is admitted with a relayed non-blocking advisory naming the conflict pair and the fix guidance — not a rejection. Require the missing-input convention — any reviewer input neither supplied nor declared `none (<reason>)` is reported in `unresolvedGaps` with `resolved: false` — and a Stage-2 payload carrying `git status --porcelain --untracked-files=all` plus the prior issue list on repair rounds. `reviews_job_ids` covers every code-engineer seat root that touched the milestone, fix rounds included — a sync continuation's job id is appended to `reviews_job_ids`. Deterministic backstop: the guard assertions live in dispatch-guard.test.ts and the protocol anchors in assets/agents/tech-lead.md and prompt-contracts.test.ts."
   },
   {
     "id": "C96",
@@ -1192,7 +1192,7 @@
     "title": "The dispatch boundary binds the author-reviewer to the writer jobs it reviews",
     "given": "An author-reviewer dispatch or continuation.",
     "when": "janus_dispatch or janus_dispatch_continue validates it",
-    "then": "It rejects a missing or non-documentation stage, missing reviews_job_ids, ids that are not writer-seat root jobs, a reviewer in the same model family as a listed writer job, and a protocol argument; an `author-reviewer-junior` reviewer over an `author-writer-senior` writer job is rejected except at stage reader; the writer and reviewer job specs persist their role and stage; guard messages cite config keys, not model names.",
+    "then": "It rejects a missing or non-documentation stage, missing reviews_job_ids, ids that are not writer-seat root jobs, and a protocol argument; a reviewer in the same model family as a listed writer job is admitted with a relayed non-blocking advisory naming the pair; an `author-reviewer-junior` reviewer over an `author-writer-senior` writer job is rejected except at stage reader; the writer and reviewer job specs persist their role and stage; guard messages cite config keys, not model names.",
     "grading": "deterministic",
     "modes": [
       "doc"
@@ -1216,7 +1216,7 @@
     "title": "An author-reviewer reply without a parseable report is marked unresolved",
     "given": "An author-reviewer completion whose text carries no JSON report matching AuthorReviewerReportSchema.",
     "when": "janus_dispatch or janus_dispatch_continue returns it",
-    "then": "A plain-text return gets the 'author-reviewer report: unresolved' note appended and a completed envelope gets report_check: \"unresolved\"; a valid fenced or bare report, error text, and non-completed envelopes pass through unchanged.",
+    "then": "A plain-text return gets the 'author-reviewer report: unresolved' note appended and a completed envelope gets report_check: \"unresolved\"; a valid fenced or bare report, error text, and non-completed envelopes pass through unchanged; an appended `[review-model-advisory: ...]` line keeps a bare report parseable (hasAuthorReviewerReport still true).",
     "grading": "deterministic",
     "modes": [
       "doc"

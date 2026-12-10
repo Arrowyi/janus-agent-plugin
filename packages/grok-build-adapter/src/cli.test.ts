@@ -170,12 +170,20 @@ describe("janus-grok install / sync / uninstall", () => {
     expect(readFileSync(path, "utf8")).toBe("{ broken")
   })
 
-  it("a failed export (bad cross-family default) exits 1 with the problems and writes nothing", async () => {
-    const harness = makeHarness({ config: { code_reviewer_junior_model: "glm-5.3-flash" } })
+  it("a failed export (unpinned model) exits 1 with the problems and writes nothing", async () => {
+    const harness = makeHarness({ config: { code_reviewer_junior_model: "auto-smart" } })
     expect(await harness.run("sync")).toBe(1)
     expect(harness.err.join("\n")).toContain("export refused")
-    expect(harness.err.join("\n")).toContain("shares family")
+    expect(harness.err.join("\n")).toContain("is not pinned")
     expect(() => statSync(harness.h.cursorDir)).toThrow()
+  })
+
+  it("a same-family pair exports with an advisory warning and exits 0", async () => {
+    const harness = makeHarness({ config: { code_reviewer_junior_model: "glm-5.3-flash" } })
+    expect(await harness.run("sync")).toBe(0)
+    expect(harness.text()).toContain("warning:")
+    expect(harness.text()).toContain('shares family "glm"')
+    expect(() => statSync(harness.h.cursorDir)).not.toThrow()
   })
 
   it("uninstall removes only Janus-owned files and reports what it left", async () => {
@@ -210,11 +218,19 @@ describe("janus-grok models", () => {
     expect(harness.text()).toContain("composer-2.5")
   })
 
-  it("marks config-sourced models and reports a cross-family violation with exit 1", async () => {
+  it("marks config-sourced models and reports a same-family pair as an advisory with exit 0", async () => {
     const harness = makeHarness({ config: { tech_lead_model: "gemini-4-argon", code_reviewer_junior_model: "glm-5.3-flash" } })
-    expect(await harness.run("models")).toBe(1)
+    expect(await harness.run("models")).toBe(0)
     expect(harness.text()).toMatch(/tech-lead\s+gemini-4-argon\s+\[config\]/)
+    expect(harness.text()).toContain("cross-family advisory:")
+    expect(harness.text()).toContain('shares family "glm"')
+  })
+
+  it("reports an unpinned role model with exit 1", async () => {
+    const harness = makeHarness({ config: { code_reviewer_junior_model: "auto-smart" } })
+    expect(await harness.run("models")).toBe(1)
     expect(harness.text()).toContain("cross-family check:")
+    expect(harness.text()).toContain("is not pinned")
   })
 })
 

@@ -429,8 +429,19 @@ async function handleSubagentStart(
   if (!guard.ok) return deny(guard.message, "adjust the reviewer/author model or the dispatch header and retry")
   // Admission: every deny and throw point above has passed, so the session may
   // use tools. This second write is the sole admission evidence — a session the
-  // host still runs after a denied launch stays unstamped and tool-dead.
-  await recordCorrelation({ activeRoot, projectID, record: { ...record, admitted: true } })
+  // host still runs after a denied launch stays unstamped and tool-dead. Same
+  // -family review pairs ride along as advisory messages, stored once here.
+  await recordCorrelation({
+    activeRoot,
+    projectID,
+    record: {
+      ...record,
+      admitted: true,
+      ...(guard.advisories !== undefined && guard.advisories.length > 0
+        ? { review_advisories: guard.advisories.map((a) => a.message) }
+        : {}),
+    },
+  })
   return allow()
 }
 
@@ -917,7 +928,12 @@ async function handlePostToolUse(ctx: EventContext, deps: ResolvedDeps): Promise
     toolUseID,
   })
   const skew = await coreHashSkewAdvisory(correlation, deps)
-  const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew].filter(
+  // Read-only relay of the admission-time review advisories: never written back.
+  const reviewModelAdvisory =
+    correlation.review_advisories !== undefined && correlation.review_advisories.length > 0
+      ? `[review-model-advisory: ${correlation.review_advisories.join("; ")}]`
+      : undefined
+  const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew, reviewModelAdvisory].filter(
     (part): part is string => part !== undefined && part.length > 0,
   )
   return allow(parts.length === 0 ? undefined : parts.join(" "))
@@ -978,9 +994,14 @@ async function handleSubagentStop(ctx: EventContext, deps: ResolvedDeps): Promis
         persistFailed = completion.result?.status === "error"
         // Mirror the postToolUse surface: this stop-path write is the backup for a
         // dropped postToolUse, so its receipt and any persistence warning (plus a
-        // mid-run core-hash skew) must reach the caller rather than disappear.
+        // mid-run core-hash skew and the admission-time review advisories, relayed
+        // read-only from the correlation) must reach the caller rather than disappear.
         const skew = await coreHashSkewAdvisory(correlation, deps)
-        const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew].filter(
+        const reviewModelAdvisory =
+          correlation.review_advisories !== undefined && correlation.review_advisories.length > 0
+            ? `[review-model-advisory: ${correlation.review_advisories.join("; ")}]`
+            : undefined
+        const parts = [completion.receipt, persistAdvisory(completion.result), completion.warning, skew, reviewModelAdvisory].filter(
           (part): part is string => part !== undefined && part.length > 0,
         )
         advisory = parts.length === 0 ? undefined : parts.join(" ")

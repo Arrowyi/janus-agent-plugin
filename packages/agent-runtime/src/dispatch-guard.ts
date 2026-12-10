@@ -24,6 +24,7 @@ import {
   type HostSessionPort,
   type PermissionReplyArgs,
 } from "./dispatch-contract.ts"
+import type { ReviewAdvisory } from "./review-advisory.ts"
 import { loadJobModelForGuard, type DispatchJournal } from "./dispatch-journal-ops.ts"
 import { ROLE_MODEL_FIELDS } from "./dispatch-helpers.ts"
 import {
@@ -34,14 +35,16 @@ import {
 } from "./pending-ask-registry.ts"
 
 /**
- * Runtime author-≠-reviewer guard for the dispatch boundary: a review seat
- * must not run on the same model — or the same model family — as the author
- * it reviews. `janus_dispatch` enforces it per dispatch, resolving the
- * reviewer model with the call's own mode/tier options and reading each
- * reviewed code-engineer job's pinned model through a cross-session read-only
- * journal query. `janus_dispatch_continue` enforces it against the target
- * session's durable pinned model, because a continuation never switches
- * models.
+ * Runtime author-≠-reviewer guard for the dispatch boundary. A review seat
+ * sharing a model — or a model family — with the author it reviews is a
+ * reminder, not a rejection: the guard admits the dispatch and returns a
+ * non-blocking `ReviewAdvisory` naming the pair, which the caller relays to the
+ * user as a confirmation the human owns. Every structural check stays a hard
+ * failure. `janus_dispatch` resolves the reviewer model with the call's own
+ * mode/tier options and reads each reviewed code-engineer job's pinned model
+ * through a cross-session read-only journal query. `janus_dispatch_continue`
+ * compares against the target session's durable pinned model, because a
+ * continuation never switches models.
  *
  * Trust boundary: `stage` is caller-declared and persisted in the job spec
  * for audit. A caller lying about stage — or about the completeness of
@@ -52,9 +55,10 @@ import {
  *
  * The documentation reviewer follows the same shape: every `author-reviewer`
  * dispatch declares one of its four stages and lists the `author-writer`
- * jobs it reviews; each listed job must be an author-writer root on a
- * different model family, and a junior review seat must not review a senior
- * writer job except at the `reader` cold-read stage.
+ * jobs it reviews; each listed job must be an author-writer root, a writer job
+ * sharing the reviewer's model or family is admitted with an advisory, and a
+ * junior review seat must not review a senior writer job except at the
+ * `reader` cold-read stage.
  */
 
 const MODEL_FAMILY_PREFIXES: ReadonlyArray<readonly [prefix: string, family: string]> = [
@@ -113,7 +117,9 @@ function sameModelOrFamily(a: string, b: string, resolver?: ModelIdentityResolve
   return normalizeModelKey(a) === normalizeModelKey(b) || resolveModelFamily(a) === resolveModelFamily(b)
 }
 
-export type ReviewGuardOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string }
+export type ReviewGuardOutcome =
+  | { readonly ok: true; readonly advisories?: ReadonlyArray<ReviewAdvisory> }
+  | { readonly ok: false; readonly message: string }
 
 /**
  * Classify a caller's context level against the configured watermark. A
@@ -161,6 +167,23 @@ function fail(message: string): ReviewGuardOutcome {
 }
 
 /**
+ * Admit a guarded dispatch, carrying the collected reminders. Duplicate keys
+ * collapse into one advisory (the same reviewer/author pair is one reminder)
+ * while distinct pairs all survive; an empty collection is a plain pass so a
+ * non-overlapping dispatch returns exactly `{ ok: true }`.
+ */
+function admit(advisories: ReadonlyArray<ReviewAdvisory>): ReviewGuardOutcome {
+  const seen = new Set<string>()
+  const unique: ReviewAdvisory[] = []
+  for (const advisory of advisories) {
+    if (seen.has(advisory.key)) continue
+    seen.add(advisory.key)
+    unique.push(advisory)
+  }
+  return unique.length === 0 ? { ok: true } : { ok: true, advisories: unique }
+}
+
+/**
  * Validate the reviewer model through an adapter resolver: a dispatch must never
  * trust an unpinned (`auto`/`inherit`-style) id. An unmapped vendor family is
  * no family claim and never fails this check. Absent resolver or model passes
@@ -181,9 +204,10 @@ function validateReviewerModelIdentity(
 }
 
 /**
- * The reference model a reviewer must differ from. An adapter-supplied
- * `referenceAuthorModel` wins over the config-resolved default so a native host
- * with no OpenCode `MODEL_DEFAULTS` compares against the real author model.
+ * The reference model the reviewer is compared against for the overlap
+ * reminder. An adapter-supplied `referenceAuthorModel` wins over the
+ * config-resolved default so a native host with no OpenCode `MODEL_DEFAULTS`
+ * compares against the real author model.
  */
 function resolveReferenceModel(
   options: DispatchReviewGuardOptions,
@@ -193,15 +217,61 @@ function resolveReferenceModel(
   return options.referenceAuthorModel ?? resolveRoleModel(config, fallbackRole)
 }
 
-function modelConflictMessage(
-  seat: string,
+/**
+ * The dedupe key of one overlap reminder: reviewer role, normalized reviewer
+ * model, author role, and the author component — the normalized author model
+ * when it is known, `job:<jobID>` when the reviewed job pins no model. A known
+ * pair therefore dedupes across dispatch rounds, while each unpinned job stays
+ * a distinct reminder.
+ */
+function reviewAdvisoryKey(
+  reviewerRole: string,
   reviewerModel: string,
-  authorLabel: string,
-  authorModel: string,
-  detail: string,
-  guidance: string,
+  authorRole: string,
+  authorComponent: string,
 ): string {
-  return `${seat} model conflict: reviewer ${reviewerModel} vs ${authorLabel} ${authorModel}${detail} — the review seat must not share a model or model family with the author it reviews; ${guidance}`
+  return `${reviewerRole}|${normalizeModelKey(reviewerModel)}|${authorRole}|${authorComponent}`
+}
+
+/**
+ * The reminder for a reviewer that shares a model or a vendor family with the
+ * author it reviews. The message is always non-blank prose and carries the
+ * config keys that would remove the overlap, so the caller can relay it to the
+ * user as a reminder plus a concrete way out.
+ */
+function modelOverlapAdvisory(input: {
+  readonly seat: string
+  readonly reviewerModel: string
+  readonly authorRole: string
+  readonly authorModel: string
+  readonly jobID?: string
+  readonly guidance: string
+}): ReviewAdvisory {
+  const author =
+    input.jobID === undefined
+      ? `the ${input.authorRole} model ${input.authorModel}`
+      : `${input.authorRole} job ${input.jobID} model ${input.authorModel}`
+  return {
+    key: reviewAdvisoryKey(input.seat, input.reviewerModel, input.authorRole, normalizeModelKey(input.authorModel)),
+    message: `review-model reminder: ${input.seat} runs ${input.reviewerModel}, which is the same model or model family as ${author}. The overlap is admitted as a non-blocking reminder, not a failure — confirming it is a human choice; relay this reminder to the user. ${input.guidance}`,
+  }
+}
+
+/**
+ * The reminder for a reviewed job that pins no model, so no overlap could be
+ * verified against the reviewer either way.
+ */
+function unpinnedReviewedJobAdvisory(input: {
+  readonly seat: string
+  readonly reviewerModel: string
+  readonly authorRole: string
+  readonly jobID: string
+  readonly guidance: string
+}): ReviewAdvisory {
+  return {
+    key: reviewAdvisoryKey(input.seat, input.reviewerModel, input.authorRole, `job:${input.jobID}`),
+    message: `review-model reminder: ${input.authorRole} job ${input.jobID} pins no model (model_chain[0] is null), so it could not be verified against ${input.seat} model ${input.reviewerModel}. The review is admitted as a non-blocking reminder, not a failure — confirming it is a human choice; relay this reminder to the user. ${input.guidance}`,
+  }
 }
 
 /**
@@ -243,7 +313,8 @@ export interface DispatchReviewGuardInput {
  *   the vendor family for the same-family check; an unmapped family never
  *   blocks.
  * - `referenceAuthorModel` names the actual author/tech-lead model the reviewer
- *   must differ from instead of the config-resolved default.
+ *   is compared against for the overlap reminder instead of the config-resolved
+ *   default.
  * - `requireExplicitAuthorModel` fails closed when `referenceAuthorModel` is
  *   omitted, so a native host must state the reference model rather than let the
  *   config fallback decide.
@@ -342,6 +413,7 @@ async function enforceSolutionReviewerCodePlan(
       options.modelIdentityResolver,
     )
   }
+  const advisories: ReviewAdvisory[] = []
   const techLeadOutcome = enforceAgainstReferenceModel(
     input.reviewerModel,
     resolveReferenceModel(options, "tech-lead", input.config),
@@ -350,13 +422,17 @@ async function enforceSolutionReviewerCodePlan(
     options.modelIdentityResolver,
   )
   if (!techLeadOutcome.ok) return techLeadOutcome
-  return enforceAgainstCodeEngineerJobs(journal, input, {
+  if (techLeadOutcome.advisories !== undefined) advisories.push(...techLeadOutcome.advisories)
+  const jobsOutcome = await enforceAgainstCodeEngineerJobs(journal, input, {
     seat: "solution-reviewer",
     reviewerModelKey: "solution_reviewer_model",
     idsRequiredMessage:
       'solution-reviewer stage "final" requires reviews_job_ids: pass the root job_id of each code-engineer task behind the integrated diff',
     modelIdentityResolver: options.modelIdentityResolver,
   })
+  if (!jobsOutcome.ok) return jobsOutcome
+  if (jobsOutcome.advisories !== undefined) advisories.push(...jobsOutcome.advisories)
+  return admit(advisories)
 }
 
 function enforceAgainstReferenceModel(
@@ -371,19 +447,16 @@ function enforceAgainstReferenceModel(
       `solution-reviewer model is not pinned, so the reviewer cannot be verified against the ${authorLabel}; pin it via solution_reviewer_model or tier_models and retry`,
     )
   }
-  if (sameModelOrFamily(reviewerModel, authorModel, resolver)) {
-    return fail(
-      modelConflictMessage(
-        "solution-reviewer",
-        reviewerModel,
-        authorLabel,
-        authorModel,
-        "",
-        `change the reviewer model (solution_reviewer_model or tier_models) or the ${authorLabel} model (${authorModelKeys} or tier_models) and retry`,
-      ),
-    )
-  }
-  return pass()
+  if (!sameModelOrFamily(reviewerModel, authorModel, resolver)) return pass()
+  return admit([
+    modelOverlapAdvisory({
+      seat: "solution-reviewer",
+      reviewerModel,
+      authorRole: authorLabel,
+      authorModel,
+      guidance: `To remove the reminder, change the reviewer model (solution_reviewer_model or tier_models) or the ${authorLabel} model (${authorModelKeys} or tier_models) and re-dispatch.`,
+    }),
+  ])
 }
 
 interface CodeEngineerJobsCheck {
@@ -409,6 +482,7 @@ async function enforceAgainstCodeEngineerJobs(
   // so only model_chain[0] of a reviewed job is compared. A future
   // multi-model chain must extend this guard (compare every chain entry)
   // before it ships.
+  const advisories: ReviewAdvisory[] = []
   for (const jobID of ids) {
     const loaded = await loadJobModelForGuard(journal, { jobID, directory: input.directory, expectedGroup: "code-engineer" })
     if (!loaded.ok) return fail(`reviews_job_ids entry ${jobID} rejected: ${loaded.message}`)
@@ -423,24 +497,31 @@ async function enforceAgainstCodeEngineerJobs(
       )
     }
     if (loaded.model === null || loaded.model.length === 0) {
-      return fail(
-        `code-engineer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; pin the code-engineer model via ${ROLE_MODEL_FIELDS[loaded.role]} or tier_models and retry`,
+      advisories.push(
+        unpinnedReviewedJobAdvisory({
+          seat: check.seat,
+          reviewerModel: input.reviewerModel,
+          authorRole: loaded.role,
+          jobID,
+          guidance: `To remove the reminder, pin the code-engineer model via ${ROLE_MODEL_FIELDS[loaded.role]} or tier_models and re-dispatch.`,
+        }),
       )
+      continue
     }
     if (sameModelOrFamily(input.reviewerModel, loaded.model, check.modelIdentityResolver)) {
-      return fail(
-        modelConflictMessage(
-          check.seat,
-          input.reviewerModel,
-          loaded.role,
-          loaded.model,
-          ` (job ${jobID})`,
-          `change the reviewer model (${check.reviewerModelKey} or tier_models) or the code-engineer model (${ROLE_MODEL_FIELDS[loaded.role]} or tier_models) and retry`,
-        ),
+      advisories.push(
+        modelOverlapAdvisory({
+          seat: check.seat,
+          reviewerModel: input.reviewerModel,
+          authorRole: loaded.role,
+          authorModel: loaded.model,
+          jobID,
+          guidance: `To remove the reminder, change the reviewer model (${check.reviewerModelKey} or tier_models) or the code-engineer model (${ROLE_MODEL_FIELDS[loaded.role]} or tier_models) and re-dispatch.`,
+        }),
       )
     }
   }
-  return pass()
+  return admit(advisories)
 }
 
 function isAuthorReviewerStage(stage: DispatchStage | undefined): stage is AuthorReviewerStage {
@@ -453,7 +534,7 @@ interface AuthorWriterJobsCheck {
   readonly stage: AuthorReviewerStage
   readonly reviewsJobIDs: ReadonlyArray<string> | undefined
   readonly directory: string
-  /** Remediation for a seniority-floor or model conflict, phrased for dispatch vs continuation. */
+  /** Remediation for a seniority-floor failure or the model-overlap reminder, phrased for dispatch vs continuation. */
   readonly tierGuidance: string
   readonly conflictGuidance: string
   readonly modelIdentityResolver?: ModelIdentityResolver
@@ -461,9 +542,9 @@ interface AuthorWriterJobsCheck {
 
 /**
  * Verify an author-reviewer against every listed author-writer job: each id
- * is an author-writer root, the reviewer runs a different model family, and
- * outside the `reader` cold-read stage a junior reviewer does not undercut a
- * senior writer job.
+ * is an author-writer root, a reviewer sharing the writer's model or model
+ * family is admitted with a non-blocking advisory, and outside the `reader`
+ * cold-read stage a junior reviewer does not undercut a senior writer job.
  */
 async function enforceAgainstAuthorWriterJobs(
   journal: DispatchJournal,
@@ -480,6 +561,7 @@ async function enforceAgainstAuthorWriterJobs(
       "author-reviewer model is not pinned, so the reviewer cannot be verified against the reviewed author-writer jobs; pin it via author_reviewer_junior_model / author_reviewer_senior_model or tier_models and retry",
     )
   }
+  const advisories: ReviewAdvisory[] = []
   for (const jobID of ids) {
     const loaded = await loadJobModelForGuard(journal, { jobID, directory: check.directory, expectedGroup: "author-writer" })
     if (!loaded.ok) return fail(`reviews_job_ids entry ${jobID} rejected: ${loaded.message}`)
@@ -487,24 +569,31 @@ async function enforceAgainstAuthorWriterJobs(
       return fail(seniorityFloorMessage(check.reviewerRole, loaded.role, jobID, check.tierGuidance))
     }
     if (loaded.model === null || loaded.model.length === 0) {
-      return fail(
-        `author-writer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; pin the writer model via ${ROLE_MODEL_FIELDS[loaded.role]}, writer_delegate_model, or tier_models and retry`,
+      advisories.push(
+        unpinnedReviewedJobAdvisory({
+          seat: check.reviewerRole,
+          reviewerModel: check.reviewerModel,
+          authorRole: loaded.role,
+          jobID,
+          guidance: `To remove the reminder, pin the writer model via ${ROLE_MODEL_FIELDS[loaded.role]}, writer_delegate_model, or tier_models and re-dispatch.`,
+        }),
       )
+      continue
     }
     if (sameModelOrFamily(check.reviewerModel, loaded.model, check.modelIdentityResolver)) {
-      return fail(
-        modelConflictMessage(
-          check.reviewerRole,
-          check.reviewerModel,
-          loaded.role,
-          loaded.model,
-          ` (job ${jobID})`,
-          check.conflictGuidance,
-        ),
+      advisories.push(
+        modelOverlapAdvisory({
+          seat: check.reviewerRole,
+          reviewerModel: check.reviewerModel,
+          authorRole: loaded.role,
+          authorModel: loaded.model,
+          jobID,
+          guidance: check.conflictGuidance,
+        }),
       )
     }
   }
-  return pass()
+  return admit(advisories)
 }
 
 async function enforceAuthorReviewer(
@@ -528,7 +617,7 @@ async function enforceAuthorReviewer(
     directory: input.directory,
     tierGuidance: "re-dispatch the review with author-reviewer-senior and retry",
     conflictGuidance:
-      "change the reviewer model (author_reviewer_junior_model / author_reviewer_senior_model or tier_models) or the writer model (author_writer_junior_model / author_writer_senior_model or tier_models) and retry",
+      "To remove the reminder, change the reviewer model (author_reviewer_junior_model / author_reviewer_senior_model or tier_models) or the writer model (author_writer_junior_model / author_writer_senior_model or tier_models) and re-dispatch.",
     modelIdentityResolver: options.modelIdentityResolver,
   })
 }
@@ -549,9 +638,11 @@ export interface ContinueReviewGuardInput {
  * Enforce the review-seat guard for a `janus_dispatch_continue` call, before
  * the target session is prompted. A code-reviewer session, an
  * author-reviewer session, or a solution-reviewer session carrying the
- * code_plan_review contract, must again prove reviewer ≠ author — including
- * stage "plan" sessions, whose re-review should be a fresh dispatch; the
- * guard stays strict and opens no plan-stage back door.
+ * code_plan_review contract, is compared against the author again — a
+ * same-model or same-family pair is admitted with an advisory while every
+ * structural check still fails closed — including stage "plan" sessions, whose
+ * re-review should be a fresh dispatch; the guard opens no plan-stage back
+ * door.
  */
 export async function enforceContinueReviewGuard(
   journal: DispatchJournal,
@@ -590,7 +681,7 @@ export async function enforceContinueReviewGuard(
       directory: input.directory,
       tierGuidance: "a continuation cannot change the session's seat; start a fresh review dispatch with author-reviewer-senior",
       conflictGuidance:
-        "pass the author-writer job_id(s) this session actually reviews, or change tier_models or the author-reviewer model and start a fresh review dispatch",
+        "To remove the reminder, pass the author-writer job_id(s) this session actually reviews, or change tier_models or the author-reviewer model and start a fresh review dispatch.",
       modelIdentityResolver: options.modelIdentityResolver,
     })
   }
@@ -611,18 +702,18 @@ export async function enforceContinueReviewGuard(
       `${seat} target session pins no model, so the reviewer cannot be verified against the reviewed code-engineer jobs; start a fresh review dispatch`,
     )
   }
+  const advisories: ReviewAdvisory[] = []
   if (planContractReviewer) {
     const techLeadModel = resolveReferenceModel(options, "tech-lead", input.config)
     if (sameModelOrFamily(input.targetModel, techLeadModel, options.modelIdentityResolver)) {
-      return fail(
-        modelConflictMessage(
+      advisories.push(
+        modelOverlapAdvisory({
           seat,
-          input.targetModel,
-          "tech-lead",
-          techLeadModel,
-          "",
-          `change tier_models, ${reviewerModelKey}, or tech_lead_model and start a fresh review dispatch`,
-        ),
+          reviewerModel: input.targetModel,
+          authorRole: "tech-lead",
+          authorModel: techLeadModel,
+          guidance: `To remove the reminder, change tier_models, ${reviewerModelKey}, or tech_lead_model and start a fresh review dispatch.`,
+        }),
       )
     }
   }
@@ -643,24 +734,31 @@ export async function enforceContinueReviewGuard(
       )
     }
     if (loaded.model === null || loaded.model.length === 0) {
-      return fail(
-        `code-engineer job ${jobID} pins no model (model_chain[0] is null), so the reviewer cannot be verified against it; start a fresh review dispatch`,
+      advisories.push(
+        unpinnedReviewedJobAdvisory({
+          seat,
+          reviewerModel: input.targetModel,
+          authorRole: loaded.role,
+          jobID,
+          guidance: `To remove the reminder, pin the code-engineer model via ${ROLE_MODEL_FIELDS[loaded.role]} or tier_models and start a fresh review dispatch.`,
+        }),
       )
+      continue
     }
     if (sameModelOrFamily(input.targetModel, loaded.model, options.modelIdentityResolver)) {
-      return fail(
-        modelConflictMessage(
+      advisories.push(
+        modelOverlapAdvisory({
           seat,
-          input.targetModel,
-          loaded.role,
-          loaded.model,
-          ` (job ${jobID})`,
-          `pass the code-engineer job_id(s) this session actually reviews, or change tier_models or ${reviewerModelKey} and start a fresh review dispatch`,
-        ),
+          reviewerModel: input.targetModel,
+          authorRole: loaded.role,
+          authorModel: loaded.model,
+          jobID,
+          guidance: `To remove the reminder, pass the code-engineer job_id(s) this session actually reviews, or change tier_models or ${reviewerModelKey} and start a fresh review dispatch.`,
+        }),
       )
     }
   }
-  return pass()
+  return admit(advisories)
 }
 
 // ---------------------------------------------------------------------------

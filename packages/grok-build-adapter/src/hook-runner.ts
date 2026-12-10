@@ -418,8 +418,12 @@ async function handleSubagentStart(
     },
     {
       modelIdentityResolver: resolver,
+      // The host's preToolUse(Task) often omits `model`. A recorded caller model
+      // still wins. With none, the guard compares solution-reviewer against the
+      // Grok-resolved tech-lead or architect pin; code-reviewer and
+      // author-reviewer compare the reviewed job and do not need a caller model.
       ...(existing?.caller_model !== undefined ? { referenceAuthorModel: existing.caller_model } : {}),
-      requireExplicitAuthorModel: true,
+      requireExplicitAuthorModel: existing?.caller_model !== undefined,
     },
   )
   if (!guard.ok) return deny(guard.message, "adjust the reviewer/author model or the dispatch header and retry")

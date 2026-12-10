@@ -549,7 +549,7 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
         ).permission,
       ).toBe("allow")
 
-      // requireExplicitAuthorModel: a missing caller model fails closed.
+      // A code-reviewer compares the reviewed job, so a missing caller model still admits.
       const noReference = taskPre({
         toolUseID: "tu-no-ref",
         subagentType: "janus-code-reviewer-senior",
@@ -558,16 +558,87 @@ describe("hook runner — preToolUse(Task) dispatch guards", () => {
       })
       delete noReference.model
       expect((await h.handle(noReference)).permission).toBe("allow")
-      const missingReference = await h.handle(
+      expect(
+        (
+          await h.handle(
+            agentStart({
+              toolCallID: "tu-no-ref",
+              subagentType: "janus-code-reviewer-senior",
+              workspace: h.test.workspace,
+              model: "claude-sonnet-5-5",
+            }),
+          )
+        ).permission,
+      ).toBe("allow")
+      expect((await h.correlation("tu-no-ref"))?.admitted).toBe(true)
+
+      const noReferenceSame = taskPre({
+        toolUseID: "tu-no-ref-same",
+        subagentType: "janus-code-reviewer-senior",
+        workspace: h.test.workspace,
+        prompt: reviewed("ce-glm"),
+      })
+      delete noReferenceSame.model
+      expect((await h.handle(noReferenceSame)).permission).toBe("allow")
+      const sameFamily = await h.handle(
         agentStart({
-          toolCallID: "tu-no-ref",
+          toolCallID: "tu-no-ref-same",
           subagentType: "janus-code-reviewer-senior",
           workspace: h.test.workspace,
-          model: "claude-sonnet-5-5",
+          model: "glm-5.3",
         }),
       )
-      expectDenyBoth(missingReference)
-      expect(missingReference.agent_message ?? "").toContain("referenceAuthorModel")
+      expectDenyBoth(sameFamily)
+      expect(sameFamily.agent_message ?? "").toContain("model conflict")
+      expect(sameFamily.agent_message ?? "").not.toContain("referenceAuthorModel")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("uses the Grok role pin when a solution-reviewer launch has no caller model", async () => {
+    const h = harness({ tech_lead_model: "claude-opus-5-5", architect_model: "gemini-4-neon" })
+    try {
+      const plan = "[janus-dispatch: protocol=code_plan_review stage=plan]\nReview the plan."
+      const premortem = "[janus-dispatch: protocol=design_premortem]\nReview the design."
+      const launch = async (toolUseID: string, prompt: string, model: string, callerModel?: string) => {
+        const pre = taskPre({
+          toolUseID,
+          subagentType: "janus-solution-reviewer",
+          workspace: h.test.workspace,
+          prompt,
+          ...(callerModel !== undefined ? { model: callerModel } : {}),
+        })
+        if (callerModel === undefined) delete pre.model
+        expect((await h.handle(pre)).permission).toBe("allow")
+        return h.handle(
+          agentStart({
+            toolCallID: toolUseID,
+            subagentType: "janus-solution-reviewer",
+            workspace: h.test.workspace,
+            model,
+          }),
+        )
+      }
+
+      const crossFamily = await launch("tu-plan-cross", plan, "gemini-4-hydrogen")
+      expect(crossFamily.permission).toBe("allow")
+      expect((await h.correlation("tu-plan-cross"))?.admitted).toBe(true)
+
+      const sameAsTechLead = await launch("tu-plan-same", plan, "claude-opus-5-5-medium")
+      expectDenyBoth(sameAsTechLead)
+      expect(sameAsTechLead.agent_message ?? "").toContain("tech-lead")
+      expect(sameAsTechLead.agent_message ?? "").not.toContain("referenceAuthorModel")
+
+      const callerWins = await launch("tu-plan-caller", plan, "gemini-4-hydrogen", "gemini-4-neon")
+      expectDenyBoth(callerWins)
+      expect(callerWins.agent_message ?? "").toContain("model conflict")
+
+      const sameAsArchitect = await launch("tu-premortem-same", premortem, "gemini-4-hydrogen")
+      expectDenyBoth(sameAsArchitect)
+      expect(sameAsArchitect.agent_message ?? "").toContain("architect")
+
+      expect((await launch("tu-premortem-cross", premortem, "claude-sonnet-5-5")).permission).toBe("allow")
     } finally {
       h.test.cleanup()
     }

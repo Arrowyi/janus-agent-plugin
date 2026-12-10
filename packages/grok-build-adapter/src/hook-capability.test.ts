@@ -96,6 +96,17 @@ describe("Grok privileged-path capability context", () => {
     mkdirSync(join(test.workspace, "docs"), { recursive: true })
   })
 
+  it("threads Grok-resolved role pins instead of OpenCode model defaults", () => {
+    const shipped = toRuntimePluginConfig(GrokBuildConfigSchema.parse({}))
+    expect(shipped.tech_lead_model).toBe("glm-5.3")
+    expect(shipped.architect_model).toBe("gemini-4-argon")
+    const pinned = toRuntimePluginConfig(
+      GrokBuildConfigSchema.parse({ tech_lead_model: "claude-opus-5-5", consultant_model: "kimi-k3" }),
+    )
+    expect(pinned.tech_lead_model).toBe("claude-opus-5-5")
+    expect(pinned.architect_model).toBe("kimi-k3")
+  })
+
   it("runs the tool-map guard and reports the strict error state fail-closed", () => {
     const ctx = ctxFor("code-engineer-junior")
     const ok = guardGrokToolCall({

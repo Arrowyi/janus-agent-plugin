@@ -15,7 +15,10 @@
  * adds the host privileged paths for a specific role.
  */
 import {
+  AGENT_ROLES,
   JanusPluginConfigSchema,
+  resolveRoleModel,
+  roleFieldPrefix,
   type AgentRoleKey,
   type CapabilityEvalContext,
   type CapabilityEvaluation,
@@ -23,6 +26,7 @@ import {
 } from "@janus-agent/agent-runtime"
 
 import { grokCapabilityContext, type GrokBuildConfig } from "./config.ts"
+import { GROK_BUILD_MODEL_DEFAULTS } from "./model-catalog.ts"
 import {
   evaluateGrokToolCapability,
   resolveActiveToolMap,
@@ -58,23 +62,42 @@ export function grokHookCapabilityCtx(
   return grokCapabilityContext(input.config, env, input.directory, grokPrivilegedPaths(env, input.role))
 }
 
+/** The user's explicit `<role>_model` scalars. Unset roles stay absent so resolution can apply the Grok default. */
+function explicitRoleModels(config: GrokBuildConfig): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const role of AGENT_ROLES) {
+    const key = `${roleFieldPrefix(role)}_model`
+    const value = (config as Record<string, unknown>)[key]
+    if (typeof value === "string" && value.length > 0) out[key] = value
+  }
+  return out
+}
+
 /**
  * The complete host-neutral config record the capability evaluator and the
- * review guard read. The Grok schema shares the `writer_docs_roots`,
- * `simple_workspace_dir` and `context_watermark` shapes with the OpenCode
- * schema, so those three are threaded through; the rest are the runtime's
- * shipped defaults (never OpenCode model defaults that would leak into a
- * Grok decision — the review guard always receives the actual reference
- * model from the caller correlation).
+ * review guard read. Shared block shapes are copied through. Every role model
+ * is the Grok-resolved pin: the user's scalar, with architect/author consultant
+ * inheritance, else `GROK_BUILD_MODEL_DEFAULTS`. A launch that recorded
+ * `caller_model` still overrides that pin inside the review guard. OpenCode
+ * `MODEL_DEFAULTS` are not consulted.
  */
 export function toRuntimePluginConfig(config: GrokBuildConfig): JanusPluginConfig {
-  return JanusPluginConfigSchema.parse({
+  const shared = {
     writer_docs_roots: config.writer_docs_roots,
     ...(config.simple_workspace_dir !== undefined
       ? { simple_workspace_dir: config.simple_workspace_dir }
       : {}),
     ...(config.context_watermark !== undefined ? { context_watermark: config.context_watermark } : {}),
-  })
+    ...explicitRoleModels(config),
+  }
+  const base = JanusPluginConfigSchema.parse(shared)
+  const pins: Record<string, string> = {}
+  for (const role of AGENT_ROLES) {
+    pins[`${roleFieldPrefix(role)}_model`] = resolveRoleModel(base, role, {
+      defaultModels: GROK_BUILD_MODEL_DEFAULTS,
+    })
+  }
+  return JanusPluginConfigSchema.parse({ ...shared, ...pins })
 }
 
 /** The outcome of guarding one inside-subagent tool call. */export type GrokToolGuardResult =

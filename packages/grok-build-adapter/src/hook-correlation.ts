@@ -13,6 +13,10 @@
  * be blocked, which is why a missing correlation only fails closed while at
  * least one live Janus correlation exists in the workspace (design C6(4),
  * accepted limit).
+ *
+ * A record may also carry the launch's `conversation_id` (the lookup key for
+ * `findCorrelationsByConversationId`) plus the `caller_deferred` and `denied`
+ * flags, each present only as `true`.
  */
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -69,6 +73,12 @@ export interface CorrelationRecord {
    * inside it is denied (the host ignores a `subagentStart` deny).
    */
   readonly admitted?: true
+  /** The native `conversation_id` of the launch, used to find a record by conversation. */
+  readonly conversation_id?: string
+  /** Present only as `true`: the caller verification is deferred. */
+  readonly caller_deferred?: true
+  /** Present only as `true`: the launch was denied. */
+  readonly denied?: true
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -148,6 +158,11 @@ export function parseCorrelation(value: unknown): CorrelationRecord | undefined 
       ? { model_pin_advisory: value.model_pin_advisory as string }
       : {}),
     ...(value.admitted === true ? { admitted: true as const } : {}),
+    ...(stringField(value.conversation_id) !== undefined
+      ? { conversation_id: value.conversation_id as string }
+      : {}),
+    ...(value.caller_deferred === true ? { caller_deferred: true as const } : {}),
+    ...(value.denied === true ? { denied: true as const } : {}),
   }
 }
 
@@ -258,4 +273,14 @@ export async function findCorrelationBySubagentId(
 ): Promise<CorrelationRecord | undefined> {
   const records = await listCorrelations(activeRoot, projectID)
   return records.find((record) => record.subagent_id === subagentID)
+}
+
+/** Find every correlation recorded for one native `conversation_id` (no age filter). */
+export async function findCorrelationsByConversationId(
+  activeRoot: string,
+  projectID: string,
+  conversationID: string,
+): Promise<CorrelationRecord[]> {
+  const records = await listCorrelations(activeRoot, projectID)
+  return records.filter((record) => record.conversation_id === conversationID)
 }

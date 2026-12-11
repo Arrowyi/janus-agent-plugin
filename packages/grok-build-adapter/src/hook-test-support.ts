@@ -76,14 +76,19 @@ export function taskPre(input: {
   readonly parentToolCallID?: string
   readonly resume?: string
   readonly transcriptPath?: string | null
+  readonly conversationID?: string
+  readonly parentAgentID?: string
+  readonly parentAgentName?: string
 }): Record<string, unknown> {
   return {
     hook_event_name: "preToolUse",
-    conversation_id: "conv-test",
+    conversation_id: input.conversationID ?? "conv-test",
     tool_name: "Task",
     tool_use_id: input.toolUseID,
     model: input.model ?? "glm-5.3",
     workspace_roots: [input.workspace],
+    ...(input.parentAgentID !== undefined ? { parent_agent_id: input.parentAgentID } : {}),
+    ...(input.parentAgentName !== undefined ? { parent_agent_name: input.parentAgentName } : {}),
     ...(input.parentToolCallID !== undefined ? { parent_tool_call_id: input.parentToolCallID } : {}),
     ...(input.transcriptPath !== undefined ? { transcript_path: input.transcriptPath } : {}),
     tool_input: {
@@ -102,10 +107,15 @@ export function agentStart(input: {
   readonly model?: string
   readonly subagentModel?: string
   readonly subagentID?: string
+  readonly conversationID?: string
+  readonly parentAgentID?: string
+  readonly parentAgentName?: string
 }): Record<string, unknown> {
   return {
     hook_event_name: "subagentStart",
-    conversation_id: "conv-test",
+    conversation_id: input.conversationID ?? "conv-test",
+    ...(input.parentAgentID !== undefined ? { parent_agent_id: input.parentAgentID } : {}),
+    ...(input.parentAgentName !== undefined ? { parent_agent_name: input.parentAgentName } : {}),
     parent_conversation_id: "conv-test",
     subagent_type: input.subagentType,
     subagent_id: input.subagentID ?? `sa-${input.toolCallID}`,
@@ -124,10 +134,15 @@ export function insideTool(input: {
   readonly workspace: string
   readonly toolInput?: Record<string, unknown>
   readonly model?: string
+  readonly conversationID?: string
+  readonly parentAgentID?: string
+  readonly parentAgentName?: string
 }): Record<string, unknown> {
   return {
     hook_event_name: "preToolUse",
-    conversation_id: "conv-child",
+    conversation_id: input.conversationID ?? "conv-child",
+    ...(input.parentAgentID !== undefined ? { parent_agent_id: input.parentAgentID } : {}),
+    ...(input.parentAgentName !== undefined ? { parent_agent_name: input.parentAgentName } : {}),
     parent_tool_call_id: input.parentToolCallID,
     tool_name: input.toolName,
     tool_use_id: input.toolUseID,
@@ -143,7 +158,10 @@ export function taskPost(input: {
   readonly workspace: string
   readonly agentID: string
   readonly resume?: string
+  /** Encode `tool_output` as a JSON string instead of an object. */
+  readonly stringifyToolOutput?: boolean
 }): Record<string, unknown> {
+  const toolOutput = { agentId: input.agentID }
   return {
     hook_event_name: "postToolUse",
     conversation_id: "conv-test",
@@ -154,7 +172,7 @@ export function taskPost(input: {
       prompt: "Do the bounded task.",
       ...(input.resume !== undefined ? { resume: input.resume } : {}),
     },
-    tool_output: { agentId: input.agentID },
+    tool_output: input.stringifyToolOutput === true ? JSON.stringify(toolOutput) : toolOutput,
     additional_context: "",
     workspace_roots: [input.workspace],
   }

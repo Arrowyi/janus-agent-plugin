@@ -7,6 +7,7 @@ import { describe, expect, it } from "bun:test"
 import {
   countLiveJanusCorrelations,
   findCorrelationBySubagentId,
+  findCorrelationsByConversationId,
   listCorrelations,
   parseCorrelation,
   readCorrelation,
@@ -80,6 +81,72 @@ describe("correlation files", () => {
     // non-true value never becomes an admission.
     expect(parseCorrelation(JSON.parse(JSON.stringify(record())))?.admitted).toBeUndefined()
     expect(parseCorrelation({ ...record(), admitted: "yes" })?.admitted).toBeUndefined()
+  })
+
+  it("round-trips conversation_id, caller_deferred and denied", () => {
+    const parsed = parseCorrelation(JSON.parse(JSON.stringify(record({
+      conversation_id: "conv-1",
+      caller_deferred: true,
+      denied: true,
+    }))))
+    expect(parsed?.conversation_id).toBe("conv-1")
+    expect(parsed?.caller_deferred).toBe(true)
+    expect(parsed?.denied).toBe(true)
+  })
+
+  it("parses records without the conversation/deferred/denied fields as before", () => {
+    const parsed = parseCorrelation(JSON.parse(JSON.stringify(record())))
+    expect(parsed).toBeDefined()
+    expect("conversation_id" in (parsed ?? {})).toBe(false)
+    expect("caller_deferred" in (parsed ?? {})).toBe(false)
+    expect("denied" in (parsed ?? {})).toBe(false)
+  })
+
+  it("drops invalid conversation_id, caller_deferred and denied values", () => {
+    for (const bad of ["", 1, null, {}, []]) {
+      const parsed = parseCorrelation({ ...record(), conversation_id: bad })
+      expect(parsed).toBeDefined()
+      expect("conversation_id" in (parsed ?? {})).toBe(false)
+    }
+    for (const bad of [false, "true", 1, null, {}, []]) {
+      const parsed = parseCorrelation({ ...record(), caller_deferred: bad, denied: bad })
+      expect(parsed).toBeDefined()
+      expect("caller_deferred" in (parsed ?? {})).toBe(false)
+      expect("denied" in (parsed ?? {})).toBe(false)
+    }
+  })
+
+  it("finds correlations by conversation id (0, 1 and many matches)", async () => {
+    const root = tempRoot()
+    const project = "demo-project-00000000"
+    try {
+      expect(await findCorrelationsByConversationId(root, project, "conv-a")).toEqual([])
+
+      await writeCorrelation(root, project, record({ tool_use_id: "no-conv", subagent_id: "sa-0" }))
+      await writeCorrelation(
+        root,
+        project,
+        record({ tool_use_id: "tu-a1", subagent_id: "sa-a1", conversation_id: "conv-a" }),
+      )
+      await writeCorrelation(
+        root,
+        project,
+        record({ tool_use_id: "tu-b1", subagent_id: "sa-b1", conversation_id: "conv-b" }),
+      )
+      expect(await findCorrelationsByConversationId(root, project, "conv-zzz")).toEqual([])
+      const one = await findCorrelationsByConversationId(root, project, "conv-a")
+      expect(one.map((r) => r.tool_use_id)).toEqual(["tu-a1"])
+
+      await writeCorrelation(
+        root,
+        project,
+        record({ tool_use_id: "tu-a2", subagent_id: "sa-a2", conversation_id: "conv-a", created_at: 1 }),
+      )
+      const many = await findCorrelationsByConversationId(root, project, "conv-a")
+      expect(many.map((r) => r.tool_use_id).sort()).toEqual(["tu-a1", "tu-a2"])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it("counts only live janus correlations (24h mtime, foreign excluded)", async () => {

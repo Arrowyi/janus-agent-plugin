@@ -2545,6 +2545,137 @@ describe("hook runner — journal admission gates", () => {
     }
   })
 
+  it("reads the agentId from a JSON-string tool_output and persists the JobSpec", async () => {
+    const h = harness()
+    try {
+      await launchAdmittedEngineer(h, "tu-str")
+      const post = await h.handle(
+        taskPost({
+          toolUseID: "tu-str",
+          subagentType: "janus-agent-code-engineer-junior",
+          workspace: h.test.workspace,
+          agentID: "agent-str",
+          stringifyToolOutput: true,
+        }),
+      )
+      expect(post.permission).toBe("allow")
+      expect(post.additional_context ?? "").toContain("[janus-journal]")
+      const specs = jobSpecsOf(readFileSync(h.journalFile("agent-str"), "utf8"))
+      expect(specs).toHaveLength(1)
+      expect(specs[0]?.role).toBe("code-engineer-junior")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("relays the review-model advisory from a JSON-string tool_output", async () => {
+    const h = harness()
+    try {
+      await persistJobSpec(h.store, {
+        env: h.test.env,
+        jobID: "ce-glm",
+        directory: h.test.workspace,
+        spec: buildGrokJobSpec({
+          jobID: "ce-glm",
+          role: "code-engineer-senior",
+          agentName: "janus-agent-code-engineer-senior",
+          model: "glm-5.3-flash",
+          prompt: "",
+          parentID: "ce-glm",
+          directory: h.test.workspace,
+          createdAt: 1,
+        }),
+      })
+      expect(
+        (
+          await h.handle(
+            taskPre({
+              toolUseID: "tu-str-review",
+              subagentType: "janus-agent-code-reviewer-senior",
+              workspace: h.test.workspace,
+              prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-glm]\nReview.",
+              model: "glm-5.3",
+            }),
+          )
+        ).permission,
+      ).toBe("allow")
+      expect(
+        (
+          await h.handle(
+            agentStart({
+              toolCallID: "tu-str-review",
+              subagentType: "janus-agent-code-reviewer-senior",
+              workspace: h.test.workspace,
+              model: "glm-5.3",
+            }),
+          )
+        ).permission,
+      ).toBe("allow")
+      const post = await h.handle(
+        taskPost({
+          toolUseID: "tu-str-review",
+          subagentType: "janus-agent-code-reviewer-senior",
+          workspace: h.test.workspace,
+          agentID: "agent-str-review",
+          stringifyToolOutput: true,
+        }),
+      )
+      expect(post.permission).toBe("allow")
+      expect(post.additional_context ?? "").toContain("[review-model-advisory:")
+      expect(jobSpecsOf(readFileSync(h.journalFile("agent-str-review"), "utf8"))).toHaveLength(1)
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("ignores a malformed JSON-string tool_output without throwing", async () => {
+    const h = harness()
+    try {
+      await launchAdmittedEngineer(h, "tu-bad-json")
+      const post = taskPost({
+        toolUseID: "tu-bad-json",
+        subagentType: "janus-agent-code-engineer-junior",
+        workspace: h.test.workspace,
+        agentID: "agent-bad-json",
+      })
+      const output = await h.handle({ ...post, tool_output: "{not json" })
+      expect(output.permission).toBe("allow")
+      assertNoSpecs(h, ["agent-bad-json"])
+      expect((await h.correlation("tu-bad-json"))?.admitted).toBe(true)
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("completes a resume whose subagentStop omits child_conversation_id via the correlation resume id", async () => {
+    const h = harness()
+    try {
+      await seedEngineerRoot(h, "agent-resume-nochild")
+      await launchAdmittedEngineer(h, "tu-resume-nochild", "agent-resume-nochild")
+      const holdsDir = join(h.test.journalRoot, h.test.projectID, "holds")
+      const heldBefore = readdirSync(holdsDir)
+      expect(heldBefore).toHaveLength(1)
+      const stop = engineerStop(h, "tu-resume-nochild", "agent-resume-nochild")
+      delete stop.child_conversation_id
+      const outcome = await h.handle(stop)
+      expect(outcome.permission).toBe("allow")
+      expect(outcome.additional_context ?? "").not.toContain("WARNING")
+
+      const continuation = jobSpecsOf(readFileSync(h.journalFile(sha256Hex("tu-resume-nochild")), "utf8"))
+      expect(continuation).toHaveLength(1)
+      expect(continuation[0]?.continued_from).toBe("agent-resume-nochild")
+      expect(continuation[0]?.session_id).toBe("agent-resume-nochild")
+      // Release swaps the pre-launch hold for the one durable backup (a new hold file).
+      const heldAfter = readdirSync(holdsDir)
+      expect(heldAfter).toHaveLength(1)
+      expect(heldAfter).not.toEqual(heldBefore)
+      expect(existsSync(h.journalFile("agent-resume-nochild"))).toBe(true)
+      expect(await h.correlation("tu-resume-nochild")).toBeUndefined()
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
   it("writes no continuation spec for a denied resume and keeps its hold for the 24h reclaim", async () => {
     for (const order of ["stop-first", "post-first"] as const) {
       const h = harness()
@@ -3174,5 +3305,775 @@ describe("hook runner — configured model pin guards", () => {
       expect(specifier).not.toMatch(/exporter|prompt-assembly|probeGrokModels/)
     }
     expect(source).not.toMatch(/\bprobeGrokModels\b/)
+  })
+})
+
+describe("hook runner — nested Task caller correlation", () => {
+  const SENIOR = "janus-agent-code-engineer-senior"
+  const JUNIOR = "janus-agent-code-engineer-junior"
+  const TECH_LEAD_NAME = "janus-agent-tech-lead"
+
+  /** Seed one correlation record exactly as the runner would have written it. */
+  async function seed(
+    h: Harness,
+    toolUseID: string,
+    subagentType: string,
+    overrides: Partial<CorrelationRecord> = {},
+  ): Promise<void> {
+    await writeCorrelation(
+      h.test.activeRoot,
+      h.test.projectID,
+      janusCorrelation(
+        { toolUseID, subagentType, workspace: h.test.workspace, projectID: h.test.projectID },
+        overrides,
+      ),
+    )
+  }
+
+  /** A nested preToolUse(Task) as the host sends it: no parent_tool_call_id. */
+  const nestedTask = (
+    h: Harness,
+    input: { toolUseID: string; subagentType: string; conv: string; resume?: string; prompt?: string },
+  ): Record<string, unknown> =>
+    taskPre({
+      toolUseID: input.toolUseID,
+      subagentType: input.subagentType,
+      workspace: h.test.workspace,
+      conversationID: input.conv,
+      parentAgentID: "conv-root",
+      parentAgentName: "janus-skill-architect",
+      model: "",
+      ...(input.resume !== undefined ? { resume: input.resume } : {}),
+      ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+    })
+
+  /** The launched child's subagentStart: conversation_id = parent_agent_id = launcher UUID. */
+  const nestedStart = (
+    h: Harness,
+    input: { toolCallID: string; subagentType: string; launcherConv: string; launcherName?: string; model?: string },
+  ): Record<string, unknown> =>
+    agentStart({
+      toolCallID: input.toolCallID,
+      subagentType: input.subagentType,
+      workspace: h.test.workspace,
+      conversationID: input.launcherConv,
+      parentAgentID: input.launcherConv,
+      ...(input.launcherName !== undefined ? { parentAgentName: input.launcherName } : {}),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+    })
+
+  /** A read-only inside-subagent tool call that binds the caller's conversation_id. */
+  const insideRead = (h: Harness, parentToolCallID: string, conv: string, toolUseID = `read-${parentToolCallID}`) =>
+    insideTool({
+      parentToolCallID,
+      toolUseID,
+      toolName: "Read",
+      workspace: h.test.workspace,
+      toolInput: { file_path: join(h.test.workspace, "src", "a.ts") },
+      conversationID: conv,
+      parentAgentID: "conv-root",
+      parentAgentName: "janus-skill-architect",
+    })
+
+  it("allows tech-lead -> code-engineer-senior on the warm path and records the tech-lead caller", async () => {
+    const h = harness()
+    try {
+      await runTechLeadChain(h)
+      expect((await h.handle(insideRead(h, "tu-tech", "conv-tl"))).permission).toBe("allow")
+      expect((await h.correlation("tu-tech"))?.conversation_id).toBe("conv-tl")
+
+      const launch = await h.handle(nestedTask(h, { toolUseID: "tu-senior", subagentType: SENIOR, conv: "conv-tl" }))
+      expect(launch.permission).toBe("allow")
+      const launched = await h.correlation("tu-senior")
+      expect(launched?.caller).toBe("tech-lead")
+      expect(launched?.caller_deferred).toBeUndefined()
+
+      const start = await h.handle(
+        nestedStart(h, { toolCallID: "tu-senior", subagentType: SENIOR, launcherConv: "conv-tl", launcherName: TECH_LEAD_NAME }),
+      )
+      expect(start.permission).toBe("allow")
+      const admitted = await h.correlation("tu-senior")
+      expect(admitted?.admitted).toBe(true)
+      expect(admitted?.caller).toBe("tech-lead")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("verifies a cold-start nested launch in subagentStart and back-binds the launcher", async () => {
+    const h = harness()
+    try {
+      await runTechLeadChain(h)
+      // The tech-lead's very first tool is Task: no conversation_id bound yet.
+      expect((await h.correlation("tu-tech"))?.conversation_id).toBeUndefined()
+      const launch = await h.handle(nestedTask(h, { toolUseID: "tu-cold", subagentType: SENIOR, conv: "conv-tl" }))
+      expect(launch.permission).toBe("allow")
+      const deferred = await h.correlation("tu-cold")
+      expect(deferred?.caller).toBe("subagent")
+      expect(deferred?.caller_deferred).toBe(true)
+
+      const start = await h.handle(
+        nestedStart(h, { toolCallID: "tu-cold", subagentType: SENIOR, launcherConv: "conv-tl", launcherName: TECH_LEAD_NAME }),
+      )
+      expect(start.permission).toBe("allow")
+      const admitted = await h.correlation("tu-cold")
+      expect(admitted?.admitted).toBe(true)
+      expect(admitted?.caller).toBe("tech-lead")
+      expect(admitted?.caller_deferred).toBeUndefined()
+      expect(admitted?.denied).toBeUndefined()
+      // Back-bind: the launcher is now reachable on the warm path.
+      expect((await h.correlation("tu-tech"))?.conversation_id).toBe("conv-tl")
+      const warm = await h.handle(nestedTask(h, { toolUseID: "tu-warm", subagentType: SENIOR, conv: "conv-tl" }))
+      expect(warm.permission).toBe("allow")
+      expect((await h.correlation("tu-warm"))?.caller).toBe("tech-lead")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  it("is idempotent when the nested preToolUse(Task) fires twice", async () => {
+    const h = harness()
+    try {
+      await runTechLeadChain(h)
+      const payload = nestedTask(h, { toolUseID: "tu-twice", subagentType: SENIOR, conv: "conv-tl" })
+      const first = await h.handle(payload)
+      const record = await h.correlation("tu-twice")
+      const second = await h.handle(payload)
+      expect(first.permission).toBe("allow")
+      expect(second.permission).toBe("allow")
+      expect(await h.correlation("tu-twice")).toEqual(record)
+
+      await h.handle(insideRead(h, "tu-tech", "conv-tl"))
+      const warm = nestedTask(h, { toolUseID: "tu-twice-warm", subagentType: SENIOR, conv: "conv-tl" })
+      expect((await h.handle(warm)).permission).toBe("allow")
+      expect((await h.handle(warm)).permission).toBe("allow")
+      expect((await h.correlation("tu-twice-warm"))?.caller).toBe("tech-lead")
+    } finally {
+      h.test.cleanup()
+    }
+  })
+
+  describe("multiplicity > 1 fails closed", () => {
+    it("denies a janus child unconditionally when conversation_id matches several records", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-a", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-dup" })
+        await seed(h, "tu-b", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-dup" })
+        const output = await h.handle(nestedTask(h, { toolUseID: "tu-dup-child", subagentType: SENIOR, conv: "conv-dup" }))
+        expectDenyBoth(output)
+        expect(output.agent_message).toContain("ambiguous parent correlation: 2 records share conversation_id")
+        expect(await h.correlation("tu-dup-child")).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies a foreign child only when a matching Janus record is unadmitted", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-a", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-dup" })
+        await seed(h, "tu-b", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-dup" })
+        const allowed = await h.handle(nestedTask(h, { toolUseID: "tu-f1", subagentType: "general-purpose", conv: "conv-dup" }))
+        expect(allowed.permission).toBe("allow")
+        const foreign = await h.correlation("tu-f1")
+        expect(foreign?.kind).toBe("foreign")
+        expect(foreign?.caller).toBe("subagent")
+
+        await seed(h, "tu-b", "janus-agent-tech-lead", {
+          role: "tech-lead",
+          conversation_id: "conv-dup",
+          admitted: undefined,
+        })
+        expectDenyBoth(await h.handle(nestedTask(h, { toolUseID: "tu-f2", subagentType: "general-purpose", conv: "conv-dup" })))
+        expect(await h.correlation("tu-f2")).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies in subagentStart when several records match the launcher conversation_id", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-a", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-tl" })
+        await seed(h, "tu-b", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-tl" })
+        await seed(h, "tu-child", SENIOR, {
+          role: "code-engineer-senior",
+          caller: "subagent",
+          caller_deferred: true,
+          admitted: undefined,
+        })
+        const start = await h.handle(
+          nestedStart(h, { toolCallID: "tu-child", subagentType: SENIOR, launcherConv: "conv-tl", launcherName: TECH_LEAD_NAME }),
+        )
+        expectDenyBoth(start)
+        expect(start.agent_message).toContain("ambiguous parent correlation")
+        const record = await h.correlation("tu-child")
+        expect(record?.denied).toBe(true)
+        expect(record?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+  })
+
+  describe("forbidden edges (warm path)", () => {
+    it("denies a non-tech-lead Janus parent launching code-engineer-senior", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-junior", JUNIOR, { role: "code-engineer-junior", conversation_id: "conv-j" })
+        const output = await h.handle(nestedTask(h, { toolUseID: "tu-s", subagentType: SENIOR, conv: "conv-j" }))
+        expectDenyBoth(output)
+        expect(output.agent_message).toContain("restricted to the code-engineer-junior probe seat")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies any subagent launching consultant, tech-lead or author", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-tl", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-tl" })
+        for (const target of ["consultant", "tech-lead", "author"]) {
+          const output = await h.handle(
+            nestedTask(h, { toolUseID: `tu-${target}`, subagentType: `janus-agent-${target}`, conv: "conv-tl" }),
+          )
+          expectDenyBoth(output)
+          expect(output.agent_message).toContain(`dispatched session cannot dispatch ${target}`)
+        }
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies a foreign subagent launching a janus-* role but lets it launch a foreign child", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-foreign-parent", "general-purpose", { kind: "foreign", conversation_id: "conv-f" })
+        const output = await h.handle(nestedTask(h, { toolUseID: "tu-j", subagentType: JUNIOR, conv: "conv-f" }))
+        expectDenyBoth(output)
+        expect(output.agent_message).toContain("foreign Cursor subagent cannot dispatch")
+        expect((await h.handle(nestedTask(h, { toolUseID: "tu-fc", subagentType: "explore", conv: "conv-f" }))).permission).toBe(
+          "allow",
+        )
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies every child of an unadmitted Janus parent", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-dead", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-dead", admitted: undefined })
+        for (const [id, type] of [
+          ["tu-c1", JUNIOR],
+          ["tu-c2", "general-purpose"],
+        ] as const) {
+          const output = await h.handle(nestedTask(h, { toolUseID: id, subagentType: type, conv: "conv-dead" }))
+          expectDenyBoth(output)
+          expect(output.agent_message).toContain("is not admitted")
+          expect(await h.correlation(id)).toBeUndefined()
+        }
+      } finally {
+        h.test.cleanup()
+      }
+    })
+  })
+
+  describe("forbidden edges (cold start)", () => {
+    it("denies consultant, tech-lead and author children immediately without a recorded parent", async () => {
+      const h = harness()
+      try {
+        for (const target of ["consultant", "tech-lead", "author"]) {
+          const output = await h.handle(
+            nestedTask(h, { toolUseID: `tu-${target}`, subagentType: `janus-agent-${target}`, conv: "conv-cold" }),
+          )
+          expectDenyBoth(output)
+          expect(await h.correlation(`tu-${target}`)).toBeUndefined()
+        }
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("records a cold-start foreign child as a subagent launch", async () => {
+      const h = harness()
+      try {
+        expect((await h.handle(nestedTask(h, { toolUseID: "tu-cf", subagentType: "explore", conv: "conv-cold" }))).permission).toBe(
+          "allow",
+        )
+        const record = await h.correlation("tu-cf")
+        expect(record?.kind).toBe("foreign")
+        expect(record?.caller).toBe("subagent")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies a non-tech-lead launcher of code-engineer-senior in subagentStart", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-junior", JUNIOR, { role: "code-engineer-junior" })
+        expect((await h.handle(nestedTask(h, { toolUseID: "tu-s", subagentType: SENIOR, conv: "conv-j" }))).permission).toBe("allow")
+        const start = await h.handle(
+          nestedStart(h, { toolCallID: "tu-s", subagentType: SENIOR, launcherConv: "conv-j", launcherName: JUNIOR }),
+        )
+        expectDenyBoth(start)
+        expect(start.agent_message).toContain("restricted to the code-engineer-junior probe seat")
+        const record = await h.correlation("tu-s")
+        expect(record?.denied).toBe(true)
+        expect(record?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies an unadmitted launcher, a missing launcher record and a lone denied record", async () => {
+      const h = harness()
+      try {
+        const start = async (id: string) => {
+          expect((await h.handle(nestedTask(h, { toolUseID: id, subagentType: JUNIOR, conv: "conv-tl" }))).permission).toBe("allow")
+          return h.handle(
+            nestedStart(h, { toolCallID: id, subagentType: JUNIOR, launcherConv: "conv-tl", launcherName: TECH_LEAD_NAME }),
+          )
+        }
+        // No launcher record at all.
+        expectDenyBoth(await start("tu-none"))
+        // An unadmitted launcher.
+        await seed(h, "tu-tl", "janus-agent-tech-lead", { role: "tech-lead", admitted: undefined })
+        expectDenyBoth(await start("tu-unadmitted"))
+        // A denied record is excluded from the scan, so nothing is left.
+        await seed(h, "tu-tl", "janus-agent-tech-lead", { role: "tech-lead", admitted: undefined, denied: true })
+        const denied = await start("tu-denied-only")
+        expectDenyBoth(denied)
+        expect(denied.agent_message).toContain("no live tech-lead launch correlation")
+        // An admitted launcher alongside the denied residue is the sole candidate.
+        await seed(h, "tu-tl-live", "janus-agent-tech-lead", { role: "tech-lead" })
+        expect((await start("tu-ok")).permission).toBe("allow")
+        expect((await h.correlation("tu-ok"))?.caller).toBe("tech-lead")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies a missing or non-Janus parent_agent_name on a deferred launch", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-tl", "janus-agent-tech-lead", { role: "tech-lead" })
+        for (const [id, name] of [
+          ["tu-noname", undefined],
+          ["tu-foreign-name", "general-purpose"],
+          ["tu-skill-name", "janus-skill-architect"],
+        ] as const) {
+          expect((await h.handle(nestedTask(h, { toolUseID: id, subagentType: JUNIOR, conv: "conv-tl" }))).permission).toBe("allow")
+          const output = await h.handle(
+            nestedStart(h, {
+              toolCallID: id,
+              subagentType: JUNIOR,
+              launcherConv: "conv-tl",
+              ...(name !== undefined ? { launcherName: name } : {}),
+            }),
+          )
+          expectDenyBoth(output)
+          expect((await h.correlation(id))?.denied).toBe(true)
+        }
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("excludes the launch's own record from the verification scan on a resume", async () => {
+      const h = harness()
+      try {
+        await seedEngineerRoot(h, "conv-tl")
+        await seed(h, "tu-tl", "janus-agent-tech-lead", { role: "tech-lead" })
+        const launch = await h.handle(
+          nestedTask(h, { toolUseID: "tu-resume", subagentType: JUNIOR, conv: "conv-tl", resume: "conv-tl" }),
+        )
+        expect(launch.permission).toBe("allow")
+        const pre = await h.correlation("tu-resume")
+        expect(pre?.conversation_id).toBe("conv-tl")
+        expect(pre?.caller_deferred).toBe(true)
+        // The resumed launch itself carries conversation_id === launcher UUID; it
+        // must not count as the launcher's own record.
+        const start = await h.handle(
+          nestedStart(h, {
+            toolCallID: "tu-resume",
+            subagentType: JUNIOR,
+            launcherConv: "conv-tl",
+            launcherName: TECH_LEAD_NAME,
+            model: "glm-5.3-flash",
+          }),
+        )
+        expect(start.permission).toBe("allow")
+        const admitted = await h.correlation("tu-resume")
+        expect(admitted?.admitted).toBe(true)
+        expect(admitted?.caller).toBe("tech-lead")
+        expect(admitted?.conversation_id).toBe("conv-tl")
+        expect((await h.correlation("tu-tl"))?.conversation_id).toBe("conv-tl")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+  })
+
+  describe("denied hygiene", () => {
+    const earlyDeny = async (h: Harness, id: string) => {
+      expect(
+        (await h.handle(taskPre({ toolUseID: id, subagentType: JUNIOR, workspace: h.test.workspace }))).permission,
+      ).toBe("allow")
+      return h.handle(agentStart({ toolCallID: id, subagentType: JUNIOR, workspace: h.test.workspace, model: "auto" }))
+    }
+
+    it("marks an early pin deny denied without adding subagent_id or admitted", async () => {
+      const h = harness()
+      try {
+        expectDenyBoth(await earlyDeny(h, "tu-early"))
+        const record = await h.correlation("tu-early")
+        expect(record?.denied).toBe(true)
+        expect(record?.subagent_id).toBeUndefined()
+        expect(record?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("writes no record for an early deny with no preToolUse record", async () => {
+      const h = harness()
+      try {
+        expectDenyBoth(
+          await h.handle(agentStart({ toolCallID: "tu-ghost", subagentType: JUNIOR, workspace: h.test.workspace, model: "auto" })),
+        )
+        expect(await h.correlation("tu-ghost")).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("clears the denied mark when the launch is retried and admitted", async () => {
+      const h = harness()
+      try {
+        expectDenyBoth(await earlyDeny(h, "tu-retry"))
+        expect((await h.correlation("tu-retry"))?.denied).toBe(true)
+        const retry = await h.handle(agentStart({ toolCallID: "tu-retry", subagentType: JUNIOR, workspace: h.test.workspace }))
+        expect(retry.permission).toBe("allow")
+        const record = await h.correlation("tu-retry")
+        expect(record?.admitted).toBe(true)
+        expect(record?.denied).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("marks a post-write deny (resume drift) denied without admitted", async () => {
+      const h = harness()
+      try {
+        await seedEngineerRoot(h, "root-drift")
+        expect(
+          (
+            await h.handle(
+              taskPre({ toolUseID: "tu-drift", subagentType: JUNIOR, workspace: h.test.workspace, resume: "root-drift" }),
+            )
+          ).permission,
+        ).toBe("allow")
+        expectDenyBoth(
+          await h.handle(
+            agentStart({ toolCallID: "tu-drift", subagentType: JUNIOR, workspace: h.test.workspace, model: "claude-sonnet-5-5" }),
+          ),
+        )
+        const record = await h.correlation("tu-drift")
+        expect(record?.denied).toBe(true)
+        expect(record?.admitted).toBeUndefined()
+        expect(record?.resume_agent_id).toBe("root-drift")
+        expect(record?.conversation_id).toBe("root-drift")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("marks a review-guard deny denied without admitted", async () => {
+      const h = harness()
+      try {
+        expect(
+          (
+            await h.handle(
+              taskPre({
+                toolUseID: "tu-guard",
+                subagentType: "janus-agent-code-reviewer-senior",
+                workspace: h.test.workspace,
+                prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-missing]\nReview.",
+              }),
+            )
+          ).permission,
+        ).toBe("allow")
+        const start = await h.handle(
+          agentStart({ toolCallID: "tu-guard", subagentType: "janus-agent-code-reviewer-senior", workspace: h.test.workspace }),
+        )
+        expectDenyBoth(start)
+        const record = await h.correlation("tu-guard")
+        expect(record?.denied).toBe(true)
+        expect(record?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("marks an unadmitted record denied when subagentStart throws", async () => {
+      const h = harness()
+      try {
+        await h.handle(
+          taskPre({
+            toolUseID: "tu-throw",
+            subagentType: "janus-agent-code-reviewer-senior",
+            workspace: h.test.workspace,
+            prompt: "[janus-dispatch: protocol=code_plan_review reviews_job_ids=ce-1]\nReview.",
+            model: "claude-sonnet-5-5",
+          }),
+        )
+        const broken = {
+          read: async () => {
+            throw new Error("journal exploded")
+          },
+        } as unknown as JournalStore
+        const output = await runGrokHookEvent(
+          agentStart({
+            toolCallID: "tu-throw",
+            subagentType: "janus-agent-code-reviewer-senior",
+            workspace: h.test.workspace,
+            model: "claude-sonnet-5-5",
+          }),
+          [],
+          { env: h.test.env, now: () => NOW, journal: broken },
+        )
+        expectDenyBoth(output)
+        const record = await h.correlation("tu-throw")
+        expect(record?.denied).toBe(true)
+        expect(record?.admitted).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("never marks an admitted record denied from the catch path", async () => {
+      const h = harness()
+      try {
+        await runTechLeadChain(h)
+        expect((await h.correlation("tu-tech"))?.admitted).toBe(true)
+        // A real throw before the pre-guard write: loadConfig rejects the broken file.
+        writeFileSync(join(h.test.configDir, "grok-build.jsonc"), "{ not valid json", "utf8")
+        const output = await h.handle(
+          agentStart({ toolCallID: "tu-tech", subagentType: TECH_LEAD_NAME, workspace: h.test.workspace }),
+        )
+        expectDenyBoth(output)
+        expect(output.agent_message ?? "").toContain("internal hook error")
+        const record = await h.correlation("tu-tech")
+        expect(record?.admitted).toBe(true)
+        expect(record?.denied).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+  })
+
+  describe("deferred verification: bound launcher (exactMatches === 1)", () => {
+    const seedDeferredChild = (h: Harness, id: string, type = SENIOR) =>
+      seed(h, id, type, {
+        role: type === SENIOR ? "code-engineer-senior" : "code-engineer-junior",
+        caller: "subagent",
+        caller_deferred: true,
+        admitted: undefined,
+      })
+    const startChild = (h: Harness, id: string, launcherName = TECH_LEAD_NAME, type = SENIOR) =>
+      h.handle(nestedStart(h, { toolCallID: id, subagentType: type, launcherConv: "conv-tl", launcherName }))
+
+    it("admits a launch whose bound launcher is an admitted record of the named role", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-tl", "janus-agent-tech-lead", { role: "tech-lead", conversation_id: "conv-tl", model: "glm-5.3" })
+        await seedDeferredChild(h, "tu-child")
+        expect((await startChild(h, "tu-child")).permission).toBe("allow")
+        const record = await h.correlation("tu-child")
+        expect(record?.admitted).toBe(true)
+        expect(record?.caller).toBe("tech-lead")
+        expect(record?.caller_model).toBe("glm-5.3")
+        expect(record?.caller_deferred).toBeUndefined()
+        expect(record?.denied).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("denies a bound launcher that is foreign, unadmitted, or of a different role", async () => {
+      const cases: ReadonlyArray<{ name: string; launcher: Partial<CorrelationRecord>; launcherName?: string }> = [
+        { name: "foreign", launcher: { kind: "foreign" } },
+        { name: "unadmitted", launcher: { role: "tech-lead", admitted: undefined } },
+        { name: "role mismatch (bound junior, named tech-lead)", launcher: { role: "code-engineer-junior" } },
+        { name: "role mismatch (bound tech-lead, named junior)", launcher: { role: "tech-lead" }, launcherName: "janus-agent-code-engineer-junior" },
+      ]
+      for (const testCase of cases) {
+        const h = harness()
+        try {
+          await seed(h, "tu-tl", "janus-agent-tech-lead", { conversation_id: "conv-tl", ...testCase.launcher })
+          await seedDeferredChild(h, "tu-child")
+          const output = await startChild(h, "tu-child", testCase.launcherName)
+          expectDenyBoth(output)
+          const record = await h.correlation("tu-child")
+          expect(record?.denied).toBe(true)
+          expect(record?.admitted).toBeUndefined()
+        } finally {
+          h.test.cleanup()
+        }
+      }
+    })
+  })
+
+  describe("deferred verification: unbound scan (unbound.length > 1)", () => {
+    const seedChild = (h: Harness, id: string) =>
+      seed(h, id, JUNIOR, {
+        role: "code-engineer-junior",
+        caller: "subagent",
+        caller_deferred: true,
+        admitted: undefined,
+      })
+    const start = (h: Harness, id: string) =>
+      h.handle(nestedStart(h, { toolCallID: id, subagentType: JUNIOR, launcherConv: "conv-tl", launcherName: TECH_LEAD_NAME }))
+
+    it("denies when any unbound record of the launcher role is unadmitted", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-a", "janus-agent-tech-lead", { role: "tech-lead" })
+        await seed(h, "tu-b", "janus-agent-tech-lead", { role: "tech-lead", admitted: undefined })
+        await seedChild(h, "tu-child")
+        expectDenyBoth(await start(h, "tu-child"))
+        expect((await h.correlation("tu-child"))?.denied).toBe(true)
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("admits several admitted candidates with the newest model and binds none of them", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-a", "janus-agent-tech-lead", { role: "tech-lead", created_at: 100, model: "m-old" })
+        await seed(h, "tu-c", "janus-agent-tech-lead", { role: "tech-lead", created_at: 200, model: "m-c" })
+        await seed(h, "tu-b", "janus-agent-tech-lead", { role: "tech-lead", created_at: 200, caller_model: "m-b" })
+        await seedChild(h, "tu-child")
+        expect((await start(h, "tu-child")).permission).toBe("allow")
+        const record = await h.correlation("tu-child")
+        expect(record?.admitted).toBe(true)
+        expect(record?.caller).toBe("tech-lead")
+        // Newest created_at wins; the tie breaks on tool_use_id ascending (tu-b).
+        expect(record?.caller_model).toBe("m-b")
+        for (const id of ["tu-a", "tu-b", "tu-c"]) {
+          expect((await h.correlation(id))?.conversation_id).toBeUndefined()
+        }
+      } finally {
+        h.test.cleanup()
+      }
+    })
+  })
+
+  describe("deferred caller model reaches the review guard", () => {
+    const PLAN = "[janus-dispatch: protocol=code_plan_review stage=plan]\nReview the plan."
+    const coldReview = async (h: Harness, toolUseID: string, conv: string, reviewerModel: string) => {
+      expect(
+        (
+          await h.handle(
+            nestedTask(h, { toolUseID, subagentType: "janus-agent-solution-reviewer", conv, prompt: PLAN }),
+          )
+        ).permission,
+      ).toBe("allow")
+      expect((await h.correlation(toolUseID))?.caller_deferred).toBe(true)
+      return h.handle(
+        agentStart({
+          toolCallID: toolUseID,
+          subagentType: "janus-agent-solution-reviewer",
+          workspace: h.test.workspace,
+          conversationID: conv,
+          parentAgentID: conv,
+          parentAgentName: TECH_LEAD_NAME,
+          model: reviewerModel,
+        }),
+      )
+    }
+
+    it("compares the reviewer with the resolved launcher model, not the configured tech-lead default", async () => {
+      const h = harness({ tech_lead_model: "claude-opus-5-5" })
+      try {
+        // The launcher served glm-5.3; the configured default would be claude-opus-5-5.
+        await seed(h, "tu-tl-1", "janus-agent-tech-lead", { role: "tech-lead", model: "glm-5.3" })
+        const same = await coldReview(h, "tu-rev-same", "conv-1", "glm-5.3")
+        expect(same.permission).toBe("allow")
+        const sameRecord = await h.correlation("tu-rev-same")
+        expect(sameRecord?.admitted).toBe(true)
+        expect(sameRecord?.caller).toBe("tech-lead")
+        expect(sameRecord?.caller_model).toBe("glm-5.3")
+        expect(sameRecord?.review_advisories?.join(" ")).toContain("tech-lead model glm-5.3")
+
+        // A reviewer in the configured default's family is clear of the real launcher model.
+        await seed(h, "tu-tl-2", "janus-agent-tech-lead", { role: "tech-lead", model: "glm-5.3" })
+        const other = await coldReview(h, "tu-rev-other", "conv-2", "claude-opus-5-5-medium")
+        expect(other.permission).toBe("allow")
+        const otherRecord = await h.correlation("tu-rev-other")
+        expect(otherRecord?.admitted).toBe(true)
+        expect(otherRecord?.review_advisories).toBeUndefined()
+      } finally {
+        h.test.cleanup()
+      }
+    })
+  })
+
+  describe("conversation_id binding (C2)", () => {
+    it("binds conversation_id for foreign and janus correlations and rebinds a changed value", async () => {
+      const h = harness()
+      try {
+        await runTechLeadChain(h)
+        await seed(h, "tu-fg", "general-purpose", { kind: "foreign" })
+        expect((await h.handle(insideRead(h, "tu-fg", "conv-fg"))).permission).toBe("allow")
+        expect((await h.correlation("tu-fg"))?.conversation_id).toBe("conv-fg")
+        expect((await h.handle(insideRead(h, "tu-tech", "conv-a"))).permission).toBe("allow")
+        expect((await h.correlation("tu-tech"))?.conversation_id).toBe("conv-a")
+        expect((await h.handle(insideRead(h, "tu-tech", "conv-b"))).permission).toBe("allow")
+        expect((await h.correlation("tu-tech"))?.conversation_id).toBe("conv-b")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("binds before the admission gate so an unadmitted session is still denied", async () => {
+      const h = harness()
+      try {
+        await seed(h, "tu-dead", "janus-agent-tech-lead", { role: "tech-lead", admitted: undefined })
+        const output = await h.handle(insideRead(h, "tu-dead", "conv-dead"))
+        expectDenyBoth(output)
+        expect(output.agent_message).toContain("admission")
+        expect((await h.correlation("tu-dead"))?.conversation_id).toBe("conv-dead")
+      } finally {
+        h.test.cleanup()
+      }
+    })
+
+    it("does not fail the tool call when the binding write fails", async () => {
+      if (process.getuid?.() === 0) return
+      const h = harness()
+      const projectDir = join(h.test.activeRoot, h.test.projectID)
+      try {
+        await runTechLeadChain(h)
+        const entries: string[] = []
+        const options = h.options({ logError: (entry) => entries.push(entry) })
+        chmodSync(projectDir, 0o500)
+        const output = await runGrokHookEvent(insideRead(h, "tu-tech", "conv-tl"), [], options)
+        expect(output.permission).toBe("allow")
+        expect(entries.length).toBeGreaterThan(0)
+        chmodSync(projectDir, 0o700)
+        expect((await h.correlation("tu-tech"))?.conversation_id).toBeUndefined()
+      } finally {
+        try {
+          chmodSync(projectDir, 0o700)
+        } catch {
+          // Best-effort restore before cleanup.
+        }
+        h.test.cleanup()
+      }
+    })
   })
 })

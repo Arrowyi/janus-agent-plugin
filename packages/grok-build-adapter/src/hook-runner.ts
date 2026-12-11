@@ -9,14 +9,27 @@
  *   pinned-model enforcement, resume drift rejection, the review-seat
  *   guard over `journal-grok/`, and a `kind: "janus"` correlation file. The
  *   pre-guard write-back never carries the admission stamp; `admitted: true` is
- *   written only after every deny and throw point above has passed.
+ *   written only after every deny and throw point above has passed. Every deny
+ *   or throw marks an existing unadmitted record `denied: true` (an early deny
+ *   never adds `subagent_id`; a retried launch clears the mark). A launch
+ *   recorded `caller_deferred` (a cold-start nested `Task`) proves its launcher
+ *   here: `parent_agent_name` must be a canonical Janus role and the launcher's
+ *   admitted correlation is found by `conversation_id` (or, while none is
+ *   bound, as the single unbound record of that role, which is then bound);
+ *   the direct-probe allow-list and caller DAG run on the resolved caller.
  *   `--foreign-only` (the unmatched entry) deterministically skips `janus-*`
  *   and records `kind: "foreign"`.
- * - `preToolUse(Task)`: canonical role, explicit caller identity, the
- *   direct-probe allow-list, the caller DAG, the parent's admission stamp, the
- *   anchored line-1 dispatch header (fresh and resume), the advisory
- *   `janus-agent-tech-lead` transcript watermark, and the launch correlation file.
- * - inside-subagent `preToolUse`: `kind: "foreign"` passes untouched;
+ * - `preToolUse(Task)`: canonical role, caller identity, the direct-probe
+ *   allow-list, the caller DAG, the parent's admission stamp, the anchored
+ *   line-1 dispatch header (fresh and resume), the advisory
+ *   `janus-agent-tech-lead` transcript watermark, and the launch correlation
+ *   file. The host omits `parent_tool_call_id` on a nested `Task`, so a launch
+ *   whose `parent_agent_id` differs from its `conversation_id` is nested and
+ *   its parent is the one correlation bound to that `conversation_id`; more
+ *   than one match fails closed, and no match defers the caller check to
+ *   `subagentStart`.
+ * - inside-subagent `preToolUse`: the correlation's `conversation_id` is bound
+ *   best-effort first. `kind: "foreign"` passes untouched;
  *   `kind: "janus"` without the admission stamp denies every tool call (the
  *   host ignores a `subagentStart` deny, so the stamp is the sole admission
  *   evidence); a stamped seat runs `evaluateRoleCapability` through the runtime
@@ -24,7 +37,9 @@
  *   deny on the tool-map error state. A missing correlation denies only while
  *   a live Janus correlation exists (accepted limit, see design C6(4)).
  * - `postToolUse(Task)` + `subagentStop`: double-redundant idempotent
- *   `journal-grok/` persistence keyed by the native `agentId`, the resume
+ *   `journal-grok/` persistence keyed by the native `agentId` (read from an
+ *   object or JSON-string `tool_output`; a resume's `subagentStop` falls back
+ *   to the correlation's `resume_agent_id`), the resume
  *   mtime refresh + continuation spec, a proven-or-refused hold release (a
  *   refused release reaches the caller and keeps every hold), an
  *   `additional_context` receipt with the core-hash skew advisory, correlation
@@ -72,6 +87,7 @@ import { readGrokToolMap, type GrokToolMapState } from "./tool-map.ts"
 import {
   countLiveJanusCorrelations,
   findCorrelationBySubagentId,
+  findCorrelationsByConversationId,
   listCorrelations,
   readCorrelation,
   removeCorrelation,
@@ -242,7 +258,17 @@ function inferEvent(payload: Payload, argv: readonly string[]): GrokHookEvent | 
 
 function extractAgentId(payload: Payload): string | undefined {
   for (const key of ["tool_output", "updated_mcp_tool_output", "tool_response"]) {
-    const candidate = object(payload, key)
+    const raw = payload[key]
+    let candidate: Payload | undefined = object(payload, key)
+    if (candidate === undefined && typeof raw === "string") {
+      // Live Cursor sends the Task result as a JSON-encoded string.
+      try {
+        const parsed: unknown = JSON.parse(raw)
+        if (isRecord(parsed)) candidate = parsed
+      } catch {
+        continue
+      }
+    }
     const agentId = text(candidate, "agentId")
     if (agentId !== undefined) return agentId
   }
@@ -301,6 +327,109 @@ async function recordCorrelation(input: {
 /* ------------------------------------------------------------------------- *
  * subagentStart
  * ------------------------------------------------------------------------- */
+
+type DeferredCallerVerdict =
+  | { readonly ok: true; readonly caller: string; readonly callerModel: string | undefined }
+  | { readonly ok: false; readonly output: GrokHookOutput }
+
+/**
+ * Prove the launcher of a cold-start nested launch. `parent_agent_name` must
+ * name a canonical Janus role; the launcher's own correlation is then found by
+ * `conversation_id` (exactly one, admitted, same role) or, while none is bound
+ * yet, by the single-role unbound admitted scan. Every ambiguous, missing or
+ * unadmitted state denies.
+ */
+async function verifyDeferredCaller(input: {
+  readonly payload: Payload
+  readonly deps: ResolvedDeps
+  readonly activeRoot: string
+  readonly projectID: string
+  readonly toolUseID: string
+  readonly role: DispatchRole
+}): Promise<DeferredCallerVerdict> {
+  const { payload, deps, activeRoot, projectID, toolUseID, role } = input
+  const refuse = (reason: string, guidance: string): DeferredCallerVerdict => ({
+    ok: false,
+    output: deny(reason, guidance),
+  })
+  const parentAgentName = text(payload, "parent_agent_name")
+  const parentConvID = text(payload, "conversation_id") ?? text(payload, "parent_agent_id")
+  const callerRole =
+    parentAgentName !== undefined && isJanusType(parentAgentName) ? canonicalRole(parentAgentName) : undefined
+  if (callerRole === undefined) {
+    return refuse(
+      `the launcher ${parentAgentName ?? "(unnamed)"} is not a canonical Janus role; only a dispatched Janus session may launch ${role} from a subagent`,
+      "return the request to the primary caller",
+    )
+  }
+
+  const all = (await listCorrelations(activeRoot, projectID)).filter((r) => r.tool_use_id !== toolUseID)
+  const exactMatches = parentConvID === undefined ? [] : all.filter((r) => r.conversation_id === parentConvID)
+  let caller: string
+  let callerModel: string | undefined
+  if (exactMatches.length > 1) {
+    return refuse(
+      `ambiguous parent correlation: ${exactMatches.length} records share conversation_id`,
+      "restart the dispatch chain so exactly one launch correlation owns this conversation",
+    )
+  }
+  if (exactMatches.length === 1) {
+    const match = exactMatches[0]!
+    if (match.kind !== "janus" || match.admitted !== true || match.role !== callerRole) {
+      return refuse(
+        `the launcher correlation for ${callerRole} is not an admitted ${callerRole} session; it cannot launch ${role}`,
+        "restart the parent dispatch so the subagentStart guard stamps its admission",
+      )
+    }
+    caller = callerRole
+    callerModel = match.model ?? match.caller_model
+  } else {
+    const unbound = all.filter(
+      (r) => r.kind === "janus" && r.role === callerRole && r.conversation_id === undefined && r.denied !== true,
+    )
+    if (unbound.length === 0) {
+      return refuse(
+        `no live ${callerRole} launch correlation matches the launcher of ${role}`,
+        "return the request to the primary caller",
+      )
+    }
+    if (unbound.some((r) => r.admitted !== true)) {
+      return refuse(
+        `a ${callerRole} launch correlation is not admitted; an unadmitted Janus session cannot launch ${role}`,
+        "restart the parent dispatch so the subagentStart guard stamps its admission",
+      )
+    }
+    const only = unbound.length === 1 ? unbound[0] : undefined
+    if (only !== undefined && parentConvID !== undefined) {
+      // Best-effort back-bind: later launches from this session take the warm path.
+      try {
+        await recordCorrelation({ activeRoot, projectID, record: { ...only, conversation_id: parentConvID } })
+      } catch (error) {
+        try {
+          deps.logError(formatHookErrorEntry({ now: deps.now, event: "subagentStart", error }))
+        } catch {
+          // Best-effort only.
+        }
+      }
+    }
+    const picked = [...unbound].sort(
+      (a, b) => b.created_at - a.created_at || (a.tool_use_id < b.tool_use_id ? -1 : a.tool_use_id > b.tool_use_id ? 1 : 0),
+    )[0]!
+    caller = callerRole
+    callerModel = picked.model ?? picked.caller_model
+  }
+
+  if (isCodeEngineerRole(role) && role !== "code-engineer-junior" && caller !== "tech-lead") {
+    return refuse(
+      `direct ${role} dispatch from ${caller} is restricted to the code-engineer-junior probe seat`,
+      "dispatch code-engineer-junior for a zero-persistent-change probe, or hand persistent coding tasks to tech-lead",
+    )
+  }
+  if (role === "consultant" || role === "tech-lead" || role === "author") {
+    return refuse(`dispatched session cannot dispatch ${role}`, "return the request to the primary caller")
+  }
+  return { ok: true, caller, callerModel }
+}
 
 async function handleSubagentStart(
   ctx: EventContext,
@@ -361,12 +490,25 @@ async function handleSubagentStart(
 
   const existing = await readCorrelation(activeRoot, projectID, toolUseID)
   const models = reportedModels(payload)
-  if (models.all.length === 0) return deny("subagentStart payload reports no model; the pin cannot be verified")
+  // An early deny (before the pre-guard write) marks only a record that already
+  // exists: it never adds a `subagent_id` or an admission stamp.
+  const denyEarly = async (output: GrokHookOutput): Promise<GrokHookOutput> => {
+    if (existing !== undefined) {
+      await recordCorrelation({ activeRoot, projectID, record: { ...existing, denied: true } })
+    }
+    return output
+  }
+  if (models.all.length === 0) {
+    return denyEarly(deny("subagentStart payload reports no model; the pin cannot be verified"))
+  }
   const problem = modelProblems(models.all, resolver)
-  if (problem !== undefined) return deny(problem, "pin a verified Grok Build model and retry")
+  if (problem !== undefined) return denyEarly(deny(problem, "pin a verified Grok Build model and retry"))
 
   const resumeAgentId = existing?.resume_agent_id
-  const record: CorrelationRecord = {
+  const conversationID = existing?.conversation_id ?? resumeAgentId
+  // The literal enumerates its fields and omits `denied`, so a retried launch
+  // clears a previous deny mark.
+  let record: CorrelationRecord = {
     v: 1,
     kind: "janus",
     tool_use_id: toolUseID,
@@ -384,6 +526,14 @@ async function handleSubagentStart(
     ...(existing?.prompt !== undefined ? { prompt: existing.prompt } : {}),
     ...(existing?.transcript_path !== undefined ? { transcript_path: existing.transcript_path } : {}),
     ...(existing?.core_hash !== undefined ? { core_hash: existing.core_hash } : {}),
+    ...(conversationID !== undefined ? { conversation_id: conversationID } : {}),
+    ...(existing?.caller_deferred === true ? { caller_deferred: true as const } : {}),
+  }
+  // Every deny after the pre-guard write marks the record `denied` (never
+  // `admitted`), so it cannot poison a later cold-start parent scan.
+  const denyMarked = async (output: GrokHookOutput): Promise<GrokHookOutput> => {
+    await recordCorrelation({ activeRoot, projectID, record: { ...record, denied: true } })
+    return output
   }
 
   // Configured-model pin (fresh launches only; a resume inherits the root's
@@ -416,9 +566,11 @@ async function handleSubagentStart(
         }
       }
       if (fileExists && exported !== expectedModel) {
-        return deny(
-          `${role} agent file exports model ${exported === undefined ? "(none)" : `"${exported}"`} but the configured model is "${expectedModel}"; the session served ${models.all.join(", ")}`,
-          "run janus-grok sync to re-export the agent files, then relaunch",
+        return denyMarked(
+          deny(
+            `${role} agent file exports model ${exported === undefined ? "(none)" : `"${exported}"`} but the configured model is "${expectedModel}"; the session served ${models.all.join(", ")}`,
+            "run janus-grok sync to re-export the agent files, then relaunch",
+          ),
         )
       }
       modelPinAdvisory = formatModelPinAdvisory({
@@ -435,23 +587,27 @@ async function handleSubagentStart(
   if (resumeAgentId !== undefined) {
     const original = await readJobSpec(deps.journal, { jobID: resumeAgentId, directory })
     if (original.error !== undefined) {
-      return deny(`cannot read the original job ${resumeAgentId} of this resume: ${original.error}`)
+      return denyMarked(deny(`cannot read the original job ${resumeAgentId} of this resume: ${original.error}`))
     }
     if (original.spec === undefined) {
-      return deny(
-        `cannot verify resume model continuity: no journal-grok JobSpec for agentId ${resumeAgentId}`,
-        "relaunch the role fresh instead of resuming an unrecorded session",
+      return denyMarked(
+        deny(
+          `cannot verify resume model continuity: no journal-grok JobSpec for agentId ${resumeAgentId}`,
+          "relaunch the role fresh instead of resuming an unrecorded session",
+        ),
       )
     }
     const originalModel = original.spec.model_chain[0]
     const currentModel = models.authoritative
     if (originalModel === null || originalModel === undefined || currentModel === undefined) {
-      return deny(`cannot verify resume model continuity for agentId ${resumeAgentId} (a model is unpinned)`)
+      return denyMarked(deny(`cannot verify resume model continuity for agentId ${resumeAgentId} (a model is unpinned)`))
     }
     if (normalizeModelKey(originalModel) !== normalizeModelKey(currentModel)) {
-      return deny(
-        `resume model drift: agentId ${resumeAgentId} was launched on "${originalModel}" but resumes on "${currentModel}"`,
-        "resume with the original model, or relaunch the role fresh",
+      return denyMarked(
+        deny(
+          `resume model drift: agentId ${resumeAgentId} was launched on "${originalModel}" but resumes on "${currentModel}"`,
+          "resume with the original model, or relaunch the role fresh",
+        ),
       )
     }
   }
@@ -463,10 +619,28 @@ async function handleSubagentStart(
 
   const header = existing?.dispatch
   if (isReviewSeat(role) && header === undefined) {
-    return deny(
-      `${role} launch has no recorded dispatch header; the review contract cannot be verified`,
-      "the launch correlation must be written by preToolUse(Task) before subagentStart",
+    return denyMarked(
+      deny(
+        `${role} launch has no recorded dispatch header; the review contract cannot be verified`,
+        "the launch correlation must be written by preToolUse(Task) before subagentStart",
+      ),
     )
+  }
+
+  // Deferred caller verification: a cold-start nested launch recorded no
+  // resolved caller, so the launcher's identity is proven here from the
+  // `subagentStart` payload and the live correlations.
+  let callerReference = existing?.caller_model
+  if (existing?.caller_deferred === true) {
+    const verified = await verifyDeferredCaller({ payload, deps, activeRoot, projectID, toolUseID, role })
+    if (!verified.ok) return denyMarked(verified.output)
+    const { caller_deferred: _resolved, ...rest } = record
+    record = {
+      ...rest,
+      caller: verified.caller,
+      ...(verified.callerModel !== undefined ? { caller_model: verified.callerModel } : {}),
+    }
+    callerReference = verified.callerModel
   }
   const guard = await enforceDispatchReviewGuard(
     deps.journal,
@@ -485,11 +659,13 @@ async function handleSubagentStart(
       // still wins. With none, the guard compares solution-reviewer against the
       // Grok-resolved tech-lead or architect pin; code-reviewer and
       // author-reviewer compare the reviewed job and do not need a caller model.
-      ...(existing?.caller_model !== undefined ? { referenceAuthorModel: existing.caller_model } : {}),
-      requireExplicitAuthorModel: existing?.caller_model !== undefined,
+      ...(callerReference !== undefined ? { referenceAuthorModel: callerReference } : {}),
+      requireExplicitAuthorModel: callerReference !== undefined,
     },
   )
-  if (!guard.ok) return deny(guard.message, "adjust the reviewer/author model or the dispatch header and retry")
+  if (!guard.ok) {
+    return denyMarked(deny(guard.message, "adjust the reviewer/author model or the dispatch header and retry"))
+  }
   // Admission: every deny and throw point above has passed, so the session may
   // use tools. This second write is the sole admission evidence — a session the
   // host still runs after a denied launch stays unstamped and tool-dead. Same
@@ -570,6 +746,17 @@ function checkTaskModel(
   return undefined
 }
 
+/**
+ * A `preToolUse(Task)` issued from inside a subagent carries a `parent_agent_id`
+ * that differs from the caller's own `conversation_id`; depth-0 calls carry
+ * neither. Used where `parent_tool_call_id` is absent (the host omits it on a
+ * nested `Task`).
+ */
+function isNestedTaskPayload(payload: Payload): boolean {
+  const parentAgentID = text(payload, "parent_agent_id")
+  return parentAgentID !== undefined && parentAgentID !== text(payload, "conversation_id")
+}
+
 async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<GrokHookOutput> {
   const payload = ctx.payload
   if (payload === undefined) throw new Error("Task payload missing")
@@ -588,16 +775,39 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   // failure on this path must still end allow (the exception face).
   if (foreignChild) ctx.kind = "foreign"
 
+  // Host `preToolUse(Task)` inside a subagent omits `parent_tool_call_id`, so a
+  // nested launch is also recognised by a `parent_agent_id` that differs from
+  // the caller's own `conversation_id`. Any internal throw on it fails closed.
+  const isNestedTask = ctx.insideSubagent || isNestedTaskPayload(payload)
+  if (isNestedTask) ctx.insideSubagent = true
+
+  // Parent resolution: (1) the launch correlation named by `parent_tool_call_id`;
+  // (2) a nested launch without it resolves the caller by its own
+  // `conversation_id` (bound by an earlier inside-subagent tool call). More than
+  // one match is ambiguous and never guessed.
+  const parentToolCallID = text(payload, "parent_tool_call_id")
+  const callerConversationID = text(payload, "conversation_id")
+  let parent: CorrelationRecord | undefined
+  let ambiguousParents: CorrelationRecord[] = []
+  if (parentToolCallID !== undefined) {
+    parent = await readCorrelation(activeRoot, projectID, parentToolCallID)
+  } else if (isNestedTask && callerConversationID !== undefined) {
+    const matches = await findCorrelationsByConversationId(activeRoot, projectID, callerConversationID)
+    if (matches.length === 1) parent = matches[0]
+    else if (matches.length > 1) ambiguousParents = matches
+  }
+
   // Admission gate: an unadmitted Janus parent is tool-dead, so it must not
   // route work through ANY child — janus or foreign.
-  const parentToolCallID = text(payload, "parent_tool_call_id")
-  const parent =
-    ctx.insideSubagent && parentToolCallID !== undefined
-      ? await readCorrelation(activeRoot, projectID, parentToolCallID)
-      : undefined
   if (parent !== undefined && parent.kind === "janus" && parent.admitted !== true) {
     return deny(
       `the parent ${parent.subagent_type} session is not admitted; an unadmitted Janus session cannot launch ${subagentType}`,
+      "restart the parent dispatch so the subagentStart guard stamps its admission",
+    )
+  }
+  if (foreignChild && ambiguousParents.some((match) => match.kind === "janus" && match.admitted !== true)) {
+    return deny(
+      `ambiguous parent correlation: ${ambiguousParents.length} records share conversation_id and one is an unadmitted Janus session; it cannot launch ${subagentType}`,
       "restart the parent dispatch so the subagentStart guard stamps its admission",
     )
   }
@@ -631,26 +841,40 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   }
 
   // Caller identity: an inside-subagent launch reads the parent correlation;
-  // a main-chat launch is the depth-0 user.
+  // a main-chat launch is the depth-0 user. A nested launch with no parent
+  // record yet (cold start) defers the identity check to subagentStart.
   let caller = "depth-0-user"
   let callerModel = text(payload, "model")
-  if (ctx.insideSubagent) {
-    if (parentToolCallID === undefined) return deny("subagent Task call carries no parent_tool_call_id")
-    if (parent === undefined) {
+  let callerDeferred = false
+  if (isNestedTask) {
+    if (ambiguousParents.length > 0) {
+      return deny(
+        `ambiguous parent correlation: ${ambiguousParents.length} records share conversation_id`,
+        "restart the dispatch chain so exactly one launch correlation owns this conversation",
+      )
+    }
+    if (parent === undefined && parentToolCallID !== undefined) {
       return deny(
         "uncorrelated subagent dispatch: the parent Task correlation file is missing",
         "the parent launch must be recorded by preToolUse(Task); return the task to the primary caller",
       )
     }
-    if (parent.kind !== "janus") {
-      return deny("a foreign Cursor subagent cannot dispatch a janus-* role")
+    if (parent === undefined) {
+      caller = "subagent"
+      callerModel = undefined
+      callerDeferred = true
+    } else {
+      if (parent.kind !== "janus") {
+        return deny("a foreign Cursor subagent cannot dispatch a janus-* role")
+      }
+      caller = parent.role ?? "unknown"
+      callerModel = parent.model ?? parent.caller_model
     }
-    caller = parent.role ?? "unknown"
-    callerModel = parent.model ?? parent.caller_model
   }
 
   // Direct-probe allow-list: only the tech-lead may dispatch senior coding work.
-  if (isCodeEngineerRole(role) && role !== "code-engineer-junior" && caller !== "tech-lead") {
+  // A deferred caller is verified (and this guard re-run) in subagentStart.
+  if (!callerDeferred && isCodeEngineerRole(role) && role !== "code-engineer-junior" && caller !== "tech-lead") {
     return deny(
       `direct ${role} dispatch from ${caller} is restricted to the code-engineer-junior probe seat`,
       "dispatch code-engineer-junior for a zero-persistent-change probe, or hand persistent coding tasks to tech-lead",
@@ -723,7 +947,8 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
       role,
       caller,
       ...(callerModel !== undefined ? { caller_model: callerModel } : {}),
-      ...(text(toolInput, "resume") !== undefined ? { resume_agent_id: text(toolInput, "resume") } : {}),
+      ...(callerDeferred ? { caller_deferred: true as const } : {}),
+      ...(resumeAgentID !== undefined ? { conversation_id: resumeAgentID, resume_agent_id: resumeAgentID } : {}),
       ...(header.header !== undefined ? { dispatch: header.header } : {}),
       ...(text(toolInput, "prompt") !== undefined ? { prompt: text(toolInput, "prompt") } : {}),
       ...(typeof payload.transcript_path === "string" || payload.transcript_path === null
@@ -761,11 +986,27 @@ async function handleInsideSubagentTool(
     }
     return allow()
   }
-  if (correlation.kind === "foreign") {
-    ctx.kind = "foreign"
-    return allow()
+  ctx.kind = correlation.kind === "foreign" ? "foreign" : "janus"
+  // Best-effort `conversation_id` binding: it lets a later nested `Task` (which
+  // carries no `parent_tool_call_id`) find this launch. It must never fail a
+  // tool call nor mask an admission denial below.
+  const callerConversationID = text(payload, "conversation_id")
+  if (callerConversationID !== undefined && correlation.conversation_id !== callerConversationID) {
+    try {
+      await recordCorrelation({
+        activeRoot,
+        projectID,
+        record: { ...correlation, conversation_id: callerConversationID },
+      })
+    } catch (error) {
+      try {
+        deps.logError(formatHookErrorEntry({ now: deps.now, event: ctx.event, error }))
+      } catch {
+        // Best-effort only.
+      }
+    }
   }
-  ctx.kind = "janus"
+  if (correlation.kind === "foreign") return allow()
   const role = correlation.role
   if (role === undefined) return deny("the Janus launch correlation carries no canonical role")
   // The host ignores a subagentStart deny, so the stamp is the sole admission
@@ -1116,8 +1357,8 @@ async function handleSubagentStop(ctx: EventContext, deps: ResolvedDeps): Promis
     ctx.kind = "janus"
     if (correlation === undefined) {
       // No admitted launch evidence: never persist a completion for it. This is
-      // the pin-denied shape — subagentStart denied before the write-back, so
-      // the record carries no subagent_id and this payload has no tool_use_id.
+      // the pin-denied shape — an early pin deny leaves the record without a
+      // subagent_id, and this payload carries no tool_use_id to find it by.
       advisory =
         "[janus-admission] no launch correlation matches this session; the completion was not recorded in journal-grok/"
     } else if (correlation.admitted !== true) {
@@ -1125,7 +1366,8 @@ async function handleSubagentStop(ctx: EventContext, deps: ResolvedDeps): Promis
         "[janus-admission] the launch correlation is not admitted; the completion was not recorded in journal-grok/"
     } else {
       const role = correlation.role
-      const agentID = text(payload, "child_conversation_id")
+      // `resume` launches omit child_conversation_id; the correlation's resume id is the same agent.
+      const agentID = text(payload, "child_conversation_id") ?? correlation.resume_agent_id
       if (role !== undefined && agentID !== undefined) {
         persistAttempted = true
         const completion = await persistCompletion({
@@ -1165,7 +1407,7 @@ async function handleSubagentStop(ctx: EventContext, deps: ResolvedDeps): Promis
         // rescue the completion from the Task payload.
         advisory =
           "[janus-journal] WARNING: completion not recorded (" +
-          (role === undefined ? "the correlation carries no canonical role" : "the payload carries no child_conversation_id") +
+          (role === undefined ? "the correlation carries no canonical role" : "the payload carries no child_conversation_id and the correlation carries no resume_agent_id") +
           "); the admitted launch correlation is kept so postToolUse can record it"
       }
     }
@@ -1274,18 +1516,44 @@ export async function runGrokHookEvent(
         `unrecognized hook event "${text(payload, "hook_event_name") ?? "missing"}"; expected one of: ${HOOK_EVENTS.join(", ")}`,
       )
     }
-    ctx.insideSubagent = text(payload, "parent_tool_call_id") !== undefined
+    ctx.insideSubagent =
+      text(payload, "parent_tool_call_id") !== undefined ||
+      (ctx.event === "preToolUse" && text(payload, "tool_name") === "Task" && isNestedTaskPayload(payload))
     ctx.subagentEvent = ctx.event === "subagentStart" || ctx.event === "subagentStop"
     ctx.kind = preclassifyKind(payload, ctx.event)
     deps = resolveDeps(options)
     return await dispatch(ctx, argv, deps)
   } catch (error) {
+    let resolved: ResolvedDeps | undefined
     try {
-      const resolved = deps ?? resolveDeps(options)
+      resolved = deps ?? resolveDeps(options)
       const entry = formatHookErrorEntry({ now: resolved.now, event: ctx.event, error })
       resolved.logError(entry)
     } catch {
       // The error log is best-effort and must never mask the decision.
+    }
+    // A thrown Janus subagentStart is a deny: mark an unadmitted record so it
+    // never poisons a later cold-start parent scan. Best-effort and log-only.
+    if (ctx.event === "subagentStart" && ctx.kind === "janus" && ctx.payload !== undefined && !argv.includes("--foreign-only")) {
+      try {
+        const marking = resolved ?? resolveDeps(options)
+        const toolUseID = text(ctx.payload, "tool_call_id") ?? text(ctx.payload, "subagent_id")
+        if (toolUseID !== undefined) {
+          const projectID = computeProjectId(workspaceDirectory(ctx.payload))
+          const activeRoot = resolveGrokActiveRoot(marking.env)
+          const existing = await readCorrelation(activeRoot, projectID, toolUseID)
+          if (existing !== undefined && existing.admitted !== true && existing.denied !== true) {
+            await recordCorrelation({ activeRoot, projectID, record: { ...existing, denied: true } })
+          }
+        }
+      } catch (markError) {
+        try {
+          const marking = resolved ?? resolveDeps(options)
+          marking.logError(formatHookErrorEntry({ now: marking.now, event: ctx.event, error: markError }))
+        } catch {
+          // Best-effort only.
+        }
+      }
     }
     return exceptionOutcome(ctx, error)
   }

@@ -3,8 +3,9 @@
  *
  * The Grok Build adapter has no host session id, so the native `agentId` UUID
  * is the canonical job id: `postToolUse(Task)` returns it and `subagentStop`
- * confirms it as `child_conversation_id` (Stage-0 verified, and identical on
- * `resume`). Persistence is double-redundant and idempotent — `subagentStop`
+ * confirms it as `child_conversation_id` on a fresh launch (`subagentStop`
+ * omits it on `resume`, where the hook runner falls back to the correlation's
+ * `resume_agent_id`, the same agentId). Persistence is double-redundant and idempotent — `subagentStop`
  * and `postToolUse` both write, and whichever runs second is a no-op:
  *
  * - a FRESH launch writes the authoritative `JobSpec` at `<agentId>.jsonl`;

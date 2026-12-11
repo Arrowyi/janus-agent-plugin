@@ -51,6 +51,43 @@ describe("matchConfiguredModel", () => {
     expect(matchConfiguredModel("claude-sonnet-5-5[1m,effort=high]", "claude-sonnet-5-5-high")).toEqual(ok)
   })
 
+  it("reads reasoning_effort and reasoning as effort keys on both sides", () => {
+    for (const key of ["reasoning_effort", "reasoning"]) {
+      for (const actual of ["m-high", "m[effort=high]", "m[reasoning=high]", "m[reasoning_effort=high]"]) {
+        expect(matchConfiguredModel(`m[${key}=high]`, actual)).toEqual(ok)
+      }
+      expect(matchConfiguredModel("m[effort=high]", `m[${key}=high]`)).toEqual(ok)
+      expect(matchConfiguredModel("m-high", `m[${key}=high]`)).toEqual(ok)
+    }
+  })
+
+  it("reads effort keys case-insensitively and trimmed", () => {
+    expect(matchConfiguredModel("m[ Reasoning_Effort = HIGH ]", "m-high")).toEqual(ok)
+    expect(matchConfiguredModel("m[REASONING=Max]", "m-max")).toEqual(ok)
+    expect(matchConfiguredModel("m[REASONING=Max]", "m[ Reasoning_Effort = MAX ]")).toEqual(ok)
+  })
+
+  it("combines effort keys with fast and non-constraint tags", () => {
+    expect(matchConfiguredModel("grok-4.7[reasoning_effort=high,fast=false]", "grok-4.7-high")).toEqual(ok)
+    expect(matchConfiguredModel("grok-4.7[reasoning_effort=high,fast=true]", "grok-4.7-high-fast")).toEqual(ok)
+    expect(matchConfiguredModel("kimi-k3[reasoning=max,context=256k]", "kimi-k3-max")).toEqual(ok)
+    expect(matchConfiguredModel("claude-sonnet-5-5[reasoning_effort=medium]", "claude-sonnet-5-5-medium")).toEqual(ok)
+  })
+
+  it("reports mismatches for reasoning_effort and reasoning", () => {
+    expect(matchConfiguredModel("m[reasoning_effort=high]", "m[reasoning=low]")).toEqual(bad("effort_mismatch"))
+    expect(matchConfiguredModel("m[reasoning=high]", "m")).toEqual(bad("effort_mismatch"))
+    expect(matchConfiguredModel("m[reasoning_effort=high]", "m")).toEqual(bad("effort_mismatch"))
+    expect(matchConfiguredModel("m[reasoning_effort=high,fast=false]", "m-high-fast")).toEqual(bad("fast_mismatch"))
+    expect(matchConfiguredModel("m[reasoning=high]", "other[reasoning=high]")).toEqual(bad("base_mismatch"))
+  })
+
+  it("ignores an invalid effort value under any key", () => {
+    expect(matchConfiguredModel("m[reasoning=ultra]", "m")).toEqual(ok)
+    expect(matchConfiguredModel("m[reasoning=ultra]", "m-low")).toEqual(ok)
+    expect(matchConfiguredModel("m[reasoning_effort=ultra]", "m-high")).toEqual(ok)
+  })
+
   it("strips slug qualifiers in order: -fast, effort, -thinking", () => {
     expect(matchConfiguredModel("m[effort=xhigh,fast=true]", "m-thinking-xhigh-fast")).toEqual(ok)
     expect(matchConfiguredModel("m", "m-thinking")).toEqual(ok)

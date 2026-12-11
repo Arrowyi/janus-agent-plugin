@@ -119,6 +119,9 @@ export type ModelPinMatch =
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"] as const
 type Effort = (typeof EFFORTS)[number]
 
+/** The bracket keys that declare an effort. */
+const BRACKET_EFFORT_KEYS: readonly string[] = ["effort", "reasoning_effort", "reasoning"]
+
 const BRACKET_GROUP = /\[([^\]]*)\]/g
 
 // Mirrors the allowlisted routing suffixes `normalizeModelKey` strips; they must
@@ -143,7 +146,7 @@ function parseModel(raw: string): ParsedModel {
       if (eq < 0) continue
       const key = part.slice(0, eq).trim().toLowerCase()
       const value = part.slice(eq + 1).trim().toLowerCase()
-      if (key === "effort" && (EFFORTS as readonly string[]).includes(value)) bracketEffort = value as Effort
+      if (BRACKET_EFFORT_KEYS.includes(key) && (EFFORTS as readonly string[]).includes(value)) bracketEffort = value as Effort
       else if (key === "fast" && (value === "true" || value === "false")) bracketFast = value === "true"
     }
   }
@@ -181,7 +184,8 @@ function parseModel(raw: string): ParsedModel {
  * equal after stripping provider prefix, routing suffixes, bracket constraints
  * and trailing `-fast` / effort / `-thinking` slug qualifiers (model-tier
  * tokens such as `-flash` or `-neon` stay part of the base). A declared
- * `effort` must be served exactly; `fast` is compared with an absent value
+ * effort, written as a slug qualifier or a bracket key `effort`,
+ * `reasoning_effort`, or `reasoning`, must be served exactly; `fast` is compared with an absent value
  * meaning false on both sides. `model_aliases` are never consulted.
  */
 export function matchConfiguredModel(expected: string, actual: string): ModelPinMatch {

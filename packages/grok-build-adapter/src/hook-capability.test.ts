@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterAll, describe, expect, it } from "bun:test"
@@ -8,6 +9,7 @@ import { evaluateRoleCapability } from "@janus-agent/agent-runtime"
 import { GrokBuildConfigSchema } from "./config.ts"
 import {
   grokHookCapabilityCtx,
+  grokHostReadOnlyExceptions,
   grokPrivilegedPaths,
   guardGrokToolCall,
   toRuntimePluginConfig,
@@ -132,5 +134,263 @@ describe("Grok privileged-path capability context", () => {
     expect(
       evaluateGrokToolCapability(map, "code-engineer-junior", "Read", { file_path: privilegePaths.config }, ctx).effect,
     ).toBe("deny")
+  })
+})
+
+describe("Grok ~/.cursor read-only spill exceptions", () => {
+  const test = createHookTestEnv()
+  afterAll(() => test.cleanup())
+  const config = GrokBuildConfigSchema.parse({})
+  const slug = "Users-me-repos-janus"
+  const otherSlug = "Users-me-repos-other"
+  const transcriptPath = join(test.cursorDir, "projects", slug, "agent-transcripts", "conv", "conv.jsonl")
+  const projectDir = join(test.cursorDir, "projects", slug)
+  const PRIMARIES = ["janus", "architect", "consultant", "author"] as const
+  const NON_PRIMARIES = ["code-engineer-senior", "code-engineer-junior", "tech-lead", "common-explorer"] as const
+
+  const call = (
+    role: Parameters<typeof grokPrivilegedPaths>[1],
+    toolName: string,
+    filePath: string,
+    transcript: string | null = transcriptPath,
+  ) => {
+    const result = guardGrokToolCall({
+      mapState: { status: "absent", path: undefined },
+      role,
+      toolName,
+      toolInput: { file_path: filePath },
+      ctx: grokHookCapabilityCtx(test.env, {
+        config,
+        directory: test.workspace,
+        role,
+        transcriptPath: transcript ?? undefined,
+      }),
+    })
+    if (!result.ok) throw new Error(result.reason)
+    return result.evaluation.effect
+  }
+
+  it("gives primary seats zero exception rules", () => {
+    for (const role of PRIMARIES) {
+      expect(grokHostReadOnlyExceptions(test.env, role, { directory: test.workspace, transcriptPath })).toEqual([])
+      const ctx = grokHookCapabilityCtx(test.env, { config, directory: test.workspace, role, transcriptPath })
+      expect(ctx.hostReadOnlyExceptions).toBeUndefined()
+    }
+  })
+
+  it("scopes a non-primary seat to the current project's agent-tools and terminals", () => {
+    for (const role of NON_PRIMARIES) {
+      expect(grokHostReadOnlyExceptions(test.env, role, { directory: test.workspace, transcriptPath })).toEqual([
+        `${projectDir}/agent-tools/**`,
+        `${projectDir}/terminals/**`,
+      ])
+    }
+  })
+
+  it("lets a non-primary seat read spilled output but never write it", () => {
+    for (const role of NON_PRIMARIES) {
+      expect(call(role, "Read", join(projectDir, "agent-tools", "out.txt"))).toBe("allow")
+      expect(call(role, "Read", join(projectDir, "terminals", "1.txt"))).toBe("allow")
+      for (const tool of ["Write", "Edit", "Delete"]) {
+        expect(call(role, tool, join(projectDir, "agent-tools", "out.txt"))).toBe("deny")
+      }
+    }
+  })
+
+  it("keeps every other ~/.cursor path denied for a non-primary seat", () => {
+    for (const role of NON_PRIMARIES) {
+      expect(call(role, "Read", join(test.cursorDir, "projects", otherSlug, "agent-tools", "out.txt"))).toBe("deny")
+      expect(call(role, "Read", join(projectDir, "agent-transcripts", "x.jsonl"))).toBe("deny")
+      expect(call(role, "Read", join(test.cursorDir, "hooks.json"))).toBe("deny")
+      expect(call(role, "Read", join(projectDir, "agent-tools-sibling", "out.txt"))).toBe("deny")
+    }
+  })
+
+  it("derives the slug from a multi-root .code-workspace transcript", () => {
+    const workspaceSlug = "Users-me-ws-team-code-workspace"
+    const multiRoot = join(test.cursorDir, "projects", workspaceSlug, "agent-transcripts", "c", "c.jsonl")
+    expect(call("code-engineer-senior", "Read", join(test.cursorDir, "projects", workspaceSlug, "agent-tools", "o.txt"), multiRoot)).toBe(
+      "allow",
+    )
+    expect(call("code-engineer-senior", "Read", join(projectDir, "agent-tools", "o.txt"), multiRoot)).toBe("deny")
+  })
+
+  it("falls back to the workspace-derived slug without a usable transcript path", () => {
+    const derived = test.workspace.replace(/^\/+/, "").replace(/[^A-Za-z0-9_-]/g, "-")
+    const expected = [
+      `${join(test.cursorDir, "projects", derived)}/agent-tools/**`,
+      `${join(test.cursorDir, "projects", derived)}/terminals/**`,
+    ]
+    for (const transcript of [
+      undefined,
+      "/elsewhere/projects/x/agent-transcripts/a.jsonl",
+      join(test.cursorDir, "projects", "*", "agent-transcripts", "a.jsonl"),
+      join(test.cursorDir, "projects", slug),
+    ]) {
+      expect(
+        grokHostReadOnlyExceptions(test.env, "code-engineer-senior", { directory: test.workspace, transcriptPath: transcript }),
+      ).toEqual(expected)
+    }
+    expect(call("code-engineer-senior", "Read", join(test.cursorDir, "projects", derived, "agent-tools", "o.txt"), null)).toBe(
+      "allow",
+    )
+  })
+
+  it("drops a hole that would overlap a journal or config root", () => {
+    const overlapping = { ...test.env, XDG_STATE_HOME: join(projectDir, "agent-tools", "state") }
+    expect(
+      grokHostReadOnlyExceptions(overlapping, "code-engineer-senior", { directory: test.workspace, transcriptPath }),
+    ).toEqual([`${projectDir}/terminals/**`])
+    const configInside = { ...test.env, XDG_CONFIG_HOME: join(projectDir, "terminals") }
+    expect(
+      grokHostReadOnlyExceptions(configInside, "code-engineer-senior", { directory: test.workspace, transcriptPath }),
+    ).toEqual([`${projectDir}/agent-tools/**`])
+  })
+
+  it("drops every hole when a protected root cannot be resolved (fail-closed overlap)", () => {
+    const loopDir = join(test.root, "loops")
+    mkdirSync(loopDir, { recursive: true })
+    symlinkSync("loop-b", join(loopDir, "loop-a"))
+    symlinkSync("loop-a", join(loopDir, "loop-b"))
+    for (const key of ["XDG_STATE_HOME", "XDG_CONFIG_HOME"] as const) {
+      const unresolvable = { ...test.env, [key]: join(loopDir, "loop-a", "home") }
+      expect(
+        grokHostReadOnlyExceptions(unresolvable, "code-engineer-senior", { directory: test.workspace, transcriptPath }),
+      ).toEqual([])
+    }
+  })
+
+  it("enforces external_directory through the guard: /etc/hosts denied, design.md readable", () => {
+    const designDoc = join(test.root, "data", "janus-agent", "design", test.projectID, "d1", "design.md")
+    for (const role of ["code-engineer-senior", "code-engineer-junior"] as const) {
+      expect(call(role, "Read", "/etc/hosts")).toBe("deny")
+      expect(call(role, "Read", designDoc)).toBe("allow")
+      expect(call(role, "Write", designDoc)).toBe("deny")
+      expect(call(role, "Read", join(test.workspace, "src", "a.ts"))).toBe("allow")
+    }
+  })
+})
+
+describe("Grok live-aligned tool map (Grep, WebSearch, MCP:, Shell.cwd)", () => {
+  const test = createHookTestEnv()
+  afterAll(() => test.cleanup())
+  const config = GrokBuildConfigSchema.parse({})
+  const mapState = { status: "absent", path: undefined } as const
+  const guard = (
+    role: Parameters<typeof grokPrivilegedPaths>[1],
+    toolName: string,
+    toolInput: Record<string, unknown>,
+    mcpServerName?: string,
+  ) => {
+    const result = guardGrokToolCall({
+      mapState,
+      role,
+      toolName,
+      toolInput,
+      mcpServerName,
+      ctx: grokHookCapabilityCtx(test.env, { config, directory: test.workspace, role }),
+    })
+    if (!result.ok) throw new Error(result.reason)
+    return result.evaluation
+  }
+  const journal = join(test.stateRoot, "journal-grok", test.projectID, "agent.jsonl")
+
+  it("Grep: an absent path searches the workspace; a present path is evaluated", () => {
+    for (const role of ["common-explorer", "code-engineer-junior"] as const) {
+      expect(guard(role, "Grep", { pattern: "x" }).effect).toBe("allow")
+      expect(guard(role, "Grep", { pattern: "x", file_path: undefined }).effect).toBe("allow")
+      expect(guard(role, "Grep", { file_path: join(test.workspace, "src") }).effect).toBe("allow")
+      expect(guard(role, "Grep", { file_path: "/etc/hosts" }).effect).toBe("deny")
+      expect(guard(role, "Grep", { file_path: journal }).effect).toBe("deny")
+      expect(guard(role, "Grep", { file_path: 42 }).effect).toBe("deny")
+      expect(guard(role, "Grep", { file_path: "" }).effect).toBe("deny")
+      expect(guard(role, "Grep", { file_path: null }).effect).toBe("deny")
+    }
+  })
+
+  it("keeps an unmapped Glob fail-closed on read-only and scoped profiles", () => {
+    expect(guard("common-explorer", "Glob", { glob_pattern: "*.ts" }).effect).toBe("deny")
+    expect(guard("author-writer-junior", "Glob", { glob_pattern: "*.ts" }).effect).toBe("deny")
+  })
+
+  it("WebSearch needs no query field and resolves through the websearch action", () => {
+    const ev = guard("common-explorer", "WebSearch", { search_term: "bun", explanation: "why" })
+    expect(ev.effect).toBe("allow")
+    expect(ev.reason).toContain("websearch")
+  })
+
+  it("qualifies MCP: names with mcp_server_name", () => {
+    const input = { query: "x" }
+    expect(guard("code-engineer-junior", "MCP:memory_recall", input, "janus-memory").effect).toBe("deny")
+    expect(guard("tech-lead", "MCP:memory_recall", input, "janus-memory").effect).toBe("allow")
+    expect(guard("tech-lead", "MCP:memory_recall", input, "user-janus-memory").effect).toBe("allow")
+    expect(guard("common-explorer", "MCP:foo", input, "other-server").effect).toBe("deny")
+    expect(guard("common-explorer", "MCP:memory_recall", input).effect).toBe("deny")
+  })
+
+  it("guards Shell.cwd before the command", () => {
+    const role = "code-engineer-junior"
+    const tmpCwd = join(tmpdir(), "opencode", "m3")
+    expect(guard(role, "Shell", { command: "ls", cwd: join(test.cursorDir, "agents") }).effect).toBe("deny")
+    expect(guard(role, "Shell", { command: "ls", cwd: join(test.stateRoot, "journal-grok", test.projectID) }).effect).toBe("deny")
+    expect(guard(role, "Shell", { command: "ls", cwd: tmpCwd }).effect).toBe("allow")
+    expect(guard(role, "Shell", { command: "ls", cwd: test.workspace }).effect).toBe("allow")
+    expect(guard(role, "Shell", { command: "ls", cwd: 5 }).effect).toBe("deny")
+    expect(guard(role, "Shell", { command: "ls", cwd: "" }).effect).toBe("deny")
+    expect(guard(role, "Shell", { command: "ls" }).effect).toBe("allow")
+  })
+})
+
+describe("Grok Shell guard: compound commands and the shared-tmpdir rm -rf exemption", () => {
+  const test = createHookTestEnv()
+  afterAll(() => test.cleanup())
+  const config = GrokBuildConfigSchema.parse({})
+  const tmp = mkdtempSync(join(tmpdir(), "grok-rm-"))
+  afterAll(() => rmSync(tmp, { recursive: true, force: true }))
+  const env = { ...test.env, TMPDIR: tmp }
+  const shell = (role: Parameters<typeof grokPrivilegedPaths>[1], command: string) => {
+    const result = guardGrokToolCall({
+      mapState: { status: "absent", path: undefined },
+      role,
+      toolName: "Shell",
+      toolInput: { command },
+      ctx: grokHookCapabilityCtx(env, { config, directory: test.workspace, role }),
+    })
+    if (!result.ok) throw new Error(result.reason)
+    return result.evaluation.effect
+  }
+
+  it("denies compound bypasses of the code-engineer VCS denies", () => {
+    for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+      for (const command of [
+        "cd /r && git rm --cached x",
+        "FOO=1 git push",
+        "/usr/bin/git reset --hard",
+        "git -C /r checkout .",
+        'echo "$(git commit -m x)"',
+        "rm -fr /",
+        'echo "unterminated',
+      ]) {
+        expect([command, shell(role, command)]).toEqual([command, "deny"])
+      }
+      expect(shell(role, "git status && bun test")).toBe("allow")
+      expect(shell(role, 'echo "git commit -m wip"')).toBe("allow")
+    }
+  })
+
+  it("lets a code-engineer clean its own shared-tmpdir scratch but never the root or an escape", () => {
+    mkdirSync(join(tmp, "opencode", "m3"), { recursive: true })
+    for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+      expect(shell(role, 'rm -rf "${TMPDIR:-/tmp}/opencode/m3" && echo cleaned')).toBe("allow")
+      expect(shell(role, `rm -rf -- ${tmp}/opencode/probe-1`)).toBe("allow")
+      expect(shell(role, 'rm -rf "${TMPDIR:-/tmp}/opencode"')).toBe("deny")
+      expect(shell(role, 'rm -rf "${TMPDIR:-/tmp}/opencode/.."')).toBe("deny")
+      expect(shell(role, `rm -rf ${join(test.stateRoot, "journal-grok")}`)).toBe("deny")
+    }
+  })
+
+  it("gives no exemption to a seat without the shared-tmpdir grant", () => {
+    expect(shell("common-explorer", `rm -rf ${tmp}/opencode/probe-1`)).toBe("deny")
+    expect(shell("author-writer-junior", `rm -rf ${tmp}/opencode/probe-1`)).toBe("deny")
   })
 })

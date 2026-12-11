@@ -184,7 +184,6 @@ describe("compileOpencodePermissions: code-engineer", () => {
     expect(effect(rules, "external_directory", DIR_RESOURCE("/tmp/opencode"))).toBe("allow")
     expect(effect(rules, "read", EXTERNAL("/tmp/opencode"))).toBe("allow")
     expect(effect(rules, "edit", EXTERNAL("/tmp/opencode"))).toBe("allow")
-    expect(effect(rules, "external_directory", DIR_RESOURCE(DESIGN))).toBe("deny")
     expect(effect(rules, "shell", "bun test")).toBe("allow")
     expect(effect(rules, "shell", "git commit -m x")).toBe("deny")
     expect(effect(rules, "subagent", "x")).toBe("deny")
@@ -194,6 +193,26 @@ describe("compileOpencodePermissions: code-engineer", () => {
     expect(effect(rules, "janus-memory_memory_prepare", "*")).toBe("deny")
     expect(effect(rules, "janus_memory_memory_prepare", "*")).toBe("deny")
   })
+})
+
+describe("compileOpencodePermissions: code-engineer design docs", () => {
+  for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+    it(`${role} reads design.md/plan.md but never edits them or touches other design files`, () => {
+      const rules = compile(role)
+      const base = `${DESIGN}/proj/id`
+      for (const file of [`${base}/design.md`, `${base}/plan.md`]) {
+        expect(effect(rules, "external_directory", file)).toBe("allow")
+        expect(effect(rules, "read", file)).toBe("allow")
+        expect(effect(rules, "edit", file)).toBe("deny")
+      }
+      for (const file of [`${base}/.baseline-m1/index.pre`, `${base}/.review-m1.patch`]) {
+        expect(effect(rules, "read", file)).toBe("deny")
+        expect(effect(rules, "edit", file)).toBe("deny")
+      }
+      expect(effect(rules, "read", EXTERNAL("/tmp/opencode"))).toBe("allow")
+      expect(effect(rules, "edit", EXTERNAL("/tmp/opencode"))).toBe("allow")
+    })
+  }
 })
 
 describe("compileOpencodePermissions: author-writer", () => {

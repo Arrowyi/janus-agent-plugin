@@ -458,6 +458,7 @@ export type CapabilityEffect = "inherit" | "allow" | "deny" | "ask"
 /** Symbolic directories a host resolves to concrete path scopes at compile time. */
 export type CapabilityDir =
   | "design"
+  | "design-docs"
   | "ledger"
   | "author"
   | "lite"
@@ -636,7 +637,14 @@ export const ROLE_CAPABILITY_INTENTS: Record<AgentRoleKey, RoleCapabilityIntent>
   }),
   "code-engineer-junior": intent({
     workspaceEdit: scope("allow"),
-    external: { effect: "deny", grants: [grant("shared-tmpdir", "allow", "allow", "allow")] },
+    external: {
+      effect: "deny",
+      grants: [
+        grant("shared-tmpdir", "allow", "allow", "allow"),
+        grant("design", "allow", "deny", "deny"),
+        grant("design-docs", "inherit", "allow", "inherit"),
+      ],
+    },
     shell: scope("allow", literalRules(CODE_ENGINEER_BASH_DENY_RULES)),
     subagent: "deny",
     dispatch: "deny",
@@ -644,7 +652,14 @@ export const ROLE_CAPABILITY_INTENTS: Record<AgentRoleKey, RoleCapabilityIntent>
   }),
   "code-engineer-senior": intent({
     workspaceEdit: scope("allow"),
-    external: { effect: "deny", grants: [grant("shared-tmpdir", "allow", "allow", "allow")] },
+    external: {
+      effect: "deny",
+      grants: [
+        grant("shared-tmpdir", "allow", "allow", "allow"),
+        grant("design", "allow", "deny", "deny"),
+        grant("design-docs", "inherit", "allow", "inherit"),
+      ],
+    },
     shell: scope("allow", literalRules(CODE_ENGINEER_BASH_DENY_RULES)),
     subagent: "deny",
     dispatch: "deny",
@@ -728,6 +743,10 @@ export function resolveCapabilityDirPatterns(
   switch (dir) {
     case "design":
       return [`${resolveDesignStateDir(ctx.env)}/**`]
+    case "design-docs": {
+      const designDir = resolveDesignStateDir(ctx.env)
+      return [`${designDir}/**/design.md`, `${designDir}/**/plan.md`]
+    }
     case "ledger":
       return [`${resolveLedgerStateDir(ctx.env)}/${computeProjectId(ctx.directory)}/**`]
     case "author":

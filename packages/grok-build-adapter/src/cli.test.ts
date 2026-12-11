@@ -197,6 +197,28 @@ describe("janus-grok install / sync / uninstall", () => {
     expect(harness.text()).toContain("left in place (your data)")
     expect(harness.text()).toContain("grok-tool-map.json")
   })
+
+  it("validate owns the --skip-task preToolUse entry (0 drift) and uninstall leaves no hook residue", async () => {
+    const harness = makeHarness()
+    await harness.run("install")
+    const hooksPath = join(harness.h.cursorDir, "hooks.json")
+    const hooks = JSON.parse(readFileSync(hooksPath, "utf8")) as { hooks: Record<string, { command: string }[]> }
+    expect(hooks.hooks.preToolUse?.map((entry) => entry.command.split(" --event ")[1])).toEqual([
+      "preToolUse",
+      "preToolUse --skip-task",
+    ])
+
+    const report = await buildGrokValidateReport(harness.deps, { expectActive: false, windowHours: 24, sweep: false })
+    expect("error" in report.install).toBe(false)
+    if (!("error" in report.install)) {
+      expect(report.install.hooks).toBe("ok")
+      expect(report.install.problems).toEqual([])
+    }
+    expect(report.outcome).toBe("unknown")
+
+    expect(await harness.run("uninstall")).toBe(0)
+    expect(() => statSync(hooksPath)).toThrow()
+  })
 })
 
 describe("janus-grok models", () => {

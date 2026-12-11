@@ -6,17 +6,21 @@
  * additional privileged state — this adapter's `journal-grok/` and
  * `grok-active/` evidence trees, its own config directory, and (for every
  * non-primary seat) the native `~/.cursor` state — so it passes those four
- * families through the MS3 `privilegedPaths` ctx extension. Without this
- * builder the live hook would deny only OpenCode's `journal/` and the design
- * M6 / OQ1(1) privileged-state check would fail.
+ * families through the `privilegedPaths` ctx extension, and re-opens only the
+ * current Cursor project's tool/terminal spill folders read-only through
+ * `hostReadOnlyExceptions`.
  *
  * `grokHookCapabilityCtx` is deliberately NOT named `grokCapabilityContext`:
  * that MS5 export builds the plain config→writer-roots bridge, while this one
  * adds the host privileged paths for a specific role.
  */
+import { join, resolve } from "node:path"
+
 import {
   AGENT_ROLES,
   JanusPluginConfigSchema,
+  resolveJournalStateDir,
+  resolvePathContainment,
   roleFieldPrefix,
   type AgentRoleKey,
   type CapabilityEvalContext,
@@ -53,12 +57,83 @@ export function grokPrivilegedPaths(env: NodeJS.ProcessEnv, role: AgentRoleKey):
   return paths
 }
 
+const CURSOR_PROJECT_SLUG = /^[A-Za-z0-9._-]+$/
+
+/** Cursor's per-project folder name for a workspace path. */
+function slugFromDirectory(directory: string): string {
+  return resolve(directory).replace(/^\/+/, "").replace(/[^A-Za-z0-9_-]/g, "-")
+}
+
+/**
+ * The project slug a host transcript lives under
+ * (`<cursorDir>/projects/<slug>/...`), covering single-root and multi-root
+ * `.code-workspace` projects alike. A slug that could widen the glob or walk
+ * out of `projects/` is rejected.
+ */
+function slugFromTranscript(cursorDir: string, transcriptPath: string | undefined): string | undefined {
+  if (transcriptPath === undefined || transcriptPath.length === 0) return undefined
+  const projectsRoot = `${resolve(cursorDir)}/projects/`
+  const resolved = resolve(transcriptPath)
+  if (!resolved.startsWith(projectsRoot)) return undefined
+  const [slug, ...rest] = resolved.slice(projectsRoot.length).split("/")
+  if (slug === undefined || rest.length === 0) return undefined
+  if (slug === "." || slug === ".." || !CURSOR_PROJECT_SLUG.test(slug)) return undefined
+  return slug
+}
+
+/** True when either path contains the other, or when either cannot be resolved (fail-closed). */
+function pathsOverlap(a: string, b: string): boolean {
+  const ab = resolvePathContainment(a, b)
+  const ba = resolvePathContainment(b, a)
+  if (ab.real === undefined || ba.real === undefined) return true
+  return ab.lexicalInside || ab.realInside || ba.lexicalInside || ba.realInside
+}
+
+/**
+ * The read-only `~/.cursor` spill holes a non-primary seat needs: the current
+ * Cursor project's `agent-tools/**` (spilled tool output) and `terminals/**`.
+ * Primary seats get none (they keep the whole native surface). A hole that
+ * overlaps a journal, the correlation tree, or the config dir is dropped, so
+ * an exotic `HOME`/XDG layout can never re-open privileged state.
+ */
+export function grokHostReadOnlyExceptions(
+  env: NodeJS.ProcessEnv,
+  role: AgentRoleKey,
+  input: { readonly directory: string; readonly transcriptPath?: string | undefined },
+): string[] {
+  if (isPrimaryRole(role)) return []
+  const cursorDir = resolveGrokCursorDir(env)
+  if (cursorDir === undefined) return []
+  const slug = slugFromTranscript(cursorDir, input.transcriptPath) ?? slugFromDirectory(input.directory)
+  const protectedRoots = [
+    resolveJournalStateDir(env),
+    resolveGrokJournalRoot(env),
+    resolveGrokActiveRoot(env),
+    ...(resolveGrokConfigDir(env) !== undefined ? [resolveGrokConfigDir(env) as string] : []),
+  ]
+  return ["agent-tools", "terminals"]
+    .map((leaf) => join(resolve(cursorDir), "projects", slug, leaf))
+    .filter((root) => !protectedRoots.some((protectedRoot) => pathsOverlap(root, protectedRoot)))
+    .map((root) => `${root}/**`)
+}
+
 /** Build the capability-evaluation context for one Grok subagent tool call. */
 export function grokHookCapabilityCtx(
   env: NodeJS.ProcessEnv,
-  input: { readonly config: GrokBuildConfig; readonly directory: string; readonly role: AgentRoleKey },
+  input: {
+    readonly config: GrokBuildConfig
+    readonly directory: string
+    readonly role: AgentRoleKey
+    readonly transcriptPath?: string | undefined
+  },
 ): CapabilityEvalContext {
-  return grokCapabilityContext(input.config, env, input.directory, grokPrivilegedPaths(env, input.role))
+  return grokCapabilityContext(
+    input.config,
+    env,
+    input.directory,
+    grokPrivilegedPaths(env, input.role),
+    grokHostReadOnlyExceptions(env, input.role, input),
+  )
 }
 
 /** The user's explicit `<role>_model` scalars. Unset roles stay absent so resolution can apply the Grok default. */
@@ -112,6 +187,7 @@ export function guardGrokToolCall(input: {
   readonly toolName: string
   readonly toolInput: Readonly<Record<string, unknown>> | undefined
   readonly ctx: CapabilityEvalContext
+  readonly mcpServerName?: string | undefined
 }): GrokToolGuardResult {
   let map: Readonly<Record<string, GrokToolMapFileEntry>>
   try {
@@ -125,7 +201,7 @@ export function guardGrokToolCall(input: {
   return {
     ok: true,
     map,
-    evaluation: evaluateGrokToolCapability(map, input.role, input.toolName, input.toolInput, input.ctx),
+    evaluation: evaluateGrokToolCapability(map, input.role, input.toolName, input.toolInput, input.ctx, input.mcpServerName),
   }
 }
 

@@ -16,6 +16,7 @@ import {
   buildAuthorReviewerRuntimeBindings,
   buildAuthorRuntimeBindings,
   buildAuthorWriterRuntimeBindings,
+  buildCodeEngineerRuntimeBindings,
   buildConsultantRuntimeBindings,
   buildJanusRuntimeBindings,
   buildSimpleRuntimeBindings,
@@ -893,6 +894,24 @@ describe("buildAuthorReviewerRuntimeBindings", () => {
       if (savedXdgDataHome === undefined) delete process.env.XDG_DATA_HOME
       else process.env.XDG_DATA_HOME = savedXdgDataHome
     }
+  })
+})
+
+describe("buildCodeEngineerRuntimeBindings", () => {
+  for (const seat of ["junior", "senior"] as const) {
+    it(`${seat} seat lists the read-only design state dir line before the leaf rule`, () => {
+      const block = buildCodeEngineerRuntimeBindings(makeConfig(), seat, "opencode-adapter", "/xdg/data/janus-agent/design")
+      expect(block).toContain(
+        "- Design state dir (read-only `design.md` / `plan.md`): `/xdg/data/janus-agent/design` — read only the `design.md` or `plan.md` path the dispatch names; never edit files here and never glob the directory",
+      )
+      expect(block.indexOf("Design state dir")).toBeLessThan(block.indexOf("You are a leaf"))
+    })
+  }
+
+  it("defaults the design state dir to the resolved XDG path", () => {
+    const block = buildCodeEngineerRuntimeBindings(makeConfig(), "junior")
+    expect(block).toContain("Design state dir (read-only `design.md` / `plan.md`): `")
+    expect(block).toContain("/janus-agent/design`")
   })
 })
 

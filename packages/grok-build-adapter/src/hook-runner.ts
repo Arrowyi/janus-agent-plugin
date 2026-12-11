@@ -6,12 +6,18 @@
  * `--event` argv flag) and the flow is:
  *
  * - `subagentStart` (`janus-*` glob, `failClosed: true`): non-fatal state dirs,
- *   pinned-model enforcement, resume drift rejection, the review-seat
- *   guard over `journal-grok/`, and a `kind: "janus"` correlation file. The
+ *   pinned-model enforcement, resume drift and continuity rejection (the
+ *   resume target is a root job of the same role; a review seat keeps its
+ *   protocol and stage), the review-seat guard over `journal-grok/` (the
+ *   continuation guard on a review-seat resume, plus the dispatch guard for a
+ *   `design_premortem` resume), and a `kind: "janus"` correlation file. The
  *   pre-guard write-back never carries the admission stamp; `admitted: true` is
  *   written only after every deny and throw point above has passed. Every deny
- *   or throw marks an existing unadmitted record `denied: true` (an early deny
- *   never adds `subagent_id`; a retried launch clears the mark). A launch
+ *   or throw marks an existing unadmitted record `denied: true` with its bounded
+ *   `denied_reason` (an early deny never adds `subagent_id`; a retried launch
+ *   clears both), and the later hooks of that tool-dead session quote the
+ *   reason (hardening C6). An admission with a `conversation_id` removes the
+ *   denied records of the same role sharing it (hardening C6). A launch
  *   recorded `caller_deferred` (a cold-start nested `Task`) proves its launcher
  *   here: `parent_agent_name` must be a canonical Janus role and the launcher's
  *   admitted correlation is found by `conversation_id` (or, while none is
@@ -25,9 +31,17 @@
  *   `janus-agent-tech-lead` transcript watermark, and the launch correlation
  *   file. The host omits `parent_tool_call_id` on a nested `Task`, so a launch
  *   whose `parent_agent_id` differs from its `conversation_id` is nested and
- *   its parent is the one correlation bound to that `conversation_id`; more
+ *   its parent is the one correlation bound to that `conversation_id` (denied
+ *   records are skipped while a non-denied one exists, hardening C6); more
  *   than one match fails closed, and no match defers the caller check to
- *   `subagentStart`.
+ *   `subagentStart`. The general entry's `--skip-task` leaves `Task` to the
+ *   `Task` entry; a replayed launch never downgrades a stamped or denied
+ *   record, and a replayed resume whose continuation is journalled writes
+ *   nothing. Past those replay short-circuits and before the resume hold or
+ *   the correlation is written, the launch is pre-validated (hardening C6):
+ *   the resume continuity contract and the review-seat guard (continuation on
+ *   a resume, dispatch on a fresh launch, author model not required) — the
+ *   host enforces only this hook's deny.
  * - inside-subagent `preToolUse`: the correlation's `conversation_id` is bound
  *   best-effort first. `kind: "foreign"` passes untouched;
  *   `kind: "janus"` without the admission stamp denies every tool call (the
@@ -46,7 +60,8 @@
  *   cleanup, and the hourly sweep. Only an admitted session is recorded: an
  *   unstamped or absent correlation never persists a completion, and a Janus
  *   record is deleted only after a successful persist (the 24h active sweep
- *   reclaims the rest).
+ *   reclaims the rest) — except an unstamped, never-denied replay orphan whose
+ *   same-role completion is already journalled, which postToolUse purges.
  *
  * The whole body is wrapped in one `try/catch` (design C6(1)): an internal
  * exception denies Janus-correlated / uncorrelated-subagent / unparseable
@@ -61,6 +76,7 @@ import { join } from "node:path"
 
 import {
   computeProjectId,
+  enforceContinueReviewGuard,
   enforceDispatchReviewGuard,
   ensureStateDirs,
   isCodeEngineerRole,
@@ -71,6 +87,7 @@ import {
   type DispatchRole,
   type JournalStore,
   type ModelIdentityResolver,
+  type ReviewAdvisory,
 } from "@janus-agent/agent-runtime"
 
 import { loadGrokBuildConfig, type GrokBuildConfig } from "./config.ts"
@@ -187,6 +204,28 @@ function deny(reason: string, guidance?: string): GrokHookOutput {
   const userMessage = `Error: Task blocked by janus hook: ${reason}`
   const agentMessage = `[janus hook] ${reason}${guidance === undefined ? "" : ` — ${guidance}`}`
   return { permission: "deny", user_message: userMessage, agent_message: agentMessage }
+}
+
+/** hardening C6: the cap on a persisted `denied_reason`, in characters. */
+export const DENIED_REASON_MAX_CHARS = 512
+
+/**
+ * hardening C6: the concise reason a `subagentStart` deny persists — a deny
+ * output's `agent_message` (else its `user_message`), or a thrown error's
+ * message — capped at `DENIED_REASON_MAX_CHARS`.
+ */
+export function extractDenyReason(source: unknown): string {
+  const message =
+    isRecord(source) && !(source instanceof Error)
+      ? text(source, "agent_message") ?? text(source, "user_message")
+      : undefined
+  const reason = message ?? `internal hook error: ${source instanceof Error ? source.message : String(source)}`
+  return reason.length <= DENIED_REASON_MAX_CHARS ? reason : `${reason.slice(0, DENIED_REASON_MAX_CHARS - 1)}…`
+}
+
+/** hardening C6: the persisted `subagentStart` deny reason, quoted into a later hook's message. */
+function deniedReasonClause(correlation: CorrelationRecord): string {
+  return correlation.denied_reason === undefined ? "" : ` (subagentStart denied it: ${correlation.denied_reason})`
 }
 
 /** The default core hash: `sha256` of the executing hook bundle file. */
@@ -324,6 +363,121 @@ async function recordCorrelation(input: {
   await writeCorrelation(input.activeRoot, input.projectID, input.record)
 }
 
+/**
+ * hardening C6: a resumed hub's stale `denied: true` attempt shares its
+ * conversation_id with the admitted retry and must not make the parent
+ * ambiguous. Non-denied matches win when any exist (the skipped denied records
+ * are logged best-effort); with none, the denied matches stay so a lone denied
+ * session is still blocked.
+ */
+function preferNonDenied(
+  matches: CorrelationRecord[],
+  deps: ResolvedDeps,
+  event: GrokHookEvent | undefined,
+  conversationID: string,
+): CorrelationRecord[] {
+  const nonDenied = matches.filter((r) => r.denied !== true)
+  if (nonDenied.length === 0 || nonDenied.length === matches.length) return matches
+  const skipped = matches.filter((r) => r.denied === true).map((r) => JSON.stringify(r.tool_use_id))
+  try {
+    deps.logError(
+      formatHookErrorEntry({
+        now: deps.now,
+        event,
+        context: "hardening C6 parent resolution",
+        error: `skipped ${skipped.length} denied correlation(s) sharing conversation_id ${JSON.stringify(conversationID)}: ${skipped.join(", ")}`,
+      }),
+    )
+  } catch {
+    // Best-effort only.
+  }
+  return nonDenied
+}
+
+/**
+ * hardening C6: once a launch is admitted, a denied attempt of the same role
+ * sharing its conversation_id (a resumed hub's failed try) is stale residue.
+ * Best-effort: a failure is logged and never fails the admission.
+ */
+async function removeDeniedSiblings(input: {
+  readonly deps: ResolvedDeps
+  readonly activeRoot: string
+  readonly projectID: string
+  readonly toolUseID: string
+  readonly conversationID: string
+  readonly role: DispatchRole
+}): Promise<void> {
+  const { deps, activeRoot, projectID, toolUseID, conversationID, role } = input
+  try {
+    for (const r of await listCorrelations(activeRoot, projectID)) {
+      if (r.tool_use_id !== toolUseID && r.conversation_id === conversationID && r.role === role && r.denied === true) {
+        await removeCorrelation(activeRoot, projectID, r.tool_use_id)
+      }
+    }
+  } catch (error) {
+    try {
+      deps.logError(formatHookErrorEntry({ now: deps.now, event: "subagentStart", error }))
+    } catch {
+      // Best-effort only.
+    }
+  }
+}
+
+function describeContract(contract: { readonly protocol?: string; readonly stage?: string } | undefined): string {
+  return `protocol ${contract?.protocol ?? "(none)"}, stage ${contract?.stage ?? "(none)"}`
+}
+
+/**
+ * hardening C6: the resume continuity contract both launch hooks enforce. The
+ * resume target is a root job (never a continuation) of the same role, and a
+ * review seat keeps the root's protocol and stage.
+ */
+function resumeContinuityProblem(
+  spec: RecordedSpec,
+  resumeAgentID: string,
+  role: DispatchRole,
+  header: ParsedDispatchHeader | undefined,
+): { readonly reason: string; readonly guidance: string } | undefined {
+  if (spec.continued_from !== undefined) {
+    return {
+      reason: `resume target ${resumeAgentID} is a continuation of root ${spec.continued_from}, not a root agentId`,
+      guidance: `resume with the root agentId ${spec.continued_from}, or relaunch the role fresh`,
+    }
+  }
+  if (spec.role !== role) {
+    return {
+      reason: `cross-role resume refused: agentId ${resumeAgentID} was launched as ${spec.role}, not ${role}`,
+      guidance: `resume it as ${GROK_AGENT_PREFIX}${spec.role}, or relaunch ${role} fresh`,
+    }
+  }
+  if (isReviewSeat(role) && (spec.protocol !== header?.protocol || spec.stage !== header?.stage)) {
+    return {
+      reason: `review contract mutation on resume refused: agentId ${resumeAgentID} was launched with ${describeContract(spec)} but the resume declares ${describeContract(header)}`,
+      guidance: "resume with the root's original protocol and stage, or relaunch the review fresh",
+    }
+  }
+  return undefined
+}
+
+/** hardening C6: the continuation review guard input, built from the root's durable spec. */
+function continueGuardInput(
+  spec: RecordedSpec,
+  role: DispatchRole,
+  header: ParsedDispatchHeader | undefined,
+  config: GrokBuildConfig,
+  directory: string,
+): Parameters<typeof enforceContinueReviewGuard>[1] {
+  return {
+    targetRole: role,
+    targetProtocol: spec.protocol,
+    ...(spec.stage !== undefined ? { targetStage: spec.stage } : {}),
+    targetModel: spec.model_chain[0] ?? null,
+    reviewsJobIDs: header?.reviewsJobIDs,
+    config: toRuntimePluginConfig(config),
+    directory,
+  }
+}
+
 /* ------------------------------------------------------------------------- *
  * subagentStart
  * ------------------------------------------------------------------------- */
@@ -335,7 +489,8 @@ type DeferredCallerVerdict =
 /**
  * Prove the launcher of a cold-start nested launch. `parent_agent_name` must
  * name a canonical Janus role; the launcher's own correlation is then found by
- * `conversation_id` (exactly one, admitted, same role) or, while none is bound
+ * `conversation_id` (exactly one, admitted, same role; denied records are
+ * skipped while a non-denied one exists) or, while none is bound
  * yet, by the single-role unbound admitted scan. Every ambiguous, missing or
  * unadmitted state denies.
  */
@@ -364,7 +519,10 @@ async function verifyDeferredCaller(input: {
   }
 
   const all = (await listCorrelations(activeRoot, projectID)).filter((r) => r.tool_use_id !== toolUseID)
-  const exactMatches = parentConvID === undefined ? [] : all.filter((r) => r.conversation_id === parentConvID)
+  const exactMatches =
+    parentConvID === undefined
+      ? []
+      : preferNonDenied(all.filter((r) => r.conversation_id === parentConvID), deps, "subagentStart", parentConvID)
   let caller: string
   let callerModel: string | undefined
   if (exactMatches.length > 1) {
@@ -494,7 +652,11 @@ async function handleSubagentStart(
   // exists: it never adds a `subagent_id` or an admission stamp.
   const denyEarly = async (output: GrokHookOutput): Promise<GrokHookOutput> => {
     if (existing !== undefined) {
-      await recordCorrelation({ activeRoot, projectID, record: { ...existing, denied: true } })
+      await recordCorrelation({
+        activeRoot,
+        projectID,
+        record: { ...existing, denied: true, denied_reason: extractDenyReason(output) },
+      })
     }
     return output
   }
@@ -506,8 +668,8 @@ async function handleSubagentStart(
 
   const resumeAgentId = existing?.resume_agent_id
   const conversationID = existing?.conversation_id ?? resumeAgentId
-  // The literal enumerates its fields and omits `denied`, so a retried launch
-  // clears a previous deny mark.
+  // The literal enumerates its fields and omits `denied` and `denied_reason`,
+  // so a retried launch clears a previous deny mark and its reason.
   let record: CorrelationRecord = {
     v: 1,
     kind: "janus",
@@ -532,7 +694,11 @@ async function handleSubagentStart(
   // Every deny after the pre-guard write marks the record `denied` (never
   // `admitted`), so it cannot poison a later cold-start parent scan.
   const denyMarked = async (output: GrokHookOutput): Promise<GrokHookOutput> => {
-    await recordCorrelation({ activeRoot, projectID, record: { ...record, denied: true } })
+    await recordCorrelation({
+      activeRoot,
+      projectID,
+      record: { ...record, denied: true, denied_reason: extractDenyReason(output) },
+    })
     return output
   }
 
@@ -583,7 +749,10 @@ async function handleSubagentStart(
     }
   }
 
+  const header = existing?.dispatch
+
   // Resume model drift: the root agentId's original JobSpec is the baseline.
+  let resumeSpec: RecordedSpec | undefined
   if (resumeAgentId !== undefined) {
     const original = await readJobSpec(deps.journal, { jobID: resumeAgentId, directory })
     if (original.error !== undefined) {
@@ -610,6 +779,11 @@ async function handleSubagentStart(
         ),
       )
     }
+    // hardening C6: the resume continuity contract is re-checked here in case
+    // preToolUse(Task) was skipped or the journal changed between the hooks.
+    const continuity = resumeContinuityProblem(original.spec, resumeAgentId, role, header)
+    if (continuity !== undefined) return denyMarked(deny(continuity.reason, continuity.guidance))
+    resumeSpec = original.spec
   }
 
   // The pre-guard write-back never carries the admission stamp: the record must
@@ -617,7 +791,6 @@ async function handleSubagentStart(
   // fresh launch already wrote it before the model-pin check.
   if (resumeAgentId !== undefined) await recordCorrelation({ activeRoot, projectID, record })
 
-  const header = existing?.dispatch
   if (isReviewSeat(role) && header === undefined) {
     return denyMarked(
       deny(
@@ -642,29 +815,46 @@ async function handleSubagentStart(
     }
     callerReference = verified.callerModel
   }
-  const guard = await enforceDispatchReviewGuard(
-    deps.journal,
-    {
-      role,
-      protocol: header?.protocol,
-      stage: header?.stage,
-      reviewsJobIDs: header?.reviewsJobIDs,
-      reviewerModel: models.authoritative,
-      config: toRuntimePluginConfig(config),
-      directory,
-    },
-    {
-      modelIdentityResolver: resolver,
-      // The host's preToolUse(Task) often omits `model`. A recorded caller model
-      // still wins. With none, the guard compares solution-reviewer against the
-      // Grok-resolved tech-lead or architect pin; code-reviewer and
-      // author-reviewer compare the reviewed job and do not need a caller model.
-      ...(callerReference !== undefined ? { referenceAuthorModel: callerReference } : {}),
-      requireExplicitAuthorModel: callerReference !== undefined,
-    },
-  )
-  if (!guard.ok) {
-    return denyMarked(deny(guard.message, "adjust the reviewer/author model or the dispatch header and retry"))
+  const guardOptions = {
+    modelIdentityResolver: resolver,
+    // The host's preToolUse(Task) often omits `model`. A recorded caller model
+    // still wins. With none, the guard compares solution-reviewer against the
+    // Grok-resolved tech-lead or architect pin; code-reviewer and
+    // author-reviewer compare the reviewed job and do not need a caller model.
+    ...(callerReference !== undefined ? { referenceAuthorModel: callerReference } : {}),
+    requireExplicitAuthorModel: callerReference !== undefined,
+  }
+  const freshGuard = () =>
+    enforceDispatchReviewGuard(
+      deps.journal,
+      {
+        role,
+        protocol: header?.protocol,
+        stage: header?.stage,
+        reviewsJobIDs: header?.reviewsJobIDs,
+        reviewerModel: models.authoritative,
+        config: toRuntimePluginConfig(config),
+        directory,
+      },
+      guardOptions,
+    )
+  const advisories: ReviewAdvisory[] = []
+  // hardening C6: a review-seat resume is judged by the continuation guard
+  // against the root's durable contract; a design_premortem resume also runs
+  // the dispatch guard so its architect-overlap advisory survives.
+  const guards =
+    resumeSpec !== undefined && isReviewSeat(role)
+      ? [
+          () => enforceContinueReviewGuard(deps.journal, continueGuardInput(resumeSpec, role, header, config, directory), guardOptions),
+          ...(role === "solution-reviewer" && resumeSpec.protocol === "design_premortem" ? [freshGuard] : []),
+        ]
+      : [freshGuard]
+  for (const run of guards) {
+    const guard = await run()
+    if (!guard.ok) {
+      return denyMarked(deny(guard.message, "adjust the reviewer/author model or the dispatch header and retry"))
+    }
+    advisories.push(...(guard.advisories ?? []))
   }
   // Admission: every deny and throw point above has passed, so the session may
   // use tools. This second write is the sole admission evidence — a session the
@@ -676,12 +866,13 @@ async function handleSubagentStart(
     record: {
       ...record,
       admitted: true,
-      ...(guard.advisories !== undefined && guard.advisories.length > 0
-        ? { review_advisories: guard.advisories.map((a) => a.message) }
-        : {}),
+      ...(advisories.length > 0 ? { review_advisories: advisories.map((a) => a.message) } : {}),
       ...(modelPinAdvisory !== undefined ? { model_pin_advisory: modelPinAdvisory } : {}),
     },
   })
+  if (record.conversation_id !== undefined) {
+    await removeDeniedSiblings({ deps, activeRoot, projectID, toolUseID, conversationID: record.conversation_id, role })
+  }
   return allow()
 }
 
@@ -691,6 +882,7 @@ async function handleSubagentStart(
 
 async function handlePreToolUse(
   ctx: EventContext,
+  argv: readonly string[],
   deps: ResolvedDeps,
 ): Promise<GrokHookOutput> {
   const payload = ctx.payload
@@ -698,7 +890,12 @@ async function handlePreToolUse(
   const toolName = text(payload, "tool_name")
   if (toolName === undefined) throw new Error("preToolUse payload has no tool_name")
 
-  if (toolName === "Task") return handleTaskLaunch(ctx, deps)
+  if (toolName === "Task") {
+    // The general entry (`--skip-task`) also fires for `Task`; only the `Task`
+    // entry owns the launch, so two concurrent writers never race on one file.
+    if (argv.includes("--skip-task")) return allow()
+    return handleTaskLaunch(ctx, deps)
+  }
   if (ctx.insideSubagent) return handleInsideSubagentTool(ctx, deps, toolName)
   return allow()
 }
@@ -784,7 +981,7 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   // Parent resolution: (1) the launch correlation named by `parent_tool_call_id`;
   // (2) a nested launch without it resolves the caller by its own
   // `conversation_id` (bound by an earlier inside-subagent tool call). More than
-  // one match is ambiguous and never guessed.
+  // one match left after the denied partition is ambiguous and never guessed.
   const parentToolCallID = text(payload, "parent_tool_call_id")
   const callerConversationID = text(payload, "conversation_id")
   let parent: CorrelationRecord | undefined
@@ -792,7 +989,12 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   if (parentToolCallID !== undefined) {
     parent = await readCorrelation(activeRoot, projectID, parentToolCallID)
   } else if (isNestedTask && callerConversationID !== undefined) {
-    const matches = await findCorrelationsByConversationId(activeRoot, projectID, callerConversationID)
+    const matches = preferNonDenied(
+      await findCorrelationsByConversationId(activeRoot, projectID, callerConversationID),
+      deps,
+      ctx.event,
+      callerConversationID,
+    )
     if (matches.length === 1) parent = matches[0]
     else if (matches.length > 1) ambiguousParents = matches
   }
@@ -904,6 +1106,34 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
     advisory = buildWatermarkAdvisory(tokens, resolveContextWatermarkConfig(toRuntimePluginConfig(config)))
   }
 
+  // The host may replay `preToolUse(Task)` with the same `tool_use_id` late in
+  // the launch. A stamped or denied record is never downgraded to unstamped.
+  const existing = await readCorrelation(activeRoot, projectID, toolUseID)
+  if (existing?.kind === "janus" && (existing.admitted === true || existing.denied === true)) {
+    return allow(advisory)
+  }
+  // A replayed resume whose continuation is already journalled must neither
+  // re-pin a hold nor leave an orphan correlation behind.
+  if (resumeAgentID !== undefined) {
+    const recorded = await readRecordedSpec(deps, sha256Hex(toolUseID), directory)
+    if (recorded !== undefined && recordsCompletionOf(recorded, role, resumeAgentID)) return allow(advisory)
+  }
+
+  // hardening C6: the host enforces only this hook's deny, so a bad resume or
+  // review-seat launch is refused here — after the replay short-circuits and
+  // before any hold is pinned or correlation written.
+  const refused = await preValidateLaunch({
+    deps,
+    config,
+    directory,
+    role,
+    header: header.header,
+    resumeAgentID,
+    taskModel: text(toolInput, "model"),
+    callerModel,
+  })
+  if (refused !== undefined) return refused
+
   // A resume PINS the root journal's inode (atomic `link(2)`) BEFORE the
   // correlation exists: the sweep may then unlink the aged canonical name
   // freely and the evidence survives under the hold. `ENOENT` means the root is
@@ -961,6 +1191,73 @@ async function handleTaskLaunch(ctx: EventContext, deps: ResolvedDeps): Promise<
   return allow(advisory)
 }
 
+/**
+ * hardening C6: `preToolUse(Task)` pre-validation. A resume must name a
+ * journalled root job that passes the continuity contract; a review seat must
+ * pass the continuation guard (resume) or the dispatch guard (fresh). The
+ * author model is never required here: a cold-start nested launch or a
+ * model-less depth-0 launch has none yet, and `subagentStart` re-runs the guard
+ * once the caller is proven.
+ */
+async function preValidateLaunch(input: {
+  readonly deps: ResolvedDeps
+  readonly config: GrokBuildConfig
+  readonly directory: string
+  readonly role: DispatchRole
+  readonly header: ParsedDispatchHeader | undefined
+  readonly resumeAgentID: string | undefined
+  readonly taskModel: string | undefined
+  readonly callerModel: string | undefined
+}): Promise<GrokHookOutput | undefined> {
+  const { deps, config, directory, role, header, resumeAgentID, callerModel } = input
+  let rootSpec: RecordedSpec | undefined
+  if (resumeAgentID !== undefined) {
+    const original = await readJobSpec(deps.journal, { jobID: resumeAgentID, directory })
+    if (original.error !== undefined) {
+      return deny(
+        `resume reference refused: cannot read the original job ${resumeAgentID}: ${original.error}`,
+        "resume with the root agentId, or relaunch the role fresh",
+      )
+    }
+    if (original.spec === undefined) {
+      return deny(
+        `resume reference refused: no journal-grok JobSpec for agentId ${resumeAgentID}`,
+        "resume with the root agentId of a recorded session, or relaunch the role fresh",
+      )
+    }
+    const continuity = resumeContinuityProblem(original.spec, resumeAgentID, role, header)
+    if (continuity !== undefined) return deny(continuity.reason, continuity.guidance)
+    rootSpec = original.spec
+  }
+  if (!isReviewSeat(role)) return undefined
+
+  const options = {
+    modelIdentityResolver: createGrokBuildModelIdentityResolver(config.model_aliases),
+    ...(callerModel !== undefined ? { referenceAuthorModel: callerModel } : {}),
+    requireExplicitAuthorModel: false,
+  }
+  const guard =
+    rootSpec !== undefined
+      ? await enforceContinueReviewGuard(deps.journal, continueGuardInput(rootSpec, role, header, config, directory), options)
+      : await enforceDispatchReviewGuard(
+          deps.journal,
+          {
+            role,
+            protocol: header?.protocol,
+            stage: header?.stage,
+            reviewsJobIDs: header?.reviewsJobIDs,
+            reviewerModel: input.taskModel ?? resolveGrokRoleModel(config, role),
+            config: toRuntimePluginConfig(config),
+            directory,
+          },
+          options,
+        )
+  if (!guard.ok) {
+    return deny(guard.message, "fix reviews_job_ids (root job ids only) or the dispatch header and retry")
+  }
+  return undefined
+}
+
 async function handleInsideSubagentTool(
   ctx: EventContext,
   deps: ResolvedDeps,
@@ -1015,7 +1312,7 @@ async function handleInsideSubagentTool(
   // neither failure can mask or reorder the admission denial.
   if (correlation.admitted !== true) {
     return deny(
-      `admission failed: the ${role} launch correlation carries no admission stamp; the host ignored the subagentStart decision, so every tool call is denied`,
+      `admission failed: the ${role} launch correlation carries no admission stamp${deniedReasonClause(correlation)}; the host ignored the subagentStart decision, so every tool call is denied`,
       "restart the dispatch so the subagentStart guard stamps admission, or return the task to the primary caller",
     )
   }
@@ -1035,10 +1332,12 @@ async function handleInsideSubagentTool(
     role,
     toolName,
     toolInput: object(payload, "tool_input"),
+    mcpServerName: text(payload, "mcp_server_name"),
     ctx: grokHookCapabilityCtx(deps.env, {
       config,
       directory: correlation.workspace.length > 0 ? correlation.workspace : directory,
       role,
+      transcriptPath: text(payload, "transcript_path") ?? correlation.transcript_path ?? undefined,
     }),
   })
   if (!result.ok) {
@@ -1133,7 +1432,7 @@ async function persistCompletion(input: PersistCompletionInput): Promise<Persist
     }
     return {
       result,
-      receipt: `[janus-journal] resume recorded: continuation of ${input.resumeAgentID} under ${continuationID} (journal-grok/${input.projectID})`,
+      receipt: `[janus-journal] resume recorded: continuation of root ${input.resumeAgentID} (use root ${input.resumeAgentID} in reviews_job_ids; ledger entry ${continuationID} in journal-grok/${input.projectID})`,
       ...(warning !== undefined ? { warning } : {}),
     }
   }
@@ -1215,12 +1514,53 @@ async function recomputedModelPinLine(
   }
 }
 
+type RecordedSpec = NonNullable<Awaited<ReturnType<typeof readJobSpec>>["spec"]>
+
+/** The journalled spec for `jobID`; a read error counts as not recorded. */
+async function readRecordedSpec(deps: ResolvedDeps, jobID: string, directory: string): Promise<RecordedSpec | undefined> {
+  try {
+    const read = await readJobSpec(deps.journal, { jobID, directory })
+    return read.error === undefined ? read.spec : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The journal key of a Task completion: a resume's continuation lives under
+ * `sha256(tool_use_id)` (never the root `agentId`, which would make a
+ * never-admitted resume look recorded), and a fresh launch under its `agentId`.
+ */
+function completionJobID(
+  resumeAgentID: string | undefined,
+  toolUseID: string | undefined,
+  agentID: string | undefined,
+): string | undefined {
+  if (resumeAgentID === undefined) return agentID
+  return toolUseID === undefined ? undefined : sha256Hex(toolUseID)
+}
+
+/**
+ * A journalled spec proves this launch's completion only for the same role and,
+ * on a resume, only as a continuation of the same root: a foreign continuation
+ * under the same key never stands in for it.
+ */
+function recordsCompletionOf(spec: RecordedSpec, role: string, resumeAgentID: string | undefined): boolean {
+  return spec.role === role && (resumeAgentID === undefined || spec.continued_from === resumeAgentID)
+}
+
+async function alreadyRecordedReceipt(
+  deps: ResolvedDeps,
+  input: { readonly jobID: string; readonly projectID: string; readonly spec: RecordedSpec; readonly resumeAgentID: string | undefined },
+): Promise<string> {
+  const recorded = `[janus-journal] already recorded ${input.spec.role} job ${input.jobID} in journal-grok/${input.projectID}`
+  const pinLine = await recomputedModelPinLine(deps, input.spec, input.resumeAgentID)
+  return pinLine === undefined ? recorded : `${recorded} ${pinLine}`
+}
+
 /**
  * The postToolUse receipt for a completion whose launch record is gone. The
- * journal is the only evidence left, and the key must come from `tool_input`
- * alone: a resume's continuation lives under `sha256(tool_use_id)` (never the
- * root `agentId`, which would make a never-admitted resume look recorded), and
- * a fresh launch lives under its `agentId`.
+ * journal is the only evidence left, and the key comes from `tool_input` alone.
  */
 async function absentCompletionAdvisory(
   deps: ResolvedDeps,
@@ -1233,30 +1573,46 @@ async function absentCompletionAdvisory(
   },
 ): Promise<string> {
   const resumeAgentID = text(input.toolInput, "resume")
-  const agentID = extractAgentId(input.payload)
-  const jobID =
-    resumeAgentID !== undefined
-      ? input.toolUseID === undefined
-        ? undefined
-        : sha256Hex(input.toolUseID)
-      : agentID
-  if (jobID !== undefined) {
-    let read: Awaited<ReturnType<typeof readJobSpec>>
-    try {
-      read = await readJobSpec(deps.journal, { jobID, directory: input.directory })
-    } catch (error) {
-      read = { error: error instanceof Error ? error.message : String(error) }
-    }
-    if (read.error === undefined && read.spec !== undefined) {
-      const recorded = `[janus-journal] already recorded ${read.spec.role} job ${jobID} in journal-grok/${input.projectID}`
-      const pinLine = await recomputedModelPinLine(deps, read.spec, resumeAgentID)
-      return pinLine === undefined ? recorded : `${recorded} ${pinLine}`
-    }
+  const jobID = completionJobID(resumeAgentID, input.toolUseID, extractAgentId(input.payload))
+  const spec = jobID === undefined ? undefined : await readRecordedSpec(deps, jobID, input.directory)
+  if (jobID !== undefined && spec !== undefined) {
+    return alreadyRecordedReceipt(deps, { jobID, projectID: input.projectID, spec, resumeAgentID })
   }
   return (
     "[janus-admission] no recorded job matches this completion and no launch correlation exists — " +
     "DISCARD the unadmitted result; a tool-dead session's reply is not evidence"
   )
+}
+
+/**
+ * The postToolUse receipt for an unstamped, never-denied correlation. A late
+ * `preToolUse(Task)` replay recreates an unstamped record after `subagentStop`
+ * already persisted and deleted the admitted one; only an admitted session can
+ * reach `journal-grok/`, so a same-role spec under the completion key proves
+ * the completion was recorded and the orphan record is purged.
+ */
+async function replayedCompletionReceipt(
+  deps: ResolvedDeps,
+  input: {
+    readonly activeRoot: string
+    readonly directory: string
+    readonly projectID: string
+    readonly payload: Payload
+    readonly toolInput: Payload
+    readonly toolUseID: string
+    readonly correlation: CorrelationRecord
+  },
+): Promise<string | undefined> {
+  const { correlation } = input
+  if (correlation.denied === true || correlation.role === undefined) return undefined
+  const resumeAgentID = correlation.resume_agent_id ?? text(input.toolInput, "resume")
+  const jobID = completionJobID(resumeAgentID, input.toolUseID, extractAgentId(input.payload))
+  const spec = jobID === undefined ? undefined : await readRecordedSpec(deps, jobID, input.directory)
+  if (jobID === undefined || spec === undefined || !recordsCompletionOf(spec, correlation.role, resumeAgentID)) {
+    return undefined
+  }
+  await removeCorrelation(input.activeRoot, input.projectID, input.toolUseID)
+  return alreadyRecordedReceipt(deps, { jobID, projectID: input.projectID, spec, resumeAgentID })
 }
 
 async function handlePostToolUse(ctx: EventContext, deps: ResolvedDeps): Promise<GrokHookOutput> {
@@ -1285,10 +1641,15 @@ async function handlePostToolUse(ctx: EventContext, deps: ResolvedDeps): Promise
     return allow(await absentCompletionAdvisory(deps, { directory, projectID, payload, toolInput, toolUseID }))
   }
   if (correlation.admitted !== true) {
+    const replayed =
+      toolUseID === undefined
+        ? undefined
+        : await replayedCompletionReceipt(deps, { activeRoot, directory, projectID, payload, toolInput, toolUseID, correlation })
+    if (replayed !== undefined) return allow(replayed)
     // A tool-dead session can still return plain text: never record its
     // completion, and tell the caller to discard it.
     return allow(
-      "[janus-admission] the launch correlation is not admitted; the completion was not recorded — " +
+      `[janus-admission] the launch correlation is not admitted${deniedReasonClause(correlation)}; the completion was not recorded — ` +
         "DISCARD the unadmitted result",
     )
   }
@@ -1362,8 +1723,7 @@ async function handleSubagentStop(ctx: EventContext, deps: ResolvedDeps): Promis
       advisory =
         "[janus-admission] no launch correlation matches this session; the completion was not recorded in journal-grok/"
     } else if (correlation.admitted !== true) {
-      advisory =
-        "[janus-admission] the launch correlation is not admitted; the completion was not recorded in journal-grok/"
+      advisory = `[janus-admission] the launch correlation is not admitted${deniedReasonClause(correlation)}; the completion was not recorded in journal-grok/`
     } else {
       const role = correlation.role
       // `resume` launches omit child_conversation_id; the correlation's resume id is the same agent.
@@ -1446,7 +1806,7 @@ async function dispatch(ctx: EventContext, argv: readonly string[], deps: Resolv
     case "subagentStart":
       return handleSubagentStart(ctx, argv, deps)
     case "preToolUse":
-      return handlePreToolUse(ctx, deps)
+      return handlePreToolUse(ctx, argv, deps)
     case "postToolUse":
       return handlePostToolUse(ctx, deps)
     case "subagentStop":
@@ -1543,7 +1903,11 @@ export async function runGrokHookEvent(
           const activeRoot = resolveGrokActiveRoot(marking.env)
           const existing = await readCorrelation(activeRoot, projectID, toolUseID)
           if (existing !== undefined && existing.admitted !== true && existing.denied !== true) {
-            await recordCorrelation({ activeRoot, projectID, record: { ...existing, denied: true } })
+            await recordCorrelation({
+              activeRoot,
+              projectID,
+              record: { ...existing, denied: true, denied_reason: extractDenyReason(error) },
+            })
           }
         }
       } catch (markError) {
@@ -1576,7 +1940,8 @@ export interface GrokHookEntryResult {
  * The bundle entry point: read stdin once (bounded), parse, run.
  *
  * Empty stdin yields a bounded fail-closed result instead of a hang. The
- * `--foreign-only` argv flag is carried through to the subagentStart handler.
+ * `--foreign-only` argv flag is carried through to the subagentStart handler
+ * and `--skip-task` to the preToolUse handler.
  */
 export async function runGrokHookEntry(input: GrokHookEntryInput): Promise<GrokHookEntryResult> {
   let raw: string

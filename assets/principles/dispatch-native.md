@@ -7,7 +7,7 @@ Per-role legal header keys:
 - `solution-reviewer`: `[janus-dispatch: protocol=code_plan_review stage=plan]`, `[janus-dispatch: protocol=code_plan_review stage=final reviews_job_ids=<ids>]`, or `[janus-dispatch: protocol=design_premortem]`.
 - `author-reviewer-junior` / `author-reviewer-senior`: `[janus-dispatch: stage=outline|unit|reader|final reviews_job_ids=<ids>]` — no `protocol`.
 
-Resume an existing specialist with the root `agentId` the host returned for the first launch: pass it as the resume value and reuse that same root id for every later fix round. Never resume from a fix round's id or from a fresh `tool_use_id`; the root id is the only stable handle.
+Resume an existing specialist with the root `agentId` the host returned for the first launch: pass it as the resume value and reuse that same root id for every later fix round. Never resume from a fix round's id or from a fresh `tool_use_id`; the root id is the only stable handle. A header's `reviews_job_ids=<ids>` always lists root job ids: a resumed specialist keeps its root id there, and a resume's own ledger entry is never listed.
 
 Read the project context — the design state dir, the journal, and the workspace state dirs — with the pure read-only `bin/janus-context <dir>` helper. It never writes, never dispatches, and never touches memory; treat its output as a read-only reference.
 

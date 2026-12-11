@@ -487,6 +487,8 @@ describe("matrix: code-engineer seats", () => {
       expect(intent.external.effect).toBe("deny")
       expectGrants(role, [
         { dir: "shared-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
+        { dir: "design", externalDirectory: "allow", read: "deny", edit: "deny" },
+        { dir: "design-docs", externalDirectory: "inherit", read: "allow", edit: "inherit" },
       ])
       const tmp = tmpdir()
       // Derive the expected scopes from the same inputs as the implementation so
@@ -500,6 +502,14 @@ describe("matrix: code-engineer seats", () => {
         ]),
       ].map((scopeDir) => `${scopeDir}/**`)
       expect(resolveCapabilityDirPatterns("shared-tmpdir", CONTEXT)).toEqual(expectedScopes)
+    })
+
+    it(`${role} resolves design-docs to the design.md and plan.md globs under the design dir`, () => {
+      const designDir = resolveDesignStateDir(CONTEXT.env)
+      expect(resolveCapabilityDirPatterns("design-docs", CONTEXT)).toEqual([
+        `${designDir}/**/design.md`,
+        `${designDir}/**/plan.md`,
+      ])
     })
 
     it(`${role} allows shell minus CODE_ENGINEER_BASH_DENY_RULES, denies subagent/dispatch/memory, inherits webfetch`, () => {

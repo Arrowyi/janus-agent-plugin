@@ -232,8 +232,9 @@ export function janusCorrelation(
 
 /**
  * Load the synthetic `events.jsonl` fixture and substitute the per-test paths.
- * The `--foreign-only` argv is derived exactly as the exported hooks.json does:
- * entry 2 handles an unmatched (non-Janus) subagentStart.
+ * The argv is derived exactly as the exported hooks.json does: the
+ * `--foreign-only` entry handles an unmatched (non-Janus) subagentStart, and a
+ * non-`Task` preToolUse reaches only the general `--skip-task` entry.
  */
 export function loadReplaySteps(fixturesDir: string, values: {
   readonly workspace: string
@@ -257,6 +258,7 @@ export function loadReplaySteps(fixturesDir: string, values: {
         payload.hook_event_name === "subagentStart" &&
         typeof payload.subagent_type === "string" &&
         !(payload.subagent_type as string).startsWith("janus-")
-      return { payload, argv: isForeignStart ? ["--foreign-only"] : [] }
+      const isGeneralPreToolUse = payload.hook_event_name === "preToolUse" && payload.tool_name !== "Task"
+      return { payload, argv: isForeignStart ? ["--foreign-only"] : isGeneralPreToolUse ? ["--skip-task"] : [] }
     })
 }

@@ -704,7 +704,12 @@ interface HookEntry {
 
 /** One shell word exactly as `shellQuote` emits it: bare, or single-quoted with `'\''` escapes. */
 const SHELL_WORD = String.raw`(?:[\w@%+=:,./-]+|'(?:[^']|'\\'')*')`
-const HOOK_COMMAND_SHAPE = new RegExp(`^(${SHELL_WORD}) (${SHELL_WORD}) --event (\\w+)( --foreign-only)?$`)
+const HOOK_COMMAND_SHAPE = new RegExp(`^(${SHELL_WORD}) (${SHELL_WORD}) --event (\\w+)( --foreign-only| --skip-task)?$`)
+/** The one event each optional runner flag is generated for. */
+const HOOK_FLAG_EVENT: Readonly<Record<string, string>> = {
+  " --foreign-only": "subagentStart",
+  " --skip-task": "preToolUse",
+}
 const HOOK_ENTRY_KEYS: ReadonlySet<string> = new Set(["command", "matcher", "failClosed", "timeout"])
 
 function unquoteShellWord(word: string): string {
@@ -714,8 +719,9 @@ function unquoteShellWord(word: string): string {
 /**
  * The SHAPE gate for a Janus hook entry under `event`: the generated key set and
  * a command of the form
- * `<abs bun> <abs dir>/dist/grok-hook-runner.js --event <event>[ --foreign-only]`.
- * Shape alone is not ownership: an entry is only the exporter's own when the
+ * `<abs bun> <abs dir>/dist/grok-hook-runner.js --event <event>[ --foreign-only| --skip-task]`,
+ * where `--foreign-only` is valid only on `subagentStart` and `--skip-task`
+ * only on `preToolUse`. Shape alone is not ownership: an entry is only the exporter's own when the
  * provenance record also holds its hash (see {@link hookEntryOwnedBy}). A command
  * that merely mentions the runner file name, names another event, or carries
  * extra arguments is foreign.
@@ -725,8 +731,8 @@ function isJanusHookEntry(entry: unknown, event: string): boolean {
   if (!Object.keys(entry).every((key) => HOOK_ENTRY_KEYS.has(key))) return false
   const match = HOOK_COMMAND_SHAPE.exec(entry.command)
   if (match === null) return false
-  const [, bun = "", runner = "", commandEvent, foreignOnly] = match
-  if (commandEvent !== event || (foreignOnly !== undefined && event !== "subagentStart")) return false
+  const [, bun = "", runner = "", commandEvent, flag] = match
+  if (commandEvent !== event || (flag !== undefined && HOOK_FLAG_EVENT[flag] !== event)) return false
   const runnerPath = unquoteShellWord(runner)
   return (
     isAbsolute(unquoteShellWord(bun)) &&
@@ -791,7 +797,8 @@ function memoryEntryOwnedBy(record: MergeTargetProvenance | undefined, entry: un
  *   unmatched `--foreign-only` entry (`failClosed: false`, 5s) that skips
  *   `janus-*` deterministically and records foreign launches;
  * - `preToolUse`: `Task` (15s) plus the general inside-subagent guard (10s),
- *   both `failClosed: false`;
+ *   both `failClosed: false`; the general entry carries `--skip-task` so the
+ *   `Task` launch is handled by the `Task` entry alone (no correlation race);
  * - `postToolUse`: `Task` (15s);
  * - `subagentStop`: `janus-*` glob (15s).
  */
@@ -805,7 +812,7 @@ export function buildGrokHookEntries(ctx: Pick<GrokExportContext, "bunPath" | "i
     ],
     preToolUse: [
       { command: command("preToolUse"), matcher: "Task", failClosed: false, timeout: 15 },
-      { command: command("preToolUse"), failClosed: false, timeout: 10 },
+      { command: command("preToolUse", " --skip-task"), failClosed: false, timeout: 10 },
     ],
     postToolUse: [{ command: command("postToolUse"), matcher: "Task", timeout: 15 }],
     subagentStop: [{ command: command("subagentStop"), matcher: "janus-*", timeout: 15 }],

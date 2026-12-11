@@ -640,9 +640,9 @@ export interface ContinueReviewGuardInput {
  * author-reviewer session, or a solution-reviewer session carrying the
  * code_plan_review contract, is compared against the author again — a
  * same-model or same-family pair is admitted with an advisory while every
- * structural check still fails closed — including stage "plan" sessions, whose
- * re-review should be a fresh dispatch; the guard opens no plan-stage back
- * door.
+ * structural check still fails closed. A solution-reviewer session whose
+ * code_plan_review contract is at stage "plan" is refused outright: a Stage-1
+ * re-review is a fresh dispatch.
  */
 export async function enforceContinueReviewGuard(
   journal: DispatchJournal,
@@ -688,14 +688,15 @@ export async function enforceContinueReviewGuard(
   const codeReviewer = isCodeReviewerRole(input.targetRole)
   const planContractReviewer = input.targetRole === "solution-reviewer" && input.targetProtocol === "code_plan_review"
   if (!codeReviewer && !planContractReviewer) return pass()
+  // hardening C6: a Stage-1 plan review is always re-reviewed by a fresh dispatch.
+  if (planContractReviewer && input.targetStage === "plan") {
+    return fail('solution-reviewer stage "plan" reviews cannot be continued; start a fresh solution-reviewer dispatch with stage "plan"')
+  }
   const seat: DispatchRole = codeReviewer ? input.targetRole : "solution-reviewer"
   const reviewerModelKey = ROLE_MODEL_FIELDS[seat]
   const ids = input.reviewsJobIDs
   if (ids === undefined || ids.length === 0) {
-    const planHint = planContractReviewer
-      ? ' (a stage "plan" review should be re-reviewed through a fresh dispatch; a continuation still requires the full ids)'
-      : ""
-    return fail(`${seat} continuation requires reviews_job_ids: pass the root job_id of each code-engineer task the session reviews${planHint}`)
+    return fail(`${seat} continuation requires reviews_job_ids: pass the root job_id of each code-engineer task the session reviews`)
   }
   if (input.targetModel === null || input.targetModel.length === 0) {
     return fail(

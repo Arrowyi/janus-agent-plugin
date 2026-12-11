@@ -116,6 +116,23 @@ describe("correlation files", () => {
     }
   })
 
+  it("round-trips denied_reason and drops invalid shapes (hardening C6)", () => {
+    const parsed = parseCorrelation(JSON.parse(JSON.stringify(record({
+      denied: true,
+      denied_reason: "[janus hook] model \"auto\" is not pinned",
+    }))))
+    expect(parsed?.denied).toBe(true)
+    expect(parsed?.denied_reason).toBe("[janus hook] model \"auto\" is not pinned")
+    expect("denied_reason" in (parseCorrelation(JSON.parse(JSON.stringify(record()))) ?? {})).toBe(false)
+    for (const bad of [42, "", {}, [], null, true]) {
+      const dropped = parseCorrelation({ ...record(), denied: true, denied_reason: bad })
+      expect(dropped).toBeDefined()
+      expect(dropped?.denied).toBe(true)
+      expect(dropped?.role).toBe("tech-lead")
+      expect("denied_reason" in (dropped ?? {})).toBe(false)
+    }
+  })
+
   it("finds correlations by conversation id (0, 1 and many matches)", async () => {
     const root = tempRoot()
     const project = "demo-project-00000000"

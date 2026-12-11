@@ -47,6 +47,11 @@ export interface GrokToolMapEntry {
   readonly patternField?: string
   /** A static target that overrides the field-extracted pattern. */
   readonly pattern?: string
+  /**
+   * `true` = `patternField` may be absent; an absent field evaluates against
+   * the workspace directory. A present field must still be a non-empty string.
+   */
+  readonly optionalPatternField?: boolean
 }
 
 /** A `grok-tool-map.json` entry: a mapping plus its `sync` provenance flag. */
@@ -60,21 +65,24 @@ export interface GrokToolMapFileEntry extends GrokToolMapEntry {
  * wins; exact keys always beat wildcards).
  */
 export const GROK_BUILTIN_TOOL_MAP: Readonly<Record<string, GrokToolMapEntry>> = {
-  // verified-observed (Stage-0 probe):
   Read: { action: "read", patternField: "file_path" },
-  // The Task surface is capability-evaluated through the same intent
-  // (`subagent` baseline); the correlation/dispatch guard runs beside it.
-  Task: { action: "subagent" },
-  // inferred (Two-Way; correct at runtime via grok-tool-map.json):
-  Shell: { action: "shell", patternField: "command" },
   Write: { action: "edit", patternField: "file_path" },
   Edit: { action: "edit", patternField: "file_path" },
   Delete: { action: "edit", patternField: "file_path" },
-  WebSearch: { action: "websearch", patternField: "query" },
+  // Live Cursor `Grep` carries an optional `file_path`; an absent path searches
+  // the workspace. `Glob` is deliberately unmapped (fail-closed).
+  Grep: { action: "read", patternField: "file_path", optionalPatternField: true },
+  Shell: { action: "shell", patternField: "command" },
+  // The Task surface is capability-evaluated through the same intent
+  // (`subagent` baseline); the correlation/dispatch guard runs beside it.
+  Task: { action: "subagent" },
+  // Live Cursor `WebSearch` sends `search_term`; no field is required.
+  WebSearch: { action: "websearch" },
   WebFetch: { action: "webfetch", patternField: "url" },
   // MCP (janus-memory): the capability vocabulary knows the `janus-memory_*`
   // tool family, so every MCP tool under the server maps onto it.
   "mcp__janus-memory__*": { action: "janus-memory_*" },
+  "mcp__user-janus-memory__*": { action: "janus-memory_*" },
 }
 
 /** STRICT schema for one `grok-tool-map.json` entry: unknown keys are rejected. */
@@ -83,6 +91,7 @@ const GrokToolMapEntrySchema = z
     action: z.string().min(1),
     patternField: z.string().min(1).optional(),
     pattern: z.string().min(1).optional(),
+    optionalPatternField: z.boolean().optional(),
     userModified: z.boolean().optional(),
   })
   .strict()
@@ -242,10 +251,46 @@ export function evaluateGrokToolCapability(
   toolName: string,
   toolInput: Readonly<Record<string, unknown>> | undefined,
   ctx: CapabilityEvalContext,
+  mcpServerName?: string,
 ): CapabilityEvaluation {
-  const entry = lookupGrokToolEntry(map, toolName)
+  const qualified =
+    toolName.startsWith("MCP:") && mcpServerName !== undefined && mcpServerName.length > 0
+      ? `mcp__${mcpServerName}__${toolName.slice(4)}`
+      : undefined
+  const entry =
+    (qualified !== undefined ? lookupGrokToolEntry(map, qualified) : undefined) ??
+    lookupGrokToolEntry(map, toolName)
   if (entry === undefined) {
-    return evaluateRoleCapability(role, { tool: toolName, pattern: "*", directory: ctx.directory }, ctx)
+    return evaluateRoleCapability(
+      role,
+      { tool: qualified ?? toolName, pattern: "*", directory: ctx.directory },
+      ctx,
+    )
+  }
+  if (entry.action === "shell" && toolInput !== undefined && Object.hasOwn(toolInput, "cwd")) {
+    const cwd = toolInput.cwd
+    if (typeof cwd !== "string" || cwd.length === 0) {
+      return {
+        effect: "deny",
+        reason: `grok tool "${toolName}": tool_input.cwd is not a non-empty string; denied fail-closed`,
+      }
+    }
+    const cwdEval = evaluateRoleCapability(role, { tool: "read", pattern: cwd, directory: ctx.directory }, ctx)
+    if (cwdEval.effect !== "allow") {
+      return { effect: "deny", reason: `grok tool "${toolName}": shell cwd ${cwdEval.effect} — ${cwdEval.reason}` }
+    }
+  }
+  if (entry.optionalPatternField === true && entry.pattern === undefined && entry.patternField !== undefined) {
+    const value = toolInput !== undefined && Object.hasOwn(toolInput, entry.patternField)
+      ? toolInput[entry.patternField]
+      : undefined
+    if (value === undefined) {
+      return evaluateRoleCapability(
+        role,
+        { tool: entry.action, pattern: ctx.directory, directory: ctx.directory },
+        ctx,
+      )
+    }
   }
   const pattern = fieldPattern(entry, toolInput)
   if (pattern === undefined) {

@@ -27,6 +27,9 @@ import { compileOpencodePermissions, type OpenCodePermissionRule } from "./agent
  *   host-specific state dirs) adds deny rules that intentionally sit OUTSIDE
  *   this comparison. That extension is proven separately by
  *   `capability-evaluator.test.ts`.
+ * - The probe oracle models the host's two-step check: a concrete `read`/`edit`
+ *   target outside the worktree must first clear `external_directory`, then
+ *   the tool's own rules decide.
  *
  * Host glob semantics: the pattern `*` matches across `/`. This is the
  * compiler's assumed behavior and is tagged `inferred` in the design record
@@ -84,6 +87,27 @@ function lastMatchEffect(
   return effect
 }
 
+/**
+ * The host's probe answer: an external concrete `read`/`edit` target is gated
+ * by `external_directory` first; when that allows, the tool's own last-match
+ * decides. Every other probe is the plain last-match.
+ */
+function hostEffect(
+  rules: readonly OpenCodePermissionRule[],
+  action: string,
+  resource: string,
+  directory: string = DIRECTORY,
+): "allow" | "deny" | "ask" {
+  const own = lastMatchEffect(rules, action, resource, directory)
+  if ((action !== "read" && action !== "edit") || resource === "*") return own
+  const absolute = resolve(directory, resource)
+  const fromRoot = relative(directory, absolute)
+  const external = fromRoot.startsWith("..") || /^[a-zA-Z]:[\\/]/.test(fromRoot)
+  if (!external) return own
+  const gate = lastMatchEffect(rules, "external_directory", absolute, directory)
+  return gate === "allow" ? own : gate
+}
+
 describe("capability parity with the OpenCode permission compiler (default ctx)", () => {
   it("compiles the exact same ordered rule array for all 19 roles", () => {
     const ctx = makeContext()
@@ -138,7 +162,7 @@ describe("capability parity with the OpenCode permission compiler (default ctx)"
       const compiled = compileOpencodePermissions(ROLE_CAPABILITY_INTENTS[role], ctx)
       for (const action of actions) {
         for (const resource of resources) {
-          const oracle = lastMatchEffect(compiled, action, resource)
+          const oracle = hostEffect(compiled, action, resource)
           const actual = evaluateRoleCapability(role, { tool: action, pattern: resource }, ctx).effect
           if (actual !== oracle) {
             throw new Error(

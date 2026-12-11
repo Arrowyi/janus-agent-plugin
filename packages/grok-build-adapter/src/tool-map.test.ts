@@ -224,6 +224,23 @@ describe("evaluateGrokToolCapability", () => {
     expect(evaluation.reason).toContain("janus-memory")
   })
 
+  it("pins the live Cursor built-in entries and the optionalPatternField schema flag", () => {
+    expect(GROK_BUILTIN_TOOL_MAP.Grep).toEqual({ action: "read", patternField: "file_path", optionalPatternField: true })
+    expect(GROK_BUILTIN_TOOL_MAP.WebSearch).toEqual({ action: "websearch" })
+    expect(GROK_BUILTIN_TOOL_MAP["mcp__user-janus-memory__*"]).toEqual({ action: "janus-memory_*" })
+    expect(Object.hasOwn(GROK_BUILTIN_TOOL_MAP, "Glob")).toBe(false)
+    expect(GrokToolMapFileSchema.safeParse({ X: { action: "read", optionalPatternField: true } }).success).toBe(true)
+    expect(GrokToolMapFileSchema.safeParse({ X: { action: "read", optionalPatternField: "yes" } }).success).toBe(false)
+    expect(GrokToolMapFileSchema.safeParse({ X: { action: "read", optionalPatternFields: ["a"] } }).success).toBe(false)
+  })
+
+  it("optionalPatternField only relaxes an ABSENT field; required fields stay fail-closed", () => {
+    expect(evaluateGrokToolCapability(active, "common-explorer", "Grep", { pattern: "x" }, ctx()).effect).toBe("allow")
+    expect(evaluateGrokToolCapability(active, "common-explorer", "Grep", { file_path: 42 }, ctx()).effect).toBe("deny")
+    expect(evaluateGrokToolCapability(active, "common-explorer", "Grep", { file_path: "" }, ctx()).effect).toBe("deny")
+    expect(evaluateGrokToolCapability(active, "common-explorer", "Read", {}, ctx()).effect).toBe("deny")
+  })
+
   it("denies fail-closed when a mapped patternField yields no string (deny rules stay armed)", () => {
     // The Shell field key is inferred; with `{}` or a non-string `command` an
     // `*` fallback would allow `git reset --hard` etc. It must deny instead.

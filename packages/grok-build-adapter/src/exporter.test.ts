@@ -18,6 +18,7 @@ import {
   grokEntrySkillName,
   inspectGrokInstall,
   isNativeReadonlyRole,
+  mergeGrokHooks,
   resolveGrokExportContext,
   resolveGrokRoleModels,
   resolveInstallRoot,
@@ -460,7 +461,7 @@ describe("exportGrok — hooks.json policy (design C6)", () => {
     ])
     expect(hooks.hooks.preToolUse).toEqual([
       { command: `${runner} --event preToolUse`, matcher: "Task", failClosed: false, timeout: 15 },
-      { command: `${runner} --event preToolUse`, failClosed: false, timeout: 10 },
+      { command: `${runner} --event preToolUse --skip-task`, failClosed: false, timeout: 10 },
     ])
     expect(hooks.hooks.postToolUse).toEqual([
       { command: `${runner} --event postToolUse`, matcher: "Task", timeout: 15 },
@@ -468,6 +469,25 @@ describe("exportGrok — hooks.json policy (design C6)", () => {
     expect(hooks.hooks.subagentStop).toEqual([
       { command: `${runner} --event subagentStop`, matcher: "janus-*", timeout: 15 },
     ])
+  })
+
+  it("owns --skip-task only on preToolUse and --foreign-only only on subagentStart", () => {
+    const runner = "/opt/test/bin/bun /opt/test/dist/grok-hook-runner.js"
+    const generalPre = { command: `${runner} --event preToolUse --skip-task`, failClosed: false, timeout: 10 }
+    const misplaced = {
+      preToolUse: [{ command: `${runner} --event preToolUse --foreign-only`, timeout: 10 }],
+      postToolUse: [{ command: `${runner} --event postToolUse --skip-task`, matcher: "Task", timeout: 15 }],
+      subagentStart: [{ command: `${runner} --event subagentStart --skip-task`, timeout: 5 }],
+      subagentStop: [{ command: `${runner} --event subagentStop --skip-task`, matcher: "janus-*", timeout: 15 }],
+    }
+    const existing = {
+      version: 1,
+      hooks: { ...misplaced, preToolUse: [generalPre, ...misplaced.preToolUse] },
+    }
+    const merged = mergeGrokHooks(existing, {}, "/tmp/hooks.json") as { hooks: Record<string, unknown[]> }
+    // The shape-valid --skip-task preToolUse entry is Janus-shaped and dropped;
+    // every misplaced flag fails the shape gate and is kept verbatim.
+    expect(merged.hooks).toEqual(misplaced)
   })
 
   it("never leaves a fail-closed entry on anything but the janus-scoped subagentStart", async () => {
@@ -713,6 +733,19 @@ describe("uninstallGrok — Janus-only", () => {
     expect(readTree(h.cursorDir)).toEqual({})
   })
 
+  it("removes both preToolUse entries (Task and --skip-task) beside foreign ones with zero residue", async () => {
+    const { ctx, h } = makeFixture()
+    seedForeign(h.cursorDir)
+    await exportGrok(ctx)
+    const exported = (readJson(join(h.cursorDir, "hooks.json")) as { hooks: Record<string, { command: string }[]> }).hooks
+    expect(exported.preToolUse?.filter((entry) => entry.command.includes("grok-hook-runner.js"))).toHaveLength(2)
+
+    await uninstallGrok(ctx)
+    const after = readJson(join(h.cursorDir, "hooks.json")) as { hooks: Record<string, unknown[]> }
+    expect(after.hooks.preToolUse).toEqual(FOREIGN_HOOKS.hooks.preToolUse)
+    expect(JSON.stringify(after)).not.toContain("grok-hook-runner.js")
+  })
+
   it("keeps a foreign file at a Janus-looking path", async () => {
     const { ctx, h } = makeFixture()
     mkdirSync(join(h.cursorDir, "agents"), { recursive: true })
@@ -744,6 +777,19 @@ describe("inspectGrokInstall", () => {
     expect(inspection.problems).toEqual([])
     expect(inspection.hooks).toBe("ok")
     expect(inspection.mcp).toBe("ok")
+  })
+
+  it("owns the --skip-task preToolUse entry, and flags a general entry without it as drift", async () => {
+    const { ctx, h } = makeFixture()
+    await exportGrok(ctx)
+    const hooksPath = join(h.cursorDir, "hooks.json")
+    const hooks = readJson(hooksPath) as { hooks: Record<string, { command: string; matcher?: string }[]> }
+    const general = hooks.hooks.preToolUse?.find((entry) => entry.matcher === undefined)
+    expect(general?.command.endsWith(" --event preToolUse --skip-task")).toBe(true)
+
+    if (general !== undefined) general.command = general.command.replace(/ --skip-task$/, "")
+    writeFileSync(hooksPath, JSON.stringify(hooks), "utf8")
+    expect((await inspectGrokInstall(ctx)).hooks).toBe("drifted")
   })
 
   it("flags a stale pin after a config change that was not synced", async () => {

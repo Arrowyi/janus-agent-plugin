@@ -16,7 +16,9 @@
  *
  * A record may also carry the launch's `conversation_id` (the lookup key for
  * `findCorrelationsByConversationId`) plus the `caller_deferred` and `denied`
- * flags, each present only as `true`.
+ * flags, each present only as `true`. A `denied` record carries the bounded
+ * `denied_reason` the `subagentStart` deny gave (hardening C6), so the later
+ * hooks of a tool-dead session can name the real cause.
  */
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -79,6 +81,11 @@ export interface CorrelationRecord {
   readonly caller_deferred?: true
   /** Present only as `true`: the launch was denied. */
   readonly denied?: true
+  /**
+   * hardening C6: why `subagentStart` denied the launch, written with `denied`
+   * and never with the admission stamp. Present only as a non-empty string.
+   */
+  readonly denied_reason?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -163,6 +170,7 @@ export function parseCorrelation(value: unknown): CorrelationRecord | undefined 
       : {}),
     ...(value.caller_deferred === true ? { caller_deferred: true as const } : {}),
     ...(value.denied === true ? { denied: true as const } : {}),
+    ...(stringField(value.denied_reason) !== undefined ? { denied_reason: value.denied_reason as string } : {}),
   }
 }
 

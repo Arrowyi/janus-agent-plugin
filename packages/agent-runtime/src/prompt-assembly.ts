@@ -498,6 +498,7 @@ export function buildCodeEngineerRuntimeBindings(
   pluginConfig: JanusPluginConfig,
   seat: RoleSeat,
   hostLabel: string = DEFAULT_HOST_LABEL,
+  designStateDir: string = resolveDesignStateDir(),
 ): string {
   const role = seat === "junior" ? "code-engineer-junior" : "code-engineer-senior"
   const scope =
@@ -507,6 +508,7 @@ export function buildCodeEngineerRuntimeBindings(
   const lines = [
     `- Seat: \`${role}\` (${SEAT_LABEL[seat]} Code Engineer) — ${scope}`,
     `- Model: \`${resolveRoleModel(pluginConfig, role)}\` — this seat runs one model; a dispatch \`tier\` only routes an override`,
+    `- Design state dir (read-only \`design.md\` / \`plan.md\`): \`${designStateDir}\` — read only the \`design.md\` or \`plan.md\` path the dispatch names; never edit files here and never glob the directory`,
     "- You are a leaf: do not dispatch another agent; report up instead.",
   ]
   return `## Runtime Bindings (injected by ${hostLabel})\n${lines.join("\n")}`
@@ -882,13 +884,23 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
     assetFile: "agents/code-engineer.md",
     fragments: [ENGINEERING_PRINCIPLES_ASSET],
     runtimeBlock: (context) =>
-      buildCodeEngineerRuntimeBindings(context.pluginConfig, "junior", context.hostLabel),
+      buildCodeEngineerRuntimeBindings(
+        context.pluginConfig,
+        "junior",
+        context.hostLabel,
+        resolveDesignStateDir(context.env),
+      ),
   },
   "code-engineer-senior": {
     assetFile: "agents/code-engineer.md",
     fragments: [ENGINEERING_PRINCIPLES_ASSET],
     runtimeBlock: (context) =>
-      buildCodeEngineerRuntimeBindings(context.pluginConfig, "senior", context.hostLabel),
+      buildCodeEngineerRuntimeBindings(
+        context.pluginConfig,
+        "senior",
+        context.hostLabel,
+        resolveDesignStateDir(context.env),
+      ),
   },
   author: {
     assetFile: "agents/author.md",

@@ -1,4 +1,5 @@
-import { relative, resolve } from "node:path"
+import { lstatSync, readlinkSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 import {
   LEAF_DISPATCH_DENY,
@@ -55,13 +56,205 @@ export interface CapabilityInvocation {
 }
 
 /**
- * Evaluation context. Extends the compiler's resolve context with the additive
- * `privilegedPaths` host extension: the built-in privileged surface is the
- * journal state dir carried by the intent, and any host-specific privileged
- * directory (supplied by the adapter) is denied on top.
+ * Evaluation context. Extends the compiler's resolve context with additive
+ * host extensions: the built-in privileged surface is the journal state dir
+ * carried by the intent, and any host-specific privileged directory (supplied
+ * by the adapter) is denied on top; `hostReadOnlyExceptions` then re-opens
+ * read-only holes through those denies for host runtime spill paths. The
+ * adapter owns which patterns are safe to pass (it must never pass one that
+ * overlaps a journal or config root).
  */
 export interface CapabilityEvalContext extends CapabilityResolveContext {
   readonly privilegedPaths?: readonly string[]
+  readonly hostReadOnlyExceptions?: readonly string[]
+}
+
+/** Stricter containment modes; both default off (plain open-path containment). */
+export interface PathContainmentOptions {
+  /** The root itself never counts as inside; only `<root>/<non-empty-subpath>` does. */
+  readonly requireStrictChild?: boolean
+  /**
+   * Directory-entry semantics (what `rm` unlinks): symlinks above the root
+   * resolve, but the root and every existing component below it down to the
+   * target's parent must be real directories (any non-`ENOENT` stat error
+   * fails closed), and the target itself is not followed unless it ends with
+   * `/` (then it must be a real directory too). A `.` or `..` segment in the
+   * target fails closed. A missing root is canonicalized through its deepest
+   * existing ancestor, and so is the target.
+   */
+  readonly checkIntermediateSymlinksFromRoot?: boolean
+}
+
+/** Where one target sits relative to a root, lexically and after symlink resolution. */
+export interface PathContainment {
+  /** `resolve(root, target)`: normalized, symlinks untouched. */
+  readonly lexical: string
+  /**
+   * The path the OS would open: segments walked left to right, symlinks
+   * (dangling ones included) resolved before any `..` applies, missing tail
+   * segments appended. `undefined` when resolution failed (symlink loop, `..`
+   * past a missing segment, unreadable component), which callers must treat as
+   * external.
+   */
+  readonly real: string | undefined
+  readonly lexicalInside: boolean
+  readonly realInside: boolean
+  /** The effective verdict: the resolved target lands under the resolved root. */
+  readonly inside: boolean
+}
+
+const MAX_SYMLINK_HOPS = 40
+
+function isWithin(path: string, root: string): boolean {
+  if (path === root) return true
+  const prefix = root.endsWith(sep) ? root : `${root}${sep}`
+  return path.startsWith(prefix)
+}
+
+function errorCode(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined
+}
+
+function pathSegments(path: string): string[] {
+  return path.split(/[\\/]+/).filter((segment) => segment.length > 0)
+}
+
+/**
+ * Resolve an absolute, uncollapsed path the way the OS opens it: walk the
+ * segments left to right, replacing each symlink by its target (relative
+ * targets resolve against the already-resolved containing directory) before a
+ * following `..` applies. Once a segment is missing, the rest is appended
+ * verbatim; a `..` after that point, a symlink loop, or any error other than
+ * "does not exist" yields `undefined` (fail-closed).
+ */
+function resolveOsPath(path: string): string | undefined {
+  const pending = pathSegments(path).reverse()
+  let current: string = sep
+  let missing = false
+  let hops = 0
+  while (pending.length > 0) {
+    const segment = pending.pop() as string
+    if (segment === ".") continue
+    if (segment === "..") {
+      if (missing) return undefined
+      current = dirname(current)
+      continue
+    }
+    const next = join(current, segment)
+    if (missing) {
+      current = next
+      continue
+    }
+    let isLink: boolean
+    try {
+      isLink = lstatSync(next).isSymbolicLink()
+    } catch (error) {
+      const code = errorCode(error)
+      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined
+      missing = true
+      current = next
+      continue
+    }
+    if (!isLink) {
+      current = next
+      continue
+    }
+    hops += 1
+    if (hops > MAX_SYMLINK_HOPS) return undefined
+    let linkTarget: string
+    try {
+      linkTarget = readlinkSync(next)
+    } catch {
+      return undefined
+    }
+    if (isAbsolute(linkTarget)) current = sep
+    pending.push(...pathSegments(linkTarget).reverse())
+  }
+  return current
+}
+
+/**
+ * Decide whether `target` lands inside `root`. The lexical form is
+ * `resolve`-normalized; the real form walks the uncollapsed path through
+ * every symlink (see `resolveOsPath`), so a symlink inside the root that
+ * points elsewhere — including via `link/../x` or a relative dangling link —
+ * counts as external, while an alias spelling of the same tree (macOS `/var`
+ * vs `/private/var`, `/tmp` vs `/private/tmp`) does not.
+ */
+export function resolvePathContainment(
+  target: string,
+  root: string,
+  opts: PathContainmentOptions = {},
+): PathContainment {
+  const strict = opts.requireStrictChild === true
+  if (opts.checkIntermediateSymlinksFromRoot === true) return resolveEntryContainment(target, root, strict)
+  const lexicalRoot = resolve(root)
+  const lexical = resolve(lexicalRoot, target)
+  const lexicalInside = isWithin(lexical, lexicalRoot) && !(strict && lexical === lexicalRoot)
+  const uncollapsedRoot = isAbsolute(root) ? root : `${process.cwd()}${sep}${root}`
+  const uncollapsed = isAbsolute(target) ? target : `${uncollapsedRoot}${sep}${target}`
+  const real = resolveOsPath(uncollapsed)
+  const realRoot = resolveOsPath(uncollapsedRoot)
+  const realInside =
+    real !== undefined && realRoot !== undefined && isWithin(real, realRoot) && !(strict && real === realRoot)
+  return { lexical, real, lexicalInside, realInside, inside: realInside }
+}
+
+/**
+ * The target's path below the root, found by the first ancestor named like the
+ * root whose parent resolves to the root's resolved parent (so `/tmp/x` and
+ * `/private/tmp/x` both locate a `/tmp` root). `undefined` when no ancestor
+ * qualifies.
+ */
+function pathBelowRoot(lexical: string, rootName: string, realRootParent: string): string | undefined {
+  const segments = pathSegments(lexical)
+  for (let index = 0; index < segments.length; index += 1) {
+    if (segments[index] !== rootName) continue
+    if (resolveOsPath(`${sep}${segments.slice(0, index).join(sep)}`) !== realRootParent) continue
+    return segments.slice(index + 1).join(sep)
+  }
+  return undefined
+}
+
+/** True when no existing component of `chain` is a symlink; non-`ENOENT` stat errors fail closed. */
+function chainHasNoSymlink(chain: readonly string[]): boolean {
+  for (const path of chain) {
+    try {
+      if (lstatSync(path).isSymbolicLink()) return false
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return true
+      return false
+    }
+  }
+  return true
+}
+
+/** `resolvePathContainment` under `checkIntermediateSymlinksFromRoot` (see the option). */
+function resolveEntryContainment(target: string, root: string, strict: boolean): PathContainment {
+  const lexicalRoot = resolve(root)
+  const lexical = resolve(lexicalRoot, target)
+  const outside: PathContainment = { lexical, real: undefined, lexicalInside: false, realInside: false, inside: false }
+  const rootName = basename(lexicalRoot)
+  const targetSegments = pathSegments(target)
+  if (rootName === "" || targetSegments.includes("..") || targetSegments.includes(".")) return outside
+  const realRootParent = resolveOsPath(dirname(lexicalRoot))
+  if (realRootParent === undefined) return outside
+  const below = pathBelowRoot(lexical, rootName, realRootParent)
+  if (below === undefined || (strict && below === "")) return outside
+
+  const effectiveRoot = join(realRootParent, rootName)
+  const followsEntry = /[\\/]$/.test(target)
+  const parentSegments = followsEntry ? pathSegments(below) : pathSegments(below).slice(0, -1)
+  const chain = [effectiveRoot, ...parentSegments.map((_, index) => join(effectiveRoot, ...parentSegments.slice(0, index + 1)))]
+  if (below === "") {
+    const realInside = chainHasNoSymlink(chain)
+    return { lexical, real: effectiveRoot, lexicalInside: true, realInside, inside: realInside }
+  }
+  const entry = join(effectiveRoot, below)
+  const realParent = chainHasNoSymlink(chain) ? resolveOsPath(dirname(entry)) : undefined
+  const real = realParent === undefined ? undefined : join(realParent, basename(entry))
+  const realInside = realParent !== undefined && isWithin(realParent, effectiveRoot)
+  return { lexical, real, lexicalInside: true, realInside, inside: realInside }
 }
 
 /** The compiled form of one ordered rule. Resource patterns are already expanded. */
@@ -193,6 +386,16 @@ function compileCapabilityRules(
     rules.push({ action: "shell", resource: `*${prefix}*`, effect: "deny" })
   }
 
+  // 9. Adapter-supplied host read-only exceptions: appended after the
+  // privileged denies so they re-open reads (never edits) by last-match-wins.
+  for (const pattern of ctx.hostReadOnlyExceptions ?? []) {
+    for (const form of resourceForms(pattern, ctx.directory)) {
+      rules.push({ action: "external_directory", resource: form, effect: "allow" })
+      rules.push({ action: "read", resource: form, effect: "allow" })
+      rules.push({ action: "edit", resource: form, effect: "deny" })
+    }
+  }
+
   return rules
 }
 
@@ -228,9 +431,9 @@ const CAPABILITY_ACTION_PATTERNS: readonly string[] = [
 ]
 
 function escapeAndGlob(pattern: string): RegExp {
-  // `*` matches across `/`; every other regex metacharacter is literal.
+  // `*` matches across `/` and newlines; every other regex metacharacter is literal.
   const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")
-  return new RegExp(`^${escaped}$`)
+  return new RegExp(`^${escaped}$`, "s")
 }
 
 function globMatches(pattern: string, value: string): boolean {
@@ -246,28 +449,25 @@ function resourceMatches(ruleResource: string, invocationPattern: string, direct
   return resourceForms(invocationPattern, directory).some((form) => globMatches(ruleResource, form))
 }
 
-/**
- * Evaluate one role capability invocation against the host-neutral intent.
- *
- * Resolution mirrors the host compiler exactly: the ordered rules are scanned
- * and the **last** matching rule wins. When no rule matches, a recognized
- * capability action falls back to the host baseline (`allow`); an unmapped tool
- * name defaults to `deny` for a read-only or scoped-write profile and `allow`
- * for a full-write profile (the LLM-error guardrail, not an OS sandbox).
- */
-export function evaluateRoleCapability(
-  role: AgentRoleKey,
-  invocation: CapabilityInvocation,
-  ctx: CapabilityEvalContext,
-): CapabilityEvaluation {
-  const intent = ROLE_CAPABILITY_INTENTS[role]
-  const directory = invocation.directory ?? ctx.directory
-  const pattern = invocation.pattern ?? "*"
-  const rules = compileCapabilityRules(intent, ctx)
+const DECISION_SEVERITY: Record<CapabilityDecision, number> = { allow: 0, ask: 1, deny: 2 }
 
+function strictest(evaluations: readonly CapabilityEvaluation[]): CapabilityEvaluation {
+  return evaluations.reduce((worst, next) =>
+    DECISION_SEVERITY[next.effect] > DECISION_SEVERITY[worst.effect] ? next : worst,
+  )
+}
+
+/** Last-match-wins scan of the compiled rules, then the baseline/unmapped fallback. */
+function evaluateCompiledRules(
+  intent: RoleCapabilityIntent,
+  rules: readonly CompiledCapabilityRule[],
+  tool: string,
+  pattern: string,
+  directory: string,
+): CapabilityEvaluation {
   let matched: CompiledCapabilityRule | undefined
   for (const rule of rules) {
-    if (!globMatches(rule.action, invocation.tool)) continue
+    if (!globMatches(rule.action, tool)) continue
     if (!resourceMatches(rule.resource, pattern, directory)) continue
     matched = rule
   }
@@ -279,16 +479,642 @@ export function evaluateRoleCapability(
     }
   }
 
-  if (isKnownAction(invocation.tool)) {
-    return { effect: "allow", reason: `${invocation.tool} matched no rule; host baseline allows` }
+  if (isKnownAction(tool)) {
+    return { effect: "allow", reason: `${tool} matched no rule; host baseline allows` }
   }
 
   const profile = deriveAccessProfile(intent)
   if (profile === "full-write") {
-    return { effect: "allow", reason: `unmapped tool ${invocation.tool} allowed under full-write profile` }
+    return { effect: "allow", reason: `unmapped tool ${tool} allowed under full-write profile` }
   }
   return {
     effect: "deny",
-    reason: `unmapped tool ${invocation.tool} denied under ${profile} profile`,
+    reason: `unmapped tool ${tool} denied under ${profile} profile`,
   }
+}
+
+/**
+ * A concrete `read`/`edit` target outside the workspace (lexically, or through
+ * a symlink) must clear `external_directory` before the tool's own rules are
+ * consulted. Both the lexical and the realpath spelling are evaluated and the
+ * stricter effect wins (deny > ask > allow). Returns `undefined` for internal
+ * targets, which keep the plain single-action evaluation.
+ */
+function evaluateExternalPathAccess(
+  intent: RoleCapabilityIntent,
+  rules: readonly CompiledCapabilityRule[],
+  tool: string,
+  pattern: string,
+  directory: string,
+): CapabilityEvaluation | undefined {
+  const containment = resolvePathContainment(pattern, directory)
+  if (containment.inside) return undefined
+  if (containment.real === undefined) {
+    return {
+      effect: "deny",
+      reason: `${tool} ${containment.lexical}: path could not be resolved for containment; denied fail-closed`,
+    }
+  }
+  const forms = containment.real === containment.lexical ? [containment.lexical] : [containment.lexical, containment.real]
+  const external = strictest(
+    forms.map((form) => evaluateCompiledRules(intent, rules, "external_directory", form, directory)),
+  )
+  if (external.effect !== "allow") {
+    return { effect: external.effect, reason: `external target ${forms.join(" -> ")}: ${external.reason}` }
+  }
+  return strictest(forms.map((form) => evaluateCompiledRules(intent, rules, tool, form, directory)))
+}
+
+/** Scanner result: the expected construct does not apply at this position. */
+const NO_CONSTRUCT = -1
+
+/** The separator width at `index` (`&&`, `||`, `|&`, `;`, `|`, `&`, newline), or 0; `>&`/`<&`/`&>` are redirections. */
+function separatorLength(src: string, index: number, current: string): number {
+  const char = src[index]
+  const next = src[index + 1]
+  if (char === "\n" || char === ";") return 1
+  if (char === "|") return next === "|" || next === "&" ? 2 : 1
+  if (char !== "&") return 0
+  if (next === "&") return 2
+  const previous = current[current.length - 1]
+  if (next === ">" || previous === ">" || previous === "<") return 0
+  return 1
+}
+
+/**
+ * Scan a backtick body starting after the opening backtick: `\\`, `` \` ``,
+ * `\$` (and `\"` inside double quotes) unescape, then the body is scanned as
+ * a command of its own. Returns the index after the closing backtick.
+ */
+function scanBacktick(src: string, start: number, out: string[], inDoubleQuotes: boolean): number | undefined {
+  let body = ""
+  let index = start
+  while (index < src.length) {
+    const char = src[index] as string
+    if (char === "\\") {
+      const next = src[index + 1]
+      if (next === undefined) return undefined
+      const unescapes = next === "`" || next === "\\" || next === "$" || (inDoubleQuotes && next === '"')
+      body += unescapes ? next : `${char}${next}`
+      index += 2
+      continue
+    }
+    if (char === "`") return scanCommand(body, 0, false, out) === undefined ? undefined : index + 1
+    body += char
+    index += 1
+  }
+  return undefined
+}
+
+/**
+ * Scan an arithmetic body starting after `$((`, extracting nested `$(...)`
+ * and backtick substitutions. Returns the index after the closing `))`, or
+ * `NO_CONSTRUCT` when the parens close as `)` + something else (then the
+ * construct is `$(` around a subshell).
+ */
+function scanArithmetic(src: string, start: number, out: string[]): number | undefined {
+  let depth = 2
+  let index = start
+  while (index < src.length) {
+    const char = src[index] as string
+    if (char === "\\") {
+      index += 2
+      continue
+    }
+    const nested = char === "`" || (char === "$" && src[index + 1] === "(") || char === '"' || char === "'"
+    if (nested) {
+      const end = scanQuotedOrSubstitution(src, index, out)
+      if (end === undefined) return undefined
+      index = end
+      continue
+    }
+    if (char === "(") depth += 1
+    if (char === ")") {
+      depth -= 1
+      if (depth === 0) return index + 1
+      if (depth === 1 && src[index + 1] !== ")") return NO_CONSTRUCT
+    }
+    index += 1
+  }
+  return undefined
+}
+
+/** Scan `$(...)` or `$((...))` starting at the `$`. */
+function scanDollarParen(src: string, start: number, out: string[]): number | undefined {
+  if (src[start + 2] === "(") {
+    const arithmetic = scanArithmetic(src, start + 3, out)
+    if (arithmetic !== NO_CONSTRUCT) return arithmetic
+  }
+  return scanCommand(src, start + 2, true, out)
+}
+
+/** Scan a double-quoted string starting after the opening quote; substitutions inside are extracted. */
+function scanDoubleQuoted(src: string, start: number, out: string[]): number | undefined {
+  let index = start
+  while (index < src.length) {
+    const char = src[index] as string
+    if (char === "\\") {
+      index += 2
+      continue
+    }
+    if (char === '"') return index + 1
+    if (char === "`" || (char === "$" && src[index + 1] === "(")) {
+      const end = char === "`" ? scanBacktick(src, index + 1, out, true) : scanDollarParen(src, index, out)
+      if (end === undefined) return undefined
+      index = end
+      continue
+    }
+    index += 1
+  }
+  return undefined
+}
+
+/**
+ * Scan the quote or substitution starting at `start` (`'`, `"`, backtick,
+ * `$(`, `$((`, `<(`, `>(`). Returns its end index, `undefined` when it is
+ * unterminated, or `NO_CONSTRUCT` when none starts there.
+ */
+function scanQuotedOrSubstitution(src: string, start: number, out: string[]): number | undefined {
+  const char = src[start]
+  const next = src[start + 1]
+  if (char === "'") {
+    const close = src.indexOf("'", start + 1)
+    return close < 0 ? undefined : close + 1
+  }
+  if (char === '"') return scanDoubleQuoted(src, start + 1, out)
+  if (char === "`") return scanBacktick(src, start + 1, out, false)
+  if (char === "$" && next === "(") return scanDollarParen(src, start, out)
+  if ((char === "<" || char === ">") && next === "(") return scanCommand(src, start + 2, true, out)
+  return NO_CONSTRUCT
+}
+
+/**
+ * Scan an unquoted command list from `start`, pushing each trimmed segment.
+ * With `closeParen` the scan ends at the unbalanced `)` and returns the index
+ * after it; otherwise it runs to the end. `undefined` means unterminated.
+ */
+function scanCommand(src: string, start: number, closeParen: boolean, out: string[]): number | undefined {
+  let current = ""
+  let depth = 0
+  const flush = (): void => {
+    const trimmed = current.trim()
+    if (trimmed.length > 0) out.push(trimmed)
+    current = ""
+  }
+  let index = start
+  while (index < src.length) {
+    const char = src[index] as string
+    if (char === "\\") {
+      if (src[index + 1] !== "\n") current += src.slice(index, index + 2)
+      index += 2
+      continue
+    }
+    const end = scanQuotedOrSubstitution(src, index, out)
+    if (end === undefined) return undefined
+    if (end !== NO_CONSTRUCT) {
+      current += src.slice(index, end)
+      index = end
+      continue
+    }
+    if (closeParen && char === "(") depth += 1
+    if (closeParen && char === ")") {
+      if (depth === 0) {
+        flush()
+        return index + 1
+      }
+      depth -= 1
+    }
+    const separator = separatorLength(src, index, current)
+    if (separator > 0) {
+      flush()
+      index += separator
+      continue
+    }
+    current += char
+    index += 1
+  }
+  if (closeParen) return undefined
+  flush()
+  return index
+}
+
+/**
+ * Split a shell command into every simple-command segment the shell would
+ * run: the top-level list split on `&&`, `||`, `;`, `|`, `|&`, `&` and
+ * newlines, plus (recursively) the bodies of `$(...)`, `<(...)`, `>(...)` and
+ * backtick substitutions, including those inside double quotes and inside
+ * arithmetic `$((...))`. Single quotes are literal; backslash escapes the next
+ * character. Returns `undefined` for an unterminated quote or substitution.
+ */
+export function extractShellSegments(command: string): string[] | undefined {
+  const segments: string[] = []
+  return scanCommand(command, 0, false, segments) === undefined ? undefined : segments
+}
+
+/** One shell word: its raw spelling and its quote-removed value (substitutions kept verbatim). */
+interface ShellWord {
+  readonly raw: string
+  readonly value: string
+}
+
+/** Split one segment into words on unquoted blanks, removing quotes and escapes from each value. */
+function splitShellWords(segment: string): ShellWord[] {
+  const words: ShellWord[] = []
+  let raw = ""
+  let value = ""
+  const flush = (): void => {
+    if (raw.length > 0) words.push({ raw, value })
+    raw = ""
+    value = ""
+  }
+  let index = 0
+  while (index < segment.length) {
+    const char = segment[index] as string
+    if (char === " " || char === "\t") {
+      flush()
+      index += 1
+      continue
+    }
+    if (char === "\\") {
+      raw += segment.slice(index, index + 2)
+      value += segment[index + 1] ?? ""
+      index += 2
+      continue
+    }
+    const end = scanQuotedOrSubstitution(segment, index, [])
+    if (end === NO_CONSTRUCT) {
+      raw += char
+      value += char
+      index += 1
+      continue
+    }
+    const stop = end ?? segment.length
+    const text = segment.slice(index, stop)
+    raw += text
+    if (char === "'") value += text.slice(1, -1)
+    else if (char === '"') value += text.slice(1, -1).replace(/\\([\\"$`])/g, "$1")
+    else value += text
+    index = stop
+  }
+  flush()
+  return words
+}
+
+const SHELL_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+const PREFIX_COMMANDS = new Set(["time", "nohup", "command", "exec", "env"])
+const PREFIX_OPTIONS_WITH_VALUE = new Set(["-u", "--unset", "-C", "--chdir", "-a"])
+
+/** Drop leading prefix options (and `--`) after a prefix command. */
+function skipPrefixOptions(words: readonly ShellWord[]): ShellWord[] {
+  let index = 0
+  while (index < words.length) {
+    const word = (words[index] as ShellWord).value
+    if (word === "--") return words.slice(index + 1)
+    if (!word.startsWith("-")) break
+    index += PREFIX_OPTIONS_WITH_VALUE.has(word) ? 2 : 1
+  }
+  return words.slice(index)
+}
+
+function countChar(text: string, char: string): number {
+  return text.split(char).length - 1
+}
+
+/** Strip unbalanced trailing `)`/`}` grouping from the last word, dropping it when nothing remains. */
+function stripGroupingTail(words: readonly ShellWord[]): ShellWord[] {
+  const last = words[words.length - 1]
+  if (last === undefined) return [...words]
+  let { raw, value } = last
+  for (;;) {
+    const closer = raw[raw.length - 1]
+    if (closer !== ")" && closer !== "}") break
+    if (countChar(raw, closer) <= countChar(raw, closer === ")" ? "(" : "{")) break
+    raw = raw.slice(0, -1)
+    if (value.endsWith(closer)) value = value.slice(0, -1)
+  }
+  const head = words.slice(0, -1)
+  return raw.length > 0 ? [...head, { raw, value }] : head
+}
+
+/**
+ * Strip leading grouping (`(`, `{`, `!`), prefix commands (`time`, `nohup`,
+ * `command`, `exec`, `env` with its options, by basename) and `KEY=VAL`
+ * assignments, repeatedly, so the first word is the command that actually
+ * runs; unbalanced trailing `)`/`}` grouping is stripped too.
+ */
+function stripCommandPrefixes(words: readonly ShellWord[]): ShellWord[] {
+  let rest = stripGroupingTail(words)
+  for (;;) {
+    const head = rest[0]
+    if (head === undefined) return rest
+    const ungrouped = head.value.replace(/^[({!]+/, "")
+    if (ungrouped !== head.value) {
+      const tail = rest.slice(1)
+      rest = ungrouped.length > 0 ? [{ raw: head.raw.replace(/^[({!]+/, ""), value: ungrouped }, ...tail] : tail
+      continue
+    }
+    if (SHELL_ASSIGNMENT.test(head.value)) {
+      rest = rest.slice(1)
+      continue
+    }
+    if (PREFIX_COMMANDS.has(commandName(head.value))) {
+      rest = skipPrefixOptions(rest.slice(1))
+      continue
+    }
+    return rest
+  }
+}
+
+const GIT_OPTIONS_WITH_VALUE = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
+  "--super-prefix",
+])
+const GIT_FLAGS = new Set([
+  "--no-pager",
+  "-p",
+  "--paginate",
+  "--bare",
+  "--no-replace-objects",
+  "--literal-pathspecs",
+  "--glob-pathspecs",
+  "--noglob-pathspecs",
+  "--icase-pathspecs",
+  "--exec-path",
+])
+
+/** Drop git global options before the subcommand (`-C <dir>`, `-C<dir>`, `--git-dir=<dir>`, `--no-pager`, ...). */
+function stripGitGlobalOptions(args: readonly string[]): string[] {
+  let index = 0
+  while (index < args.length) {
+    const arg = args[index] as string
+    const name = arg.startsWith("--") && arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg
+    const attachedShort = /^-[Cc]./.test(arg)
+    if (GIT_FLAGS.has(arg) || attachedShort || (name !== arg && (GIT_OPTIONS_WITH_VALUE.has(name) || name === "--exec-path"))) {
+      index += 1
+      continue
+    }
+    if (GIT_OPTIONS_WITH_VALUE.has(arg)) {
+      index += 2
+      continue
+    }
+    break
+  }
+  return args.slice(index)
+}
+
+/** True when `rm` arguments request a recursive force removal in any spelling (options end at `--`). */
+function isRecursiveForceRm(args: readonly string[]): boolean {
+  let recursive = false
+  let force = false
+  for (const arg of args) {
+    if (arg === "--") break
+    if (/^-[A-Za-z]+$/.test(arg)) {
+      recursive ||= /[rR]/.test(arg)
+      force ||= arg.includes("f")
+    } else if (arg.startsWith("--") && arg.length > 2) {
+      recursive ||= "--recursive".startsWith(arg)
+      force ||= "--force".startsWith(arg)
+    }
+  }
+  return recursive && force
+}
+
+/** The command's basename (`/usr/bin/git` → `git`). */
+function commandName(word: string): string {
+  return word.slice(word.lastIndexOf("/") + 1)
+}
+
+/**
+ * The normalized form of one segment: prefixes stripped, the binary path
+ * reduced to its basename, git global options dropped, words re-joined with
+ * single spaces, and any recursive-force `rm` rewritten to `rm -rf <args>`.
+ */
+function normalizeShellSegment(segment: string): string {
+  const words = stripCommandPrefixes(splitShellWords(segment)).map((word) => word.value)
+  const head = words[0]
+  if (head === undefined) return ""
+  const name = commandName(head)
+  const args = words.slice(1)
+  if (name === "git") return ["git", ...stripGitGlobalOptions(args)].join(" ")
+  if (name === "rm" && isRecursiveForceRm(args)) return ["rm", "-rf", ...args].join(" ")
+  return [name, ...args].join(" ")
+}
+
+const RM_RF_RESOURCE = "rm -rf *"
+const REDIRECTION = /^(?:\d*(?:>>?|<<?|>&|<&|>\|)|&>>?)/
+/** Accepted `TMPDIR` expansion prefixes and the shell's fallback when `TMPDIR` is unset or empty. */
+const TMPDIR_EXPANSIONS: ReadonlyMap<string, string | undefined> = new Map([
+  ["$TMPDIR/", undefined],
+  ["${TMPDIR}/", undefined],
+  ["${TMPDIR:-/tmp}/", "/tmp"],
+  ["${TMPDIR:-/private/tmp}/", "/private/tmp"],
+])
+const TMPDIR_PREFIXES = [...TMPDIR_EXPANSIONS.keys()]
+const SAFE_OPERAND = /^[A-Za-z0-9._/@%+=:,-]+$/
+const SAFE_QUOTED_OPERAND = /^[A-Za-z0-9._/@%+=:, -]+$/
+
+/** The `rm` operands (raw), or `undefined` when there are none or an option follows an operand. */
+function rmOperands(args: readonly ShellWord[]): ShellWord[] | undefined {
+  const operands: ShellWord[] = []
+  let parsingOptions = true
+  let skipNext = false
+  for (const word of args) {
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    const redirection = REDIRECTION.exec(word.raw)
+    if (redirection !== null) {
+      skipNext = redirection[0].length === word.raw.length
+      continue
+    }
+    if (parsingOptions && word.raw === "--") {
+      parsingOptions = false
+      continue
+    }
+    if (parsingOptions && word.value.startsWith("-") && word.value.length > 1) {
+      if (operands.length > 0) return undefined
+      continue
+    }
+    operands.push(word)
+  }
+  return operands.length > 0 ? operands : undefined
+}
+
+/** True when every `TMPDIR` mention in the command is one of the accepted read-only expansion prefixes. */
+function onlyTmpdirExpansions(command: string): boolean {
+  const mentions = command.split("TMPDIR").length - 1
+  const expansions = TMPDIR_PREFIXES.reduce((count, prefix) => count + command.split(prefix).length - 1, 0)
+  return mentions === expansions
+}
+
+/**
+ * The literal absolute path one raw `rm` operand names, or `undefined` when it
+ * is not provably literal: matching surrounding quotes are stripped, a leading
+ * `$TMPDIR/`-style prefix expands as the shell would from a non-empty
+ * `ctx.env.TMPDIR`, else from its `:-` default (a bare `$TMPDIR/` with no value
+ * is refused), only when the command never otherwise mentions `TMPDIR`; the
+ * rest must be plain path characters (no substitution, glob, variable, escape
+ * or tilde).
+ */
+function literalRmOperand(raw: string, command: string, ctx: CapabilityEvalContext): string | undefined {
+  const quote = raw.length >= 2 && (raw[0] === "'" || raw[0] === '"') && raw.endsWith(raw[0]) ? raw[0] : undefined
+  let text = quote === undefined ? raw : raw.slice(1, -1)
+  let prefix = ""
+  const tmpdirPrefix = quote === "'" ? undefined : TMPDIR_PREFIXES.find((candidate) => text.startsWith(candidate))
+  if (tmpdirPrefix !== undefined) {
+    if (!onlyTmpdirExpansions(command)) return undefined
+    const envTmpdir = ctx.env.TMPDIR
+    const value = envTmpdir !== undefined && envTmpdir !== "" ? envTmpdir : TMPDIR_EXPANSIONS.get(tmpdirPrefix)
+    if (value === undefined) return undefined
+    prefix = `${value}/`
+    text = text.slice(tmpdirPrefix.length)
+  }
+  if (!(quote === undefined ? SAFE_OPERAND : SAFE_QUOTED_OPERAND).test(text)) return undefined
+  const path = `${prefix}${text}`
+  return isAbsolute(path) ? path : undefined
+}
+
+/** The shared-tmpdir roots a role may `rm -rf` inside: empty unless it holds an edit-allow shared-tmpdir grant. */
+function sharedTmpdirRoots(intent: RoleCapabilityIntent, ctx: CapabilityEvalContext): string[] {
+  const granted = (intent.external.grants ?? []).some((grant) => grant.dir === "shared-tmpdir" && grant.edit === "allow")
+  if (!granted) return []
+  const roots = resolveCapabilityDirPatterns("shared-tmpdir", ctx).map((pattern) => pattern.replace(/\/\*\*$/, ""))
+  const envTmpdir = ctx.env.TMPDIR
+  if (envTmpdir !== undefined && isAbsolute(envTmpdir)) roots.push(join(envTmpdir, "opencode"))
+  return [...new Set(roots)]
+}
+
+/** True when every operand of the segment's `rm` is a literal path strictly inside a shared-tmpdir root. */
+function rmTargetsSharedTmpdirOnly(
+  segment: string,
+  command: string,
+  roots: readonly string[],
+  ctx: CapabilityEvalContext,
+): boolean {
+  const words = stripCommandPrefixes(splitShellWords(segment))
+  const head = words[0]
+  if (head === undefined || commandName(head.value) !== "rm") return false
+  const operands = rmOperands(words.slice(1))
+  if (operands === undefined) return false
+  return operands.every((operand) => {
+    const path = literalRmOperand(operand.raw, command, ctx)
+    if (path === undefined) return false
+    return roots.some(
+      (root) =>
+        resolvePathContainment(path, root, { requireStrictChild: true, checkIntermediateSymlinksFromRoot: true }).inside,
+    )
+  })
+}
+
+/** The resources of every shell deny rule matching any of the forms. */
+function matchingShellDenies(
+  rules: readonly CompiledCapabilityRule[],
+  forms: readonly string[],
+  directory: string,
+): Set<string> {
+  const denies = new Set<string>()
+  for (const rule of rules) {
+    if (rule.effect !== "deny" || !globMatches(rule.action, "shell")) continue
+    if (forms.some((form) => resourceMatches(rule.resource, form, directory))) denies.add(rule.resource)
+  }
+  return denies
+}
+
+interface ShellEvaluationScope {
+  readonly intent: RoleCapabilityIntent
+  readonly rules: readonly CompiledCapabilityRule[]
+  readonly command: string
+  readonly directory: string
+  readonly ctx: CapabilityEvalContext
+}
+
+/**
+ * One segment: the raw trimmed and the normalized form are both evaluated and
+ * the stricter wins. A deny whose only matching deny rule is `rm -rf *` is
+ * lifted for a shared-tmpdir-granted role when every operand is a literal
+ * path strictly inside a shared-tmpdir root (see `rmTargetsSharedTmpdirOnly`).
+ */
+function evaluateShellSegment(scope: ShellEvaluationScope, segment: string): CapabilityEvaluation {
+  const { intent, rules, command, directory, ctx } = scope
+  const normalized = normalizeShellSegment(segment)
+  const forms = normalized === segment || normalized === "" ? [segment] : [segment, normalized]
+  const evaluate = (ruleSet: readonly CompiledCapabilityRule[]): CapabilityEvaluation =>
+    strictest(forms.map((form) => evaluateCompiledRules(intent, ruleSet, "shell", form, directory)))
+  const verdict = evaluate(rules)
+  if (verdict.effect !== "deny") return verdict
+
+  const denies = matchingShellDenies(rules, forms, directory)
+  if (denies.size !== 1 || !denies.has(RM_RF_RESOURCE)) return verdict
+  const roots = sharedTmpdirRoots(intent, ctx)
+  if (roots.length === 0 || !rmTargetsSharedTmpdirOnly(segment, command, roots, ctx)) return verdict
+  const lifted = evaluate(rules.filter((rule) => !(rule.resource === RM_RF_RESOURCE && rule.effect === "deny")))
+  if (lifted.effect === "deny") return verdict
+  return { effect: lifted.effect, reason: `rm -rf inside the shared tmpdir: ${lifted.reason}` }
+}
+
+/**
+ * A concrete shell command: the full raw text is checked first against the
+ * substring rules (`*...*`, e.g. privileged paths), then every segment from
+ * `extractShellSegments` is evaluated on its own (`evaluateShellSegment`);
+ * any deny wins, then any ask, else allow. An unterminated quote or
+ * substitution is denied.
+ */
+function evaluateShellCommand(scope: ShellEvaluationScope): CapabilityEvaluation {
+  const { intent, rules, command, directory } = scope
+  const substringRules = rules.filter(
+    (rule) =>
+      globMatches(rule.action, "shell") && rule.resource.length > 1 && rule.resource.startsWith("*") && rule.resource.endsWith("*"),
+  )
+  const whole = evaluateCompiledRules(intent, substringRules, "shell", command, directory)
+  if (whole.effect === "deny") return { effect: "deny", reason: `full command: ${whole.reason}` }
+
+  const segments = extractShellSegments(command)
+  if (segments === undefined) {
+    return { effect: "deny", reason: "shell command has an unterminated quote or substitution; denied fail-closed" }
+  }
+  if (segments.length === 0) return evaluateCompiledRules(intent, rules, "shell", command, directory)
+  const verdicts = segments.map((segment) => {
+    const verdict = evaluateShellSegment(scope, segment)
+    return verdict.effect === "allow" ? verdict : { effect: verdict.effect, reason: `segment "${segment}": ${verdict.reason}` }
+  })
+  return strictest(verdicts)
+}
+
+/**
+ * Evaluate one role capability invocation against the host-neutral intent.
+ *
+ * Resolution mirrors the host compiler exactly: the ordered rules are scanned
+ * and the **last** matching rule wins. When no rule matches, a recognized
+ * capability action falls back to the host baseline (`allow`); an unmapped tool
+ * name defaults to `deny` for a read-only or scoped-write profile and `allow`
+ * for a full-write profile (the LLM-error guardrail, not an OS sandbox). A
+ * concrete `read`/`edit` target outside the workspace is first gated by
+ * `external_directory`, as the host checks it (see
+ * `evaluateExternalPathAccess`). A concrete shell command is evaluated per
+ * segment (see `evaluateShellCommand`); the compiled rules stay the same.
+ */
+export function evaluateRoleCapability(
+  role: AgentRoleKey,
+  invocation: CapabilityInvocation,
+  ctx: CapabilityEvalContext,
+): CapabilityEvaluation {
+  const intent = ROLE_CAPABILITY_INTENTS[role]
+  const directory = invocation.directory ?? ctx.directory
+  const pattern = invocation.pattern ?? "*"
+  const rules = compileCapabilityRules(intent, ctx)
+
+  if ((invocation.tool === "read" || invocation.tool === "edit") && pattern !== "*") {
+    const external = evaluateExternalPathAccess(intent, rules, invocation.tool, pattern, directory)
+    if (external !== undefined) return external
+  }
+  if (invocation.tool === "shell" && pattern !== "*") {
+    return evaluateShellCommand({ intent, rules, command: pattern, directory, ctx })
+  }
+  return evaluateCompiledRules(intent, rules, invocation.tool, pattern, directory)
 }

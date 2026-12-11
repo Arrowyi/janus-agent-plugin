@@ -1501,6 +1501,39 @@ describe("review-seat model overlap advisories", () => {
     expect(combinedMessage(outcome)).toContain("tech_lead_model")
   })
 
+  it('refuses to continue a solution-reviewer code_plan_review session at stage "plan"', async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedJob(fake, "code-engineer-senior", ["opencode-go/deepseek-v4.1-flash"])
+    const message = 'solution-reviewer stage "plan" reviews cannot be continued; start a fresh solution-reviewer dispatch with stage "plan"'
+
+    for (const reviewsJobIDs of [[jobID], undefined]) {
+      const outcome = await continueGuard(fake, {
+        targetRole: "solution-reviewer",
+        targetProtocol: "code_plan_review",
+        targetStage: "plan",
+        targetModel: "opencode-go/glm-5.3-flash",
+        reviewsJobIDs,
+      })
+      expect(outcome).toEqual({ ok: false, message })
+    }
+  })
+
+  it("keeps admitting a plan-contract continuation at stage final and with no recorded stage", async () => {
+    const fake = createFakeSdk()
+    const jobID = await seedJob(fake, "code-engineer-senior", ["opencode-go/deepseek-v4.1-flash"])
+
+    for (const targetStage of ["final", undefined] as const) {
+      const outcome = await continueGuard(fake, {
+        targetRole: "solution-reviewer",
+        targetProtocol: "code_plan_review",
+        targetStage,
+        targetModel: "opencode-go/glm-5.3-flash",
+        reviewsJobIDs: [jobID],
+      })
+      expect(keysOf(outcome)).toEqual(["solution-reviewer|glm53flash|tech-lead|glm53"])
+    }
+  })
+
   it("merges the tech-lead reference advisory with the per-job advisories at stage final and dedupes them", async () => {
     const fake = createFakeSdk()
     const firstJob = await seedJob(fake, "code-engineer-senior", ["opencode-go/glm-5.3-flash"])

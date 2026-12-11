@@ -111,6 +111,7 @@ export function grokCapabilityContext(
   env: NodeJS.ProcessEnv,
   directory: string,
   privilegedPaths?: readonly string[],
+  hostReadOnlyExceptions?: readonly string[],
 ): CapabilityEvalContext {
   const pluginConfig: JanusPluginConfig = JanusPluginConfigSchema.parse({
     writer_docs_roots: config.writer_docs_roots,
@@ -123,5 +124,6 @@ export function grokCapabilityContext(
     pluginConfig,
     directory,
     ...(privilegedPaths !== undefined ? { privilegedPaths } : {}),
+    ...(hostReadOnlyExceptions !== undefined && hostReadOnlyExceptions.length > 0 ? { hostReadOnlyExceptions } : {}),
   }
 }

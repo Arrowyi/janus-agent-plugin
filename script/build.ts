@@ -12,6 +12,7 @@
 //   packages/grok-build-adapter/src/cli.ts -> dist/janus-grok.js
 //   packages/grok-build-adapter/src/hook-runner.ts -> dist/grok-hook-runner.js
 //   script/uninstall-local.ts -> dist/janus-uninstall.js
+//   packages/agent-runtime/src/milestone-cli.ts -> dist/janus-milestone.js
 //
 // The memory-mcp entry is optional: if its source file does not exist yet, the
 // script prints a warning and continues, so the script is correct both before
@@ -85,6 +86,13 @@ const jobs: BuildJob[] = [
     outfile: join(DIST_DIR, "janus-uninstall.js"),
     required: true,
     naming: "janus-uninstall.js",
+  },
+  // The installed `bin/janus-milestone` shim execs this bundle.
+  {
+    entrypoint: join(REPO_ROOT, "packages/agent-runtime/src/milestone-cli.ts"),
+    outfile: join(DIST_DIR, "janus-milestone.js"),
+    required: true,
+    naming: "janus-milestone.js",
   },
 ]
 

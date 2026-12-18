@@ -58,14 +58,15 @@ describe("consultation mode consistency", () => {
     expect(prompt).not.toContain("- **select** —")
   })
 
-  test("the generated core skill carries the mode card once, with no marker or role-prompt duplicate", async () => {
+  test("the mode-routing card lives in its principle fragment and is not duplicated into consultation/SKILL.md", async () => {
     const skill = await readAsset(skillPath("consultation"))
     const fragment = (await readAsset("assets/principles/mode-routing.md")).trim()
     const core = await readAsset("skill-src/consultation/core.md")
 
-    expect(skill).toContain(fragment)
+    expect(fragment).toContain("**Mode card** (first match wins)")
+    expect(skill).not.toContain(fragment)
     expect(skill).not.toContain("<!-- MODE-ROUTING -->")
-    expect(skill.split("**Mode card** (first match wins)").length - 1).toBe(1)
+    expect(skill).toContain("primary role's shared Mode Routing card")
     expect(core).not.toContain("Route by **ask**, not by sentence")
     for (const role of ["janus", "consultant"]) {
       const prompt = await readAsset(`assets/agents/${role}.md`)
@@ -137,17 +138,13 @@ describe("consultation mode consistency", () => {
     }
   })
 
-  test("the shared engineering principles fragment is generated into the design skill once", async () => {
-    const fragment = (await readAsset("assets/principles/engineering-principles.md")).trim()
-    const skill = await readAsset(skillPath("consultation-design"))
-
-    expect(skill).toContain(fragment)
-    expect(skill.split(fragment).length - 1).toBe(1)
-    expect(skill).not.toContain("<!-- ENGINEERING-PRINCIPLES -->")
-  })
-
-  test("the design skill embeds the architecture-principles and mental-model-review fragments once", async () => {
+  test("role-owned principle fragments live in assets/principles and are not duplicated into generated skills", async () => {
     const cases = [
+      {
+        asset: "assets/principles/engineering-principles.md",
+        marker: "<!-- ENGINEERING-PRINCIPLES -->",
+        distinctive: "DRY applies to knowledge, not shape.",
+      },
       {
         asset: "assets/principles/architecture-principles.md",
         marker: "<!-- ARCHITECTURE-PRINCIPLES -->",
@@ -160,27 +157,65 @@ describe("consultation mode consistency", () => {
         distinctive:
           "Regimes are graded per change locality, not per repository: a touched area can be R1 while a directory over is R3.",
       },
+      {
+        asset: "assets/principles/user-facing-style.md",
+        marker: "<!-- USER-FACING-STYLE -->",
+        distinctive: "## User-Facing Style",
+      },
     ] as const
 
     for (const { asset, marker, distinctive } of cases) {
       const fragment = (await readAsset(asset)).trim()
-      const skill = await readAsset(skillPath("consultation-design"))
+      expect(fragment).toContain(distinctive)
 
-      expect(skill).toContain(fragment)
-      expect(skill.split(fragment).length - 1).toBe(1)
-      expect(skill).not.toContain(marker)
-      expect(skill.split(distinctive).length - 1).toBe(1)
+      for (const name of Object.keys(SKILL_PATHS) as Array<keyof typeof SKILL_PATHS>) {
+        const skill = await readAsset(skillPath(name))
+        expect(skill).not.toContain(fragment)
+        expect(skill).not.toContain(marker)
+        expect(skill).not.toContain(distinctive)
+      }
     }
   })
 
-  test("the user-facing-style fragment is embedded once in each of the three generated skills", async () => {
-    const fragment = (await readAsset("assets/principles/user-facing-style.md")).trim()
-
-    for (const name of Object.keys(SKILL_PATHS) as Array<keyof typeof SKILL_PATHS>) {
+  test("all three skills declare internal playbook ownership without disable-model-invocation", async () => {
+    for (const [name, entry] of [
+      ["consultation", "`consultant`"],
+      ["consultation-design", "`architect`"],
+      ["consultation-doc", "`author`"],
+    ] as const) {
       const skill = await readAsset(skillPath(name))
-      expect(skill).toContain(fragment)
-      expect(skill.split(fragment).length - 1).toBe(1)
-      expect(skill).not.toContain("<!-- USER-FACING-STYLE -->")
+      const frontMatter = skill.slice(0, skill.indexOf("\n---\n", 4) + 5)
+      expect(frontMatter).toContain("Internal workflow playbook loaded by Janus primary entry")
+      expect(frontMatter).toContain(entry)
+      expect(frontMatter).toContain("for direct use invoke the primary entry")
+      expect(frontMatter).not.toContain("disable-model-invocation: true")
+    }
+  })
+
+  test("consultation-design carries AC#, mechanical regime-to-ceremony binding, two-phase inline handoff, and Backflow Packet", async () => {
+    const skill = await readAsset(skillPath("consultation-design"))
+
+    for (const marker of [
+      "`AC#` Observable Acceptance Criteria",
+      "scenario/trigger -> expected observable outcome",
+      "Compact RFC",
+      "Full Design Record",
+      "regime in {R1, R2}",
+      "regime in {R0, R3, R4}",
+      "phase: plan-and-confirm",
+      "0 workspace edits",
+      "voids the Phase-1 Stage-1 pass",
+      "Backflow Packet",
+      "design_path",
+      "plan_path",
+      "repo_evidence",
+      "decision_question",
+    ]) {
+      expect(skill).toContain(marker)
+    }
+
+    for (const forbidden of ["janus_dispatch", "janus_dispatch_continue", "return_handle"]) {
+      expect(skill).not.toContain(forbidden)
     }
   })
 
@@ -333,7 +368,7 @@ describe("consultation mode consistency", () => {
     expect(doc).toContain('protocol: "counter_evidence"')
   })
 
-  test("the consultant prompt and the skill agree on the channel policy", async () => {
+  test("the consultant prompt and the skill agree on the channel policy without duplicating the ladder", async () => {
     const consultant = await readAsset("assets/agents/consultant.md")
     const skill = await readAsset(skillPath("consultation"))
     const fragment = (await readAsset("assets/principles/channel-policy.md")).trim()
@@ -341,9 +376,9 @@ describe("consultation mode consistency", () => {
     expect(fragment).toContain("| T0 public |")
     expect(fragment).toContain("| T3 gated deep web |")
     expect(fragment).toContain("host-provided tool")
-    expect(skill).toContain(fragment)
-    expect(skill.split(fragment).length - 1).toBe(1)
+    expect(skill).not.toContain(fragment)
     expect(skill).not.toContain("<!-- CHANNEL-POLICY -->")
+    expect(skill).toContain("primary role's shared Channel Policy ladder")
 
     expect(consultant).toContain("shared channel ladder (Channel Policy)")
     expect(consultant).not.toMatch(/\bT[0-3]\b/)

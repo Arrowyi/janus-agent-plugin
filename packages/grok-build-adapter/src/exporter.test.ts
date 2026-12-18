@@ -701,6 +701,56 @@ describe("export-time cross-family check", () => {
       expect(readFileSync(join(h.cursorDir, "agents", `janus-agent-${role}.md`), "utf8")).toContain(block)
     }
   })
+
+  it("bakes protocol cards once per protocol role and binds absolute installRoot CLI paths", async () => {
+    const { ctx, h, installRoot } = makeFixture()
+    await exportGrok(ctx)
+
+    // code-reviewer-junior / code-reviewer-senior: common + milestone once, before model block
+    for (const seat of ["code-reviewer-junior", "code-reviewer-senior"] as const) {
+      const text = readFileSync(join(h.cursorDir, "agents", `janus-agent-${seat}.md`), "utf8")
+      expect(text.split("## Protocol: code_plan_review").length - 1).toBe(1)
+      expect(text).toContain("### Single-Milestone Patch Review")
+      expect(text).not.toContain("### Stage 1 — Plan Review")
+      expect(text).not.toContain("### Stage 2 — Final Diff Review")
+      expect(text).not.toContain("<!-- section:")
+      expect(text.indexOf("## Protocol: code_plan_review")).toBeLessThan(text.indexOf("## Driving "))
+    }
+
+    // solution-reviewer: design_premortem + code_plan_review (common once + plan + final), no milestone
+    const solution = readFileSync(join(h.cursorDir, "agents", "janus-agent-solution-reviewer.md"), "utf8")
+    expect(solution.split("## Protocol: design_premortem").length - 1).toBe(1)
+    expect(solution.split("## Protocol: code_plan_review").length - 1).toBe(1)
+    expect(solution).toContain("### Stage 1 — Plan Review")
+    expect(solution).toContain("### Stage 2 — Final Diff Review")
+    expect(solution).not.toContain("### Single-Milestone Patch Review")
+    expect(solution).not.toContain("<!-- section:")
+    expect(solution.indexOf("## Protocol: code_plan_review")).toBeLessThan(solution.indexOf("## Driving "))
+
+    // consultant-critic: all three consultation-challenge protocol cards once, before model block
+    const critic = readFileSync(join(h.cursorDir, "agents", "janus-agent-consultant-critic.md"), "utf8")
+    expect(critic.split("## Protocol: counter_evidence").length - 1).toBe(1)
+    expect(critic.split("## Protocol: hypothesis_matrix").length - 1).toBe(1)
+    expect(critic.split("## Protocol: plan_robustness").length - 1).toBe(1)
+    expect(critic.indexOf("## Protocol: plan_robustness")).toBeLessThan(critic.indexOf("## Driving "))
+
+    // Absolute <installRoot>/bin/janus-milestone in tech-lead, janus, architect
+    const techLead = readFileSync(join(h.cursorDir, "agents", "janus-agent-tech-lead.md"), "utf8")
+    const janusSkill = readFileSync(join(h.cursorDir, "skills", "janus-skill-janus", "SKILL.md"), "utf8")
+    const architectSkill = readFileSync(join(h.cursorDir, "skills", "janus-skill-architect", "SKILL.md"), "utf8")
+    for (const surface of [techLead, janusSkill, architectSkill]) {
+      expect(surface).toContain(`- Milestone controller CLI: \`${installRoot}/bin/janus-milestone\``)
+    }
+
+    // Absolute <installRoot>/bin/janus-context in all native dispatch hubs
+    const consultantAgent = readFileSync(join(h.cursorDir, "agents", "janus-agent-consultant.md"), "utf8")
+    const authorAgent = readFileSync(join(h.cursorDir, "agents", "janus-agent-author.md"), "utf8")
+    const consultantSkill = readFileSync(join(h.cursorDir, "skills", "janus-skill-consultant", "SKILL.md"), "utf8")
+    const authorSkill = readFileSync(join(h.cursorDir, "skills", "janus-skill-author", "SKILL.md"), "utf8")
+    for (const surface of [techLead, consultantAgent, authorAgent, janusSkill, architectSkill, consultantSkill, authorSkill]) {
+      expect(surface).toContain(`- Project context CLI (read-only): \`${installRoot}/bin/janus-context\``)
+    }
+  })
 })
 
 describe("uninstallGrok — Janus-only", () => {

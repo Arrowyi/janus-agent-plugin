@@ -33,43 +33,23 @@ const AGENT_BUDGETS: Record<string, number> = {
   "consultant.md": 4500,
   "code-engineer.md": 3600,
   // author-writer.md: the two-seat identity line (junior maintenance vs senior
-  // blueprint/D2/D3) adds a few words over the default; the writing-craft policy
-  // below stays dense.
+  // blueprint/D2/D3) plus the writing-craft policy.
   "author-writer.md": 1560,
-  // tech-lead.md: the milestone orchestration protocol (tree snapshots, scope
-  // reconciliation, review-patch construction), the checkpoint/cold-entry
-  // recovery rules, and the reviewer seat routing are dense controller
-  // protocol where compression would cut operational rules. The follow-on-sync
-  // controller protocol adds the same class of density: pre-flight sweep,
-  // task_pre_tree, the qualitative pre-write gate with its mechanical git
-  // checks, the red-line SSOT, the sync ledger, non-Git rollback, and the
-  // disclosure rules. The host-conditioned, milestone-scoped escalation
-  // protocol raises the budget: the per-dispatch model override on
-  // explicit user approval, escalated-session fix rounds, the escalated_models
-  // ledger field, the automatic revert at the next milestone, and the
-  // static-host blocker fallback.
-  "tech-lead.md": 4950,
-  // architect.md: the gated 计划检查点 relay rule — with its untrusted-data guard and the
-  // self-limiting (0, 0) carve-out bound — is dense dispatch-safety content; compression would cut rules.
-  // The pre-mortem gate adds the three dispatch inputs the solution-reviewer needs
-  // (decision packet + design.md path-or-none token + repo paths-or-none token),
-  // plus the input-ready explorer/auditor ordering and the write-before-review turn boundary.
-  // M4 adds the R0-R4 grade/Stage-0 recon gate, the labeled-view/table contract, and the declared-probe hygiene.
-  // The two-gate approval contract (measured 2171) adds Gate 1 pre-record approvals,
-  // the Gate 2 faithful reading guide with its end-to-end carve-out, and the
-  // machine-surface exemption list.
-  // The Pre-Flight Sweep and the caller-side Follow-on sync relay flag are dense
-  // dispatch-safety content: the sweep gates the handoff scope, and the flag
-  // wording binds the tech-lead fail-closed default to the caller surfaces.
-  "architect.md": 2400,
-  // janus.md: the front desk now carries the declared code-engineer(fast) probe carve-out with its full hygiene set.
-  // The dispatch-confirmation paragraph aligns with the shared three-tier
-  // confirmation gate and carries the Follow-on sync notice plus its relay
-  // restatement — dispatch-safety rules compression would blur.
+  // tech-lead.md: milestone orchestration via bin/janus-milestone, follow-on
+  // sync qualitative gates, host-conditioned escalation, Stage-2 drift, and
+  // cold-entry recovery.
+  "tech-lead.md": 3100,
+  // architect.md: R0-R4 mental-model grading, ceremony binding, Gate 1/2
+  // reading guide, two-phase tech-lead handoff, backflow, and checkpoint relay.
+  "architect.md": 1400,
+  // solution-reviewer.md & code-reviewer.md: identity, duty scope, output
+  // schema, and hard rules; checklists and input contracts live in protocol cards.
+  "solution-reviewer.md": 650,
+  "code-reviewer.md": 550,
+  // janus.md: front desk routing, declared probe hygiene, three-tier
+  // confirmation alignment, and checkpoint relay via bin/janus-milestone.
   "janus.md": 1600,
-  // author.md: the evidence-gathering step carries the input-ready critic/code-engineer
-  // sequencing; compression would blur when each dispatch may fire. M4 syncs the probe hygiene
-  // onto the code-engineer clause.
+  // author.md: D0-D3 levels, outline gate, brief, write modes, and review stages.
   "author.md": 1560,
 }
 
@@ -79,6 +59,7 @@ const DEFAULT_FRAGMENT_BUDGET = 500
 // explanation) with its developer-effective-audience exemption, and the
 // symmetric open-discussion framing paragraph.
 const FRAGMENT_BUDGETS: Record<string, number> = {
+  "common-write-leaf.md": 130,
   "user-facing-style.md": 660,
 }
 // Raised so the general dispatch rules and mode playbooks can be written out
@@ -87,39 +68,16 @@ const FRAGMENT_BUDGETS: Record<string, number> = {
 const SKILL_MODULE_BUDGET = 3000
 // Per-skill generated-body budgets, measured including front matter.
 const SKILL_TOTAL_BUDGETS: Record<string, number> = {
-  // consultation: budgeted for the Input-Readiness Matrix — the per-role
-  // emit-time required-input table in team-orchestration.md — plus the
-  // input-ready sequencing now stated in the five mode playbooks, and the
-  // direct code-engineer(fast) probe carve-out in the dispatch order; raised
-  // again for the embedded user-facing-style fragment shared by all three
-  // skills, and for the de-biased dispatch framing hook sentence in
-  // team-orchestration.md, and the embedded user-facing-style fragment's
-  // three-part first-use acronym rule plus symmetric-framing paragraph
-  // (regenerated body measured 9711).
-  consultation: 9751,
-  // consultation-design: budgeted for the embedded architecture-principles +
-  // mental-model-review fragments and the R0-R4 view templates with the
-  // conditional Stage-0 recon gate; raised again for the embedded
-  // user-facing-style fragment shared by all three skills. The two-gate
-  // approval contract (Gate 1 / Gate 2 reading guide, machine-surface
-  // exemption, observable rewrite triggers)
-  // measured the regenerated body at 4571. The Pre-Flight Sweep additions to
-  // the Orientation step and the tech-lead handoff are dense single-source
-  // design policy — the sweep gates the confirmed scope before execution;
-  // the fragment's three-part first-use acronym rule and symmetric-framing
-  // paragraph measured the regenerated body at 4867.
-  "consultation-design": 4907,
-  // consultation-doc: raised for the author-dispatch path rule — every
-  // author-reviewer dispatch carries the exact brief.md / design.md /
-  // sourceLedger paths, never a bare writer job_id (the generated body sat at
-  // exactly the old budget and the module prose is dense single-source policy
-  // where compression would cut a distinct rule) — and again for the embedded
-  // user-facing-style fragment shared by all three skills. The design-record
-  // block (exemption, glossed-ID chat rule, observable rewrite triggers)
-  // measured the regenerated body at 5127; the fragment's three-part
-  // first-use acronym rule and symmetric-framing paragraph measured the
-  // regenerated body at 5282.
-  "consultation-doc": 5322,
+  // consultation: embeds only claim-types and source-criteria; mode-routing,
+  // channel-policy, and user-facing-style are owned by ROLE_PROMPT_SPECS.
+  consultation: 8900,
+  // consultation-design: embeds zero role-owned principle fragments; capped at
+  // 2,600 words for the design workflow, R0-R4 views, AC#, ceremony binding,
+  // and two-phase tech-lead handoff.
+  "consultation-design": 2600,
+  // consultation-doc: embeds zero role-owned principle fragments; author owns
+  // user-facing-style via ROLE_PROMPT_SPECS.
+  "consultation-doc": 4720,
 }
 
 /**
@@ -176,6 +134,9 @@ describe("prompt word budgets", () => {
 
   test("shared principle fragments stay within the fragment budget", async () => {
     for (const file of [
+      "common-write-leaf.md",
+      "code-engineer-junior-scope.md",
+      "code-engineer-senior-scope.md",
       "research-leaf.md",
       "dispatch-hub.md",
       "dispatch-framing.md",
@@ -234,6 +195,53 @@ describe("prompt word budgets", () => {
       }
       expect(words(body)).toBeLessThanOrEqual(budget)
       expect(total).toBeGreaterThan(0)
+    }
+  })
+
+  test("anti-Goodhart QS1 gates: verbatim core principles, combined R&D budgets, and host-neutral agent assets", async () => {
+    const snapshotsDir = join(REPO_ROOT, "packages", "agent-runtime", "src", "prompt-snapshots")
+    const architectSnapshot = await readText(join(snapshotsDir, "architect.md"))
+    const techLeadSnapshot = await readText(join(snapshotsDir, "tech-lead.md"))
+
+    // (a) Core principle files remain 100% verbatim in architect & tech-lead snapshots.
+    for (const principle of [
+      "architecture-principles.md",
+      "engineering-principles.md",
+      "mental-model-review.md",
+    ]) {
+      const source = (await readText(join(ASSETS, "principles", principle))).trim()
+      expect(architectSnapshot).toContain(source)
+      expect(techLeadSnapshot).toContain(source)
+    }
+
+    // (b) Authored architect.md + consultation-design/SKILL.md <= 4,000w;
+    //     combined assembled architect snapshot + consultation-design/SKILL.md <= 7,550w.
+    const architectAuthored = await readText(join(ASSETS, "agents", "architect.md"))
+    const designSkill = (await readText(join(ASSETS, "skills", "consultation-design", "SKILL.md")))
+      .split("\n")
+      .filter((line) => !line.startsWith("<!-- generated by script/gen-skill.ts"))
+      .join("\n")
+    expect(words(architectAuthored) + words(designSkill)).toBeLessThanOrEqual(4000)
+    expect(words(architectSnapshot) + words(designSkill)).toBeLessThanOrEqual(7550)
+
+    // (c) Assembled tech-lead snapshot <= 6,650w.
+    expect(words(techLeadSnapshot)).toBeLessThanOrEqual(6650)
+
+    // (d) Zero hardcoded OpenCode dispatch tool names in assets/agents/*.md.
+    const forbiddenTokens = [
+      "janus_dispatch",
+      "janus_dispatch_continue",
+      "janus_dispatch_wait",
+      "return_handle",
+    ]
+    for (const file of readdirSync(join(ASSETS, "agents")).filter((name) => name.endsWith(".md"))) {
+      const text = await readText(join(ASSETS, "agents", file))
+      for (const token of forbiddenTokens) {
+        if (text.includes(token)) {
+          throw new Error(`assets/agents/${file} carries host-specific dispatch token "${token}"`)
+        }
+        expect(text).not.toContain(token)
+      }
     }
   })
 })

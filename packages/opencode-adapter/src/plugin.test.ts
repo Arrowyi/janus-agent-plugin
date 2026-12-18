@@ -434,4 +434,18 @@ describe("runSetup", () => {
     await expect(runSetup(f.ctx, envWithoutOverride)).rejects.toThrow(legacyPath)
     await expect(runSetup(f.ctx, envWithoutOverride)).rejects.toThrow(clientPath)
   })
+
+  it("validates protocol assets and binds the milestone CLI without baking native protocol cards", async () => {
+    const f = makeContext(join(sandbox, "proj"), "proj-id")
+    const cleanup = await runSetup(f.ctx, env)
+    f.apply()
+
+    expect(f.editor.get("tech-lead")?.system).toContain("Milestone controller CLI: `bin/janus-milestone`")
+    expect(f.editor.get("janus")?.system).toContain("Milestone controller CLI: `bin/janus-milestone`")
+    expect(f.editor.get("architect")?.system).toContain("Milestone controller CLI: `bin/janus-milestone`")
+    // OpenCode V2 prepends protocol slices dynamically on turn 1, never statically baked.
+    expect(f.editor.get("solution-reviewer")?.system).not.toContain("## Protocol: code_plan_review")
+    expect(f.editor.get("code-reviewer-senior")?.system).not.toContain("## Protocol: code_plan_review")
+    await cleanup?.()
+  })
 })

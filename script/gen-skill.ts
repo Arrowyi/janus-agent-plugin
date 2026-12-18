@@ -43,46 +43,21 @@ const fragment = (name: string, marker: string, asset: string): SkillFragment =>
   assetPath: join(REPO_ROOT, "assets", asset),
 })
 
-export const MODE_ROUTING_MARKER = "<!-- MODE-ROUTING -->"
 export const CLAIM_TYPES_MARKER = "<!-- CLAIM-TYPES -->"
 export const SOURCE_CRITERIA_MARKER = "<!-- SOURCE-CRITERIA -->"
-export const CHANNEL_POLICY_MARKER = "<!-- CHANNEL-POLICY -->"
-export const ENGINEERING_PRINCIPLES_MARKER = "<!-- ENGINEERING-PRINCIPLES -->"
-export const ARCHITECTURE_PRINCIPLES_MARKER = "<!-- ARCHITECTURE-PRINCIPLES -->"
-export const MENTAL_MODEL_REVIEW_MARKER = "<!-- MENTAL-MODEL-REVIEW -->"
-export const USER_FACING_STYLE_MARKER = "<!-- USER-FACING-STYLE -->"
 
+// Only fragments not already injected by the owning primary role's ROLE_PROMPT_SPECS
+// are embedded into generated skills; role-owned principle cards stay single-sourced.
 export const CONSULTATION_FRAGMENTS: readonly SkillFragment[] = [
-  fragment("mode-routing", MODE_ROUTING_MARKER, "principles/mode-routing.md"),
   fragment("claim-types", CLAIM_TYPES_MARKER, "principles/claim-types.md"),
   fragment("source-criteria", SOURCE_CRITERIA_MARKER, "principles/source-criteria.md"),
-  fragment("channel-policy", CHANNEL_POLICY_MARKER, "principles/channel-policy.md"),
-  fragment("user-facing-style", USER_FACING_STYLE_MARKER, "principles/user-facing-style.md"),
 ]
 
-export const DESIGN_FRAGMENTS: readonly SkillFragment[] = [
-  fragment(
-    "engineering-principles",
-    ENGINEERING_PRINCIPLES_MARKER,
-    "principles/engineering-principles.md",
-  ),
-  fragment(
-    "architecture-principles",
-    ARCHITECTURE_PRINCIPLES_MARKER,
-    "principles/architecture-principles.md",
-  ),
-  fragment(
-    "mental-model-review",
-    MENTAL_MODEL_REVIEW_MARKER,
-    "principles/mental-model-review.md",
-  ),
-  fragment("user-facing-style", USER_FACING_STYLE_MARKER, "principles/user-facing-style.md"),
-]
+/** The consultation-design skill carries no duplicated principle fragments; `architect` owns them. */
+export const DESIGN_FRAGMENTS: readonly SkillFragment[] = []
 
-/** The consultation-doc skill's fragment set. */
-export const DOC_FRAGMENTS: readonly SkillFragment[] = [
-  fragment("user-facing-style", USER_FACING_STYLE_MARKER, "principles/user-facing-style.md"),
-]
+/** The consultation-doc skill carries no duplicated principle fragments; `author` owns them. */
+export const DOC_FRAGMENTS: readonly SkillFragment[] = []
 
 /** The core consultation skill's fragment set. */
 export const SKILL_FRAGMENTS = CONSULTATION_FRAGMENTS

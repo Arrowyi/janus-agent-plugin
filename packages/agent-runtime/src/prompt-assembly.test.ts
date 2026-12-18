@@ -4,6 +4,9 @@ import { readFile } from "node:fs/promises"
 import { resolveAsset } from "./asset-paths.ts"
 import {
   ARCHITECTURE_PRINCIPLES_ASSET,
+  CODE_ENGINEER_JUNIOR_SCOPE_ASSET,
+  CODE_ENGINEER_SENIOR_SCOPE_ASSET,
+  COMMON_WRITE_LEAF_ASSET,
   DISPATCH_FRAMING_ASSET,
   DISPATCH_HUB_ASSET,
   DISPATCH_NATIVE_ASSET,
@@ -26,6 +29,7 @@ import {
   injectRuntimeBindings,
   loadCommonBase,
   loadCommonWrite,
+  loadCommonWriteLeaf,
   normalizeModelKey,
   resolveModelPrompt,
   selectRoleFragments,
@@ -684,6 +688,28 @@ describe("loadCommonWrite", () => {
   })
 })
 
+describe("loadCommonWriteLeaf", () => {
+  it("reads the concise leaf write-discipline asset with all four leaf clauses and no git commit staging prose", async () => {
+    // given // when
+    const block = await loadCommonWriteLeaf()
+
+    // then
+    expect(COMMON_WRITE_LEAF_ASSET).toBe("principles/common-write-leaf.md")
+    expect(block).toContain("## Leaf Write Discipline")
+    expect(block).toContain("Tier 1 & Tier 2")
+    expect(block).toContain("execute confirmed red-line paths rather than refusing them")
+    expect(block).toContain("Never ask the end user")
+    expect(block).toContain("return the proposed file list and reasons to the dispatcher and stop")
+    expect(block).toContain("Tier-3 follow-on sync")
+    expect(block).toContain("never write before controller approval arrives")
+    expect(block).toContain("exact paths actually changed")
+    expect(block).not.toContain("Commit and push scope")
+    expect(block).not.toContain("git commit")
+    expect(block).not.toContain("git push")
+    expect(block).not.toContain("### File Change Confirmation")
+  })
+})
+
 describe("injectCommonPrinciples", () => {
   it("returns the body byte-identical when the block is empty or whitespace", () => {
     // given
@@ -1199,6 +1225,87 @@ describe("HostCapabilityProfile fragment selection", () => {
     const prompt = await compose({ role: "janus", capabilityProfile: { dispatchFraming: "native" } })
     expect(prompt).toContain("Native Dispatch Framing")
     expect(prompt).not.toContain("## Dispatch Lifecycle (shared)")
+    expect(prompt).toContain("- Project context CLI (read-only): `bin/janus-context`")
+    expect(prompt).toContain("- Milestone controller CLI: `bin/janus-milestone`")
+  })
+
+  it("binds absolute installRoot CLI paths for milestone controllers and native dispatch hubs", async () => {
+    const installRoot = "/opt/janus-installed"
+    for (const role of ["tech-lead", "janus", "architect"] as const) {
+      const hubPrompt = await compose({ role, installRoot })
+      expect(hubPrompt).toContain(`- Milestone controller CLI: \`${installRoot}/bin/janus-milestone\``)
+      expect(hubPrompt).not.toContain("Project context CLI (read-only)")
+    }
+
+    for (const role of ["janus", "consultant", "architect", "tech-lead", "author"] as const) {
+      const nativePrompt = await compose({
+        role,
+        installRoot,
+        capabilityProfile: { dispatchFraming: "native" },
+      })
+      expect(nativePrompt).toContain(`- Project context CLI (read-only): \`${installRoot}/bin/janus-context\``)
+    }
+
+    expect(buildTechLeadRuntimeBindings(makeConfig(), DESIGN_BINDING, "opencode-adapter", installRoot)).toContain(
+      `- Milestone controller CLI: \`${installRoot}/bin/janus-milestone\``,
+    )
+    expect(buildJanusRuntimeBindings(makeConfig(), DESIGN_BINDING, "opencode-adapter", installRoot)).toContain(
+      `- Milestone controller CLI: \`${installRoot}/bin/janus-milestone\``,
+    )
+    expect(buildArchitectRuntimeBindings(makeConfig(), "oc-ns", DESIGN_BINDING, "opencode-adapter", installRoot)).toContain(
+      `- Milestone controller CLI: \`${installRoot}/bin/janus-milestone\``,
+    )
+  })
+
+  it("bakes protocol cards once on native profile before the inline-baked model block, never on hub profile", async () => {
+    const pluginConfig = makeConfig({ model_prompts: { modelx: "MODEL BLOCK LAST" } })
+
+    const hubReviewer = await compose({ role: "solution-reviewer", pluginConfig })
+    expect(hubReviewer).not.toContain("## Protocol: design_premortem")
+    expect(hubReviewer).not.toContain("## Protocol: code_plan_review")
+
+    const nativeSolution = await compose({
+      role: "solution-reviewer",
+      pluginConfig,
+      capabilityProfile: { dispatchFraming: "native" },
+      modelPromptDelivery: "inline-baked",
+      servingModelOverride: "test/model-x",
+    })
+    expect(nativeSolution.split("## Protocol: design_premortem").length - 1).toBe(1)
+    expect(nativeSolution.split("## Protocol: code_plan_review").length - 1).toBe(1)
+    expect(nativeSolution).toContain("### Stage 1 — Plan Review")
+    expect(nativeSolution).toContain("### Stage 2 — Final Diff Review")
+    expect(nativeSolution).not.toContain("### Single-Milestone Patch Review")
+    expect(nativeSolution.endsWith("MODEL BLOCK LAST")).toBe(true)
+    expect(nativeSolution.indexOf("## Protocol: code_plan_review")).toBeLessThan(nativeSolution.indexOf("MODEL BLOCK LAST"))
+
+    const nativeCodeReviewer = await compose({
+      role: "code-reviewer-senior",
+      pluginConfig,
+      capabilityProfile: { dispatchFraming: "native" },
+      modelPromptDelivery: "inline-baked",
+      servingModelOverride: "test/model-x",
+    })
+    expect(nativeCodeReviewer.split("## Protocol: code_plan_review").length - 1).toBe(1)
+    expect(nativeCodeReviewer).toContain("### Single-Milestone Patch Review")
+    expect(nativeCodeReviewer).not.toContain("### Stage 1 — Plan Review")
+    expect(nativeCodeReviewer).not.toContain("### Stage 2 — Final Diff Review")
+    expect(nativeCodeReviewer.endsWith("MODEL BLOCK LAST")).toBe(true)
+    expect(nativeCodeReviewer.indexOf("## Protocol: code_plan_review")).toBeLessThan(
+      nativeCodeReviewer.indexOf("MODEL BLOCK LAST"),
+    )
+
+    const nativeCritic = await compose({
+      role: "consultant-critic",
+      pluginConfig,
+      capabilityProfile: { dispatchFraming: "native" },
+      modelPromptDelivery: "inline-baked",
+      servingModelOverride: "test/model-x",
+    })
+    expect(nativeCritic.split("## Protocol: counter_evidence").length - 1).toBe(1)
+    expect(nativeCritic.split("## Protocol: hypothesis_matrix").length - 1).toBe(1)
+    expect(nativeCritic.split("## Protocol: plan_robustness").length - 1).toBe(1)
+    expect(nativeCritic.endsWith("MODEL BLOCK LAST")).toBe(true)
   })
 })
 
@@ -1290,6 +1397,81 @@ describe("R&D principle fragment subscriptions", () => {
       expect(ROLE_PROMPT_SPECS[role].fragments.includes(RESEARCH_LEAF_ASSET)).toBe(researchLeaves.has(role))
     }
     expect(researchLeaves.size).toBe(9)
+  })
+
+  it("partitions common-write modes across primaries, write-capable leaves, and read-only leaves", async () => {
+    const primaryWriteRoles = new Set<AgentRoleKey>([
+      "janus",
+      "simple",
+      "consultant",
+      "architect",
+      "tech-lead",
+      "author",
+    ])
+    const leafWriteRoles = new Set<AgentRoleKey>([
+      "code-engineer-junior",
+      "code-engineer-senior",
+      "author-writer-junior",
+      "author-writer-senior",
+    ])
+    const readOnlyLeaves = new Set<AgentRoleKey>([
+      "common-explorer",
+      "consultant-analyst",
+      "consultant-critic",
+      "consultant-auditor",
+      "solution-reviewer",
+      "code-reviewer-junior",
+      "code-reviewer-senior",
+      "author-reviewer-junior",
+      "author-reviewer-senior",
+    ])
+
+    expect(primaryWriteRoles.size + leafWriteRoles.size + readOnlyLeaves.size).toBe(AGENT_ROLES.length)
+
+    for (const role of AGENT_ROLES) {
+      const prompt = await compose({ role })
+      if (leafWriteRoles.has(role)) {
+        expect(ROLE_PROMPT_SPECS[role].includeCommonWrite).toBe("leaf")
+        expect(prompt).toContain("## Leaf Write Discipline")
+        expect(prompt).toContain("Tier 1 & Tier 2")
+        expect(prompt).toContain("return the proposed file list and reasons to the dispatcher and stop")
+        expect(prompt).toContain("Tier-3 follow-on sync")
+        expect(prompt).toContain("exact paths actually changed")
+        expect(prompt).not.toContain("## Common Operating Principles (Write-Capable Roles)")
+        expect(prompt).not.toContain("Commit and push scope")
+      } else if (primaryWriteRoles.has(role)) {
+        expect(ROLE_PROMPT_SPECS[role].includeCommonWrite).toBeUndefined()
+        expect(prompt).toContain("## Common Operating Principles (Write-Capable Roles)")
+        expect(prompt).not.toContain("## Leaf Write Discipline")
+      } else {
+        expect(readOnlyLeaves.has(role)).toBe(true)
+        expect(ROLE_PROMPT_SPECS[role].includeCommonWrite).toBe(false)
+        expect(prompt).not.toContain("## Common Operating Principles (Write-Capable Roles)")
+        expect(prompt).not.toContain("## Leaf Write Discipline")
+      }
+    }
+  })
+
+  it("injects each code-engineer seat scope fragment exclusively into its own seat", async () => {
+    for (const role of AGENT_ROLES) {
+      expect(ROLE_PROMPT_SPECS[role].fragments.includes(CODE_ENGINEER_JUNIOR_SCOPE_ASSET)).toBe(
+        role === "code-engineer-junior",
+      )
+      expect(ROLE_PROMPT_SPECS[role].fragments.includes(CODE_ENGINEER_SENIOR_SCOPE_ASSET)).toBe(
+        role === "code-engineer-senior",
+      )
+    }
+
+    const junior = await compose({ role: "code-engineer-junior" })
+    const senior = await compose({ role: "code-engineer-senior" })
+
+    expect(junior).toContain("## Seat Scope (`code-engineer-junior`)")
+    expect(junior).not.toContain("## Seat Scope (`code-engineer-senior`)")
+    expect(junior).not.toContain("diag-<id>/")
+
+    expect(senior).toContain("## Seat Scope (`code-engineer-senior`)")
+    expect(senior).not.toContain("## Seat Scope (`code-engineer-junior`)")
+    expect(senior).toContain("diag-<id>/")
   })
 })
 

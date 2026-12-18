@@ -57,8 +57,6 @@ Never present medium/low confidence as certain. For `select`/`guide`, if the top
 - Mirror the user's language, keeping the anchor structure and translating its labels when the user is not writing in Chinese.
 - End with an action, never with "供参考".
 
-<!-- USER-FACING-STYLE -->
-
 ### Short vs full
 
 - **Short:** one decision or claim, ≤3 candidates, low/medium risk, no conflict. Top anchor only; last sentence is the action.

@@ -378,6 +378,20 @@ describe("Grok Shell guard: compound commands and the shared-tmpdir rm -rf exemp
     }
   })
 
+  it("denies janus-milestone shell invocations for both code-engineer seats", () => {
+    for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+      for (const command of [
+        "janus-milestone",
+        "janus-milestone snapshot --workspace .",
+        "/opt/bin/janus-milestone",
+        "/opt/bin/janus-milestone reconcile --mode restore",
+        "cd /r && /opt/bin/janus-milestone verify-clean",
+      ]) {
+        expect([command, shell(role, command)]).toEqual([command, "deny"])
+      }
+    }
+  })
+
   it("lets a code-engineer clean its own shared-tmpdir scratch but never the root or an escape", () => {
     mkdirSync(join(tmp, "opencode", "m3"), { recursive: true })
     for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {

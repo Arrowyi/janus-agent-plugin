@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -17,6 +17,7 @@ import {
   applyAgentDefinitions,
   buildAgentDefinitions,
   compileOpencodePermissions,
+  resolveOpencodeInstallRoot,
   type AgentDefinition,
   type OpenCodePermissionRule,
 } from "./agent-transform.ts"
@@ -486,6 +487,38 @@ describe("buildAgentDefinitions", () => {
     expect(
       defs.find((definition) => definition.name === pluginConfig.tech_lead_agent)?.target.description,
     ).toBe(ROLE_DESCRIPTIONS["tech-lead"])
+  })
+
+  it("forwards explicit installRoot into milestone controller CLI bindings and resolves dist/index.js layout", async () => {
+    const defs = await buildAgentDefinitions({
+      pluginConfig: config(),
+      namespace: "oc-test",
+      directory: DIRECTORY,
+      env: ENV,
+      installRoot: "/opt/janus-oc",
+    })
+    const byName = new Map(defs.map((d) => [d.name, d.target.system ?? ""]))
+    for (const role of ["tech-lead", "janus", "architect"] as const) {
+      expect(byName.get(role)).toContain("- Milestone controller CLI: `/opt/janus-oc/bin/janus-milestone`")
+    }
+
+    // Repo source layout returns undefined (fallback to bin/janus-milestone).
+    expect(resolveOpencodeInstallRoot(import.meta.url)).toBeUndefined()
+
+    // Bundled <root>/dist/index.js with <root>/package.json resolves <root>.
+    const base = join(tmpdir(), "opencode")
+    mkdirSync(base, { recursive: true })
+    const root = mkdtempSync(join(base, "oc-install-root-"))
+    try {
+      const distDir = join(root, "dist")
+      mkdirSync(distDir, { recursive: true })
+      const bundleUrl = new URL(`file://${join(distDir, "index.js")}`).href
+      expect(resolveOpencodeInstallRoot(bundleUrl)).toBeUndefined()
+      writeFileSync(join(root, "package.json"), "{}\n", "utf8")
+      expect(resolveOpencodeInstallRoot(bundleUrl)).toBe(root)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
 

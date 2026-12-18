@@ -41,7 +41,7 @@ the supported conclusion is <Y or unknown>.
 
 ## Channel Strategy
 
-<!-- CHANNEL-POLICY -->
+Follow the primary role's shared Channel Policy ladder (cheapest tier first).
 
 **Collect first.** Attempt every relevant channel class — public, low-index, paid, gated, and user-supplied — even when informal or contested. Use any host-provided tool that can reach the material; otherwise try alternative channels and record what you tried.
 

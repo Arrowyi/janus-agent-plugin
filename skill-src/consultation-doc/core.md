@@ -6,8 +6,6 @@ Routing precedence: a brief explanation stays a simple answer or `research`; dee
 
 `doc` routes to standard or deep tier, never fast. Verification depth is an axis separate from tier: tier controls research cost and synthesis breadth; verification controls how technical claims are checked. Writer and reviewer seats are a third axis: `author-writer-junior`/`author-writer-senior` and `author-reviewer-junior`/`author-reviewer-senior` are four explicit roles routed by the document level below; `author` has no seats.
 
-<!-- USER-FACING-STYLE -->
-
 ### Profiles
 
 Select exactly one primary profile. A document may contain elements of the other profiles, but the primary controls its outline and quality checks.

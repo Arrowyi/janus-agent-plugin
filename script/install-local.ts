@@ -86,11 +86,13 @@ export const REQUIRED_INSTALLED_FILES = [
   "dist/janus-grok.js",
   "dist/grok-hook-runner.js",
   "dist/janus-uninstall.js",
+  "dist/janus-milestone.js",
   "bin/janus-keys",
   "bin/janus-config",
   "bin/janus-context",
   "bin/janus-grok",
   "bin/janus-uninstall",
+  "bin/janus-milestone",
   "assets/agents/janus.md",
   "assets/agents/simple.md",
   "assets/agents/consultant.md",
@@ -123,6 +125,9 @@ export const REQUIRED_INSTALLED_FILES = [
   "assets/model-prompts/qwen38max.md",
   "assets/principles/common-base.md",
   "assets/principles/common-write.md",
+  "assets/principles/common-write-leaf.md",
+  "assets/principles/code-engineer-junior-scope.md",
+  "assets/principles/code-engineer-senior-scope.md",
   "assets/principles/research-leaf.md",
   "assets/principles/dispatch-hub.md",
   "assets/principles/dispatch-framing.md",
@@ -224,6 +229,7 @@ export const INSTALLED_SHIMS = [
   { name: "janus-context", bundle: "janus-context.js" },
   { name: "janus-grok", bundle: "janus-grok.js" },
   { name: "janus-uninstall", bundle: "janus-uninstall.js" },
+  { name: "janus-milestone", bundle: "janus-milestone.js" },
 ] as const
 
 /** A shim execs its bundle by the FINAL install root, never the staging directory. */

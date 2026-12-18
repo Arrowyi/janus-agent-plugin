@@ -155,6 +155,8 @@ describe("capability parity with the OpenCode permission compiler (default ctx)"
       "git status",
       "git commit -m wip",
       "janus-keys set",
+      "janus-milestone snapshot",
+      "/opt/bin/janus-milestone snapshot",
       "bun run install:local",
     ]
 
@@ -171,6 +173,22 @@ describe("capability parity with the OpenCode permission compiler (default ctx)"
           }
           expect(actual).toBe(oracle)
         }
+      }
+    }
+  })
+
+  it("denies janus-milestone shell invocations for both code-engineer seats", () => {
+    const ctx = makeContext()
+    for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+      const compiled = compileOpencodePermissions(ROLE_CAPABILITY_INTENTS[role], ctx)
+      for (const command of [
+        "janus-milestone",
+        "janus-milestone snapshot --workspace .",
+        "/opt/bin/janus-milestone",
+        "/opt/bin/janus-milestone reconcile --mode restore",
+      ]) {
+        expect(hostEffect(compiled, "shell", command)).toBe("deny")
+        expect(evaluateRoleCapability(role, { tool: "shell", pattern: command }, ctx).effect).toBe("deny")
       }
     }
   })

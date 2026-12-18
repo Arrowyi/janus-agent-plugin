@@ -31,7 +31,14 @@ import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { resolveAsset } from "@janus-agent/agent-runtime"
+import {
+  resolveAsset,
+  runBuildPatch,
+  runCleanup,
+  runReconcile,
+  runSnapshot,
+  runVerifyClean,
+} from "@janus-agent/agent-runtime"
 
 /** A symmetric diff between two non-Git shasum manifests. */
 type ManifestDelta = { changed: string[]; added: string[]; deleted: string[] }
@@ -235,29 +242,38 @@ describe("tech-lead tree-snapshot protocol", () => {
   }
 
   it("captures the pre tree with a temporary index and restores every pollution scenario via the binary-diff incantation", async () => {
-    // The tech-lead asset pins the recipe commands; the scenario below proves
-    // those commands mechanically restore a polluted worktree.
+    // tech-lead delegates every mechanical milestone operation to bin/janus-milestone
+    // with zero hand-written Git/Non-Git bash recipes.
     const techLeadPrompt = await readFile(resolveAsset("agents/tech-lead.md"), "utf8")
-    for (const command of [
-      'GIT_INDEX_FILE="$BASELINE_DIR/index.pre" git -C "$ROOT" add -A',
-      'GIT_INDEX_FILE="$BASELINE_DIR/index.post" git -C "$ROOT" add -A',
-      'git -C "$ROOT" write-tree',
-      'git -C "$ROOT" diff --binary "$POST_TREE" "$PRE_TREE" -- <files> | git -C "$ROOT" apply',
-      'git -C "$ROOT" diff --name-only "$PRE_TREE" "$POST_TREE" -- AGENTS.md CLAUDE.md',
-      'git -C "$ROOT" diff --binary "$POST_TREE" "$PRE_TREE" -- AGENTS.md CLAUDE.md | git -C "$ROOT" apply',
-      "# review-patch: milestone=mK pre_tree=<PRE_TREE> post_tree=<POST_TREE> total_lines=<N> max_line_length=<M> long_line_files=[",
+    for (const token of [
+      "bin/janus-milestone",
+      "snapshot --workspace <dir> --design-dir <dir> --milestone mK --phase pre",
+      "snapshot --workspace <dir> --design-dir <dir> --milestone mK --phase post",
+      "reconcile --workspace <dir> --design-dir <dir> --milestone mK --confirmed <p>...",
+      "--mode report",
+      "--mode restore",
+      "build-patch --workspace <dir> --design-dir <dir> --milestone mK --pre <pre> --post <post>",
+      "check-sync-gate",
+      "redline-list",
+      "plan-header",
+      "verify-clean",
+      "cleanup --design-dir <dir> --scope milestone",
       "=== EOF .review-mK.patch ===",
-      "diff -ruN",
-      ".git",
-      "node_modules",
-      "__pycache__",
-      ".venv",
-      "dist",
-      "build",
-      ".baseline-*",
-      "shasum -a 256",
+      "=== EOF .review-mK-rN.patch ===",
+      "long_line_files",
+      "generated_exclusions",
     ]) {
-      expect(techLeadPrompt).toContain(command)
+      expect(techLeadPrompt).toContain(token)
+    }
+    for (const forbiddenRecipe of [
+      "GIT_INDEX_FILE",
+      "tar -cf",
+      "shasum -a 256",
+      "diff -ruN",
+      "git rev-parse --show-toplevel",
+      "git diff --binary",
+    ]) {
+      expect(techLeadPrompt).not.toContain(forbiddenRecipe)
     }
 
     const repo = mkdtempSync(join(tmpdir(), "tree-snapshot-"))
@@ -269,10 +285,16 @@ describe("tech-lead tree-snapshot protocol", () => {
       const preStatus = run(repo, "git status --porcelain --untracked-files=all")
       writeFileSync(join(baselineDir, "status.txt"), preStatus)
 
-      // (a) PRE tree via a temporary index: the real .git/index is untouched
-      // (status output is identical after the snapshot) and untracked files
-      // enter the tree.
-      const preTree = snapshotTree(repo, join(baselineDir, "index.pre"))
+      // (a) PRE tree via bin/janus-milestone (temporary index; real .git/index untouched
+      // and untracked files enter the tree).
+      const preSnap = runSnapshot({
+        workspace: repo,
+        designDir: baselineDir,
+        milestone: "m1",
+        phase: "pre",
+      })
+      const preTree = preSnap.tree
+      expect(preSnap.vcs).toBe("git")
       expect(run(repo, "git status --porcelain --untracked-files=all")).toBe(preStatus)
       expect(run(repo, `git ls-tree -r --name-only "${preTree}"`)).toContain("notes.md")
 
@@ -290,7 +312,13 @@ describe("tech-lead tree-snapshot protocol", () => {
       writeFileSync(join(repo, "dist", "bundle.js"), "build output\n")
       writeFileSync(join(repo, "dist", "api.js"), "export const api = 1\n// polluted\n")
 
-      const postTree = snapshotTree(repo, join(baselineDir, "index.post"))
+      const postSnap = runSnapshot({
+        workspace: repo,
+        designDir: baselineDir,
+        milestone: "m1",
+        phase: "post",
+      })
+      const postTree = postSnap.tree
       const postListing = run(repo, `git ls-tree -r --name-only "${postTree}"`)
       // Untracked files and tracked build-dir modifications enter the tree;
       // the ignored build artifact stays out.
@@ -298,17 +326,38 @@ describe("tech-lead tree-snapshot protocol", () => {
       expect(postListing).toContain("dist/api.js")
       expect(postListing).not.toContain("dist/bundle.js")
 
-      // (c) AGENTS.md guard: name-only check non-empty, then restore.
-      const guardCheck = run(repo, `git diff --name-only "${preTree}" "${postTree}" -- AGENTS.md CLAUDE.md`)
-      expect(guardCheck).toContain("AGENTS.md")
-      run(repo, `git diff --binary "${postTree}" "${preTree}" -- AGENTS.md CLAUDE.md | git apply`)
-      expect(readFileSync(join(repo, "AGENTS.md"), "utf8")).toBe("# Agents\n\ncontroller guidance\n")
+      // (b)+(c) Report-first reconcile detects AGENTS.md guard violation and all
+      // out-of-scope edits without mutating the workspace; restore reverts all
+      // violations and emits the replay incantation.
+      const report = runReconcile({
+        workspace: repo,
+        designDir: baselineDir,
+        milestone: "m1",
+        confirmed: [],
+        mode: "report",
+      })
+      expect(report.clean).toBe(false)
+      expect(report.restored).toBe(false)
+      expect(report.guardViolations).toEqual(["AGENTS.md"])
+      expect(report.outOfScope).toEqual([
+        "bin/blob.bin",
+        "dist/api.js",
+        "notes.md",
+        "src/app.ts",
+        "src/rogue.ts",
+        "src/wip.ts",
+      ])
 
-      // (b) restore the remaining polluted files with the incantation.
-      run(
-        repo,
-        `git diff --binary "${postTree}" "${preTree}" -- src/app.ts src/wip.ts notes.md src/rogue.ts bin/blob.bin dist/api.js | git apply`,
-      )
+      const restored = runReconcile({
+        workspace: repo,
+        designDir: baselineDir,
+        milestone: "m1",
+        confirmed: [],
+        mode: "restore",
+      })
+      expect(restored.restored).toBe(true)
+      expect(restored.restoreIncantation).toContain("git -C")
+      expect(readFileSync(join(repo, "AGENTS.md"), "utf8")).toBe("# Agents\n\ncontroller guidance\n")
       expect(readFileSync(join(repo, "src", "app.ts"), "utf8")).toBe("export const app = 1\n")
       expect(statSync(join(repo, "src", "app.ts")).mode & 0o777).toBe(0o644)
       expect(readFileSync(join(repo, "src", "wip.ts"), "utf8")).toBe(
@@ -322,6 +371,9 @@ describe("tech-lead tree-snapshot protocol", () => {
       expect(readFileSync(join(repo, "dist", "bundle.js"), "utf8")).toBe("build output\n")
       // The restored tree matches the recorded baseline byte for byte.
       expect(run(repo, "git status --porcelain --untracked-files=all")).toBe(preStatus)
+      expect(
+        runVerifyClean({ workspace: repo, designDir: baselineDir, expectedTree: preTree }).clean,
+      ).toBe(true)
     } finally {
       rmSync(repo, { recursive: true, force: true })
       rmSync(baselineDir, { recursive: true, force: true })
@@ -914,31 +966,79 @@ describe("tech-lead tree-snapshot protocol", () => {
     }
   })
 
-  it("pins the tech-lead asset's non-Git protocol clauses", async () => {
+  it("pins the tech-lead asset's CLI-delegated non-Git protocol clauses and exercises the pure-Node engine", async () => {
     const techLeadPrompt = await readFile(resolveAsset("agents/tech-lead.md"), "utf8")
     for (const token of [
-      // Mode detection and the no-Git-history planning note.
-      "git rev-parse --show-toplevel",
+      "bin/janus-milestone",
+      "pure-Node Non-Git",
       "无 Git 历史（跳过历史共变耦合检查）",
-      // The vcs=none patch header and its sentinel family.
-      "# review-patch: milestone=mK vcs=none pre_tree=sha256:<hash> post_tree=sha256:<hash> exclusions=[<list>] total_lines=<N> max_line_length=<M> long_line_files=[...]",
+      "vcs=none",
+      "exclusions=[...]",
+      "=== EOF .review-mK.patch ===",
+      "=== EOF .review-mK-rN.patch ===",
       "=== EOF .review-final.patch ===",
       "=== EOF .review-final-rN.patch ===",
-      // Manifest-based detection wording and the pollution-restore
-      // retention clause.
-      "pre.sha256",
-      "post.sha256",
-      ".baseline-mK/current.tar",
-      // Stage-2 retention: the task-start archive and the latest round's
-      // post.tar.
-      ".baseline-task-start/pre.tar",
-      ".baseline-stage2-r<R>/post.tar",
-      // A non-Git cold-entry mismatch offers no restore.
+      "current.tar",
+      "pre.tar",
+      ".baseline-task-start/",
+      ".baseline-stage2-r<R>/",
       "offer only keep-going or abort",
-      // The Git header literal stays unchanged.
-      "# review-patch: milestone=mK pre_tree=<PRE_TREE> post_tree=<POST_TREE> total_lines=<N> max_line_length=<M> long_line_files=[",
+      "plan-header validate",
+      "plan-header upgrade",
+      "verify-clean",
+      "--no-default-excludes",
     ]) {
       expect(techLeadPrompt).toContain(token)
+    }
+
+    // Exercise the pure-Node Non-Git milestone engine end to end.
+    const dir = mkdtempSync(join(tmpdir(), "non-git-engine-"))
+    const designDir = mkdtempSync(join(tmpdir(), "non-git-engine-design-"))
+    try {
+      mkdirSync(join(dir, "src"))
+      writeFileSync(join(dir, "AGENTS.md"), "# Agents\n")
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 1\n")
+
+      const taskPre = runSnapshot({ workspace: dir, designDir, milestone: "task-start", phase: "pre" })
+      expect(taskPre.vcs).toBe("none")
+
+      const m1Pre = runSnapshot({ workspace: dir, designDir, milestone: "m1", phase: "pre" })
+      writeFileSync(join(dir, "src", "app.ts"), "export const app = 2\n")
+      writeFileSync(join(dir, "AGENTS.md"), "# Agents polluted\n")
+      const m1Post = runSnapshot({ workspace: dir, designDir, milestone: "m1", phase: "post" })
+
+      const rec = runReconcile({
+        workspace: dir,
+        designDir,
+        milestone: "m1",
+        confirmed: ["src/app.ts"],
+        mode: "restore",
+      })
+      expect(rec.guardViolations).toEqual(["AGENTS.md"])
+      expect(rec.restored).toBe(true)
+      expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toBe("# Agents\n")
+
+      const cleanPost = runSnapshot({ workspace: dir, designDir, milestone: "m1", phase: "post" })
+      const patch = runBuildPatch({
+        workspace: dir,
+        designDir,
+        milestone: "m1",
+        pre: m1Pre.tree,
+        post: cleanPost.tree,
+      })
+      expect(patch.header).toContain("vcs=none")
+      expect(patch.sentinel).toBe("=== EOF .review-m1.patch ===")
+      expect(readFileSync(patch.patchPath, "utf8")).toContain("+export const app = 2")
+
+      const verify = runVerifyClean({ workspace: dir, designDir, expectedTree: m1Post.tree })
+      expect(verify.clean).toBe(false)
+      expect(verify.options).toEqual(["keep-going", "abort"])
+
+      const cleaned = runCleanup({ designDir, scope: "milestone", milestone: "m1" })
+      expect(cleaned.retained.some((p) => p.endsWith(".baseline-task-start"))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(designDir, { recursive: true, force: true })
     }
   })
 })

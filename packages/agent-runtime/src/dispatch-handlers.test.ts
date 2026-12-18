@@ -1295,3 +1295,106 @@ describe("review-advisory delivery", () => {
     expect(advisoryCount(second)).toBe(1)
   })
 })
+
+describe("runDispatchHandler protocol-card stage slicing", () => {
+  async function seedCodeEngineerJob(host: FakeHost, role: "code-engineer-junior" | "code-engineer-senior" = "code-engineer-junior"): Promise<string> {
+    const created = await createJob(host, {
+      parentID: CALLER,
+      directory: FAKE_DIRECTORY,
+      role,
+      agentName: role,
+      modelChain: ["opencode-go/glm-5.3-flash"],
+      prompt: "implement",
+      clock: createFakeClock(0),
+    })
+    if (!created.ok) throw created.error
+    return created.value.jobID
+  }
+
+  it("prepends only common + plan on solution-reviewer stage=plan dispatches", async () => {
+    const host = createFakeSdk()
+    const launched: LaunchInputOf[] = []
+    await runDispatchHandler(
+      deps(host, {
+        lifecycle: lifecycleOf({
+          launch: async (input) => {
+            launched.push(input)
+            return "ok"
+          },
+        }),
+      }),
+      caller,
+      { role: "solution-reviewer", protocol: "code_plan_review", stage: "plan", prompt: "review plan" },
+    )
+
+    expect(launched).toHaveLength(1)
+    expect(launched[0]?.prompt).toContain("## Protocol: code_plan_review")
+    expect(launched[0]?.prompt).toContain("### Stage 1 — Plan Review")
+    expect(launched[0]?.prompt).not.toContain("### Single-Milestone Patch Review")
+    expect(launched[0]?.prompt).not.toContain("### Stage 2 — Final Diff Review")
+    expect(launched[0]?.prompt).not.toContain("<!-- section:")
+  })
+
+  it("prepends only common + final on solution-reviewer stage=final dispatches", async () => {
+    const host = createFakeSdk()
+    const coderJobID = await seedCodeEngineerJob(host)
+    const launched: LaunchInputOf[] = []
+    await runDispatchHandler(
+      deps(host, {
+        lifecycle: lifecycleOf({
+          launch: async (input) => {
+            launched.push(input)
+            return "ok"
+          },
+        }),
+      }),
+      caller,
+      {
+        role: "solution-reviewer",
+        protocol: "code_plan_review",
+        stage: "final",
+        reviews_job_ids: [coderJobID],
+        prompt: "review final",
+      },
+    )
+
+    expect(launched).toHaveLength(1)
+    expect(launched[0]?.prompt).toContain("## Protocol: code_plan_review")
+    expect(launched[0]?.prompt).toContain("### Stage 2 — Final Diff Review")
+    expect(launched[0]?.prompt).not.toContain("### Stage 1 — Plan Review")
+    expect(launched[0]?.prompt).not.toContain("### Single-Milestone Patch Review")
+    expect(launched[0]?.prompt).not.toContain("<!-- section:")
+  })
+
+  it("prepends only common + milestone on code-reviewer-junior and code-reviewer-senior dispatches", async () => {
+    for (const reviewer of ["code-reviewer-junior", "code-reviewer-senior"] as const) {
+      const host = createFakeSdk()
+      const coderJobID = await seedCodeEngineerJob(host, "code-engineer-junior")
+      const launched: LaunchInputOf[] = []
+      await runDispatchHandler(
+        deps(host, {
+          lifecycle: lifecycleOf({
+            launch: async (input) => {
+              launched.push(input)
+              return "ok"
+            },
+          }),
+        }),
+        caller,
+        {
+          role: reviewer,
+          protocol: "code_plan_review",
+          reviews_job_ids: [coderJobID],
+          prompt: "review m1",
+        },
+      )
+
+      expect(launched).toHaveLength(1)
+      expect(launched[0]?.prompt).toContain("## Protocol: code_plan_review")
+      expect(launched[0]?.prompt).toContain("### Single-Milestone Patch Review")
+      expect(launched[0]?.prompt).not.toContain("### Stage 1 — Plan Review")
+      expect(launched[0]?.prompt).not.toContain("### Stage 2 — Final Diff Review")
+      expect(launched[0]?.prompt).not.toContain("<!-- section:")
+    }
+  })
+})

@@ -24,6 +24,7 @@ import {
   ensureStateDirs,
   loadPluginConfig,
   resolveMemoryNamespace,
+  validateProtocolAssets,
 } from "@janus-agent/agent-runtime"
 
 import {
@@ -105,6 +106,7 @@ export async function runSetup(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<(() => Promise<void>) | void> {
   const pluginConfig = await loadPluginConfig(env, { clientId: OPENCODE_CLIENT_ID })
+  await validateProtocolAssets()
   const directory = ctx.location.directory
   const namespace = resolveMemoryNamespace(env)
 

@@ -105,4 +105,41 @@ describe("composeDispatchTurnPrompt", () => {
       }),
     ).rejects.toThrow(/pluginConfig/)
   })
+
+  it("forwards role and stage to slice code_plan_review cleanly", async () => {
+    const config = configWithModelPrompt("testmodel", MODEL_BLOCK)
+    const planPrompt = await composeDispatchTurnPrompt({
+      prompt: "review plan.md",
+      protocol: "code_plan_review",
+      role: "solution-reviewer",
+      stage: "plan",
+      pluginConfig: config,
+      targetModelId: "provider/test-model",
+      bakeModelPromptIntoTurn: true,
+    })
+    expect(planPrompt).toContain(MODEL_BLOCK)
+    expect(planPrompt).toContain("### Stage 1 — Plan Review")
+    expect(planPrompt).not.toContain("### Single-Milestone Patch Review")
+    expect(planPrompt).not.toContain("### Stage 2 — Final Diff Review")
+    expect(planPrompt.indexOf(MODEL_BLOCK)).toBeLessThan(planPrompt.indexOf("## Protocol: code_plan_review"))
+
+    const finalPrompt = await composeDispatchTurnPrompt({
+      prompt: "review final patch",
+      protocol: "code_plan_review",
+      role: "solution-reviewer",
+      stage: "final",
+    })
+    expect(finalPrompt).toContain("### Stage 2 — Final Diff Review")
+    expect(finalPrompt).not.toContain("### Stage 1 — Plan Review")
+    expect(finalPrompt).not.toContain("### Single-Milestone Patch Review")
+
+    const milestonePrompt = await composeDispatchTurnPrompt({
+      prompt: "review m1 patch",
+      protocol: "code_plan_review",
+      role: "code-reviewer-junior",
+    })
+    expect(milestonePrompt).toContain("### Single-Milestone Patch Review")
+    expect(milestonePrompt).not.toContain("### Stage 1 — Plan Review")
+    expect(milestonePrompt).not.toContain("### Stage 2 — Final Diff Review")
+  })
 })

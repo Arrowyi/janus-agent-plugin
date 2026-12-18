@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 
 import { resolveAsset } from "./asset-paths.ts"
+import { loadBakedProtocolCardsForRole } from "./dispatch-protocol.ts"
 import { normalizeModelKey } from "./model-identity.ts"
 
 // The prompt key normalizer is owned by `model-identity.ts`; re-exported here
@@ -42,6 +44,12 @@ const RUNTIME_BINDINGS_PLACEHOLDER = /<!--\s*RUNTIME-BINDINGS[\s\S]*?-->/
 export const COMMON_BASE_ASSET = "principles/common-base.md"
 
 export const COMMON_WRITE_ASSET = "principles/common-write.md"
+
+export const COMMON_WRITE_LEAF_ASSET = "principles/common-write-leaf.md"
+
+export const CODE_ENGINEER_JUNIOR_SCOPE_ASSET = "principles/code-engineer-junior-scope.md"
+
+export const CODE_ENGINEER_SENIOR_SCOPE_ASSET = "principles/code-engineer-senior-scope.md"
 
 export const RESEARCH_LEAF_ASSET = "principles/research-leaf.md"
 
@@ -164,10 +172,19 @@ export async function loadCommonBase(): Promise<string> {
 /**
  * Load the shared write-discipline block (persistent file-change
  * confirmation). Reads `assets/principles/common-write.md`; read-only roles
- * omit it.
+ * omit it and write-capable dispatched leaves load `common-write-leaf.md`.
  */
 export async function loadCommonWrite(): Promise<string> {
   return readFile(resolveAsset(COMMON_WRITE_ASSET), "utf8")
+}
+
+/**
+ * Load the concise leaf write-discipline block for dispatched write-capable
+ * leaves (`code-engineer-*`, `author-writer-*`). Reads
+ * `assets/principles/common-write-leaf.md`.
+ */
+export async function loadCommonWriteLeaf(): Promise<string> {
+  return readFile(resolveAsset(COMMON_WRITE_LEAF_ASSET), "utf8")
 }
 
 /**
@@ -209,16 +226,19 @@ export interface PromptAssembly {
   fragments?: readonly string[]
   /** Shared baseline block; defaults to true. */
   includeCommonBase?: boolean
-  /** Persistent file-change gate; defaults to true, false for read-only roles. */
-  includeCommonWrite?: boolean
+  /** Persistent file-change gate; defaults to true (`common-write.md`), `"leaf"` loads `common-write-leaf.md`, false omits it for read-only roles. */
+  includeCommonWrite?: boolean | "leaf"
+  /** Optional statically baked protocol cards (native-host export). */
+  bakedProtocolBlock?: string
   runtimeBlock?: string
 }
 
 /**
  * Assemble one role prompt in the fixed layer order:
- * role asset -> principle fragments -> common-base -> common-write -> runtime
- * bindings. The model-adaptation block is not part of this base assembly; the
- * D5 `composeRolePrompt` decides whether and when to bake it inline.
+ * role asset -> principle fragments -> common-base -> common-write ->
+ * optional baked protocol cards -> runtime bindings. The model-adaptation
+ * block is not part of this base assembly; `composeRolePrompt` decides whether
+ * and when to bake it inline at the very end.
  *
  * Read-only roles omit only the common-write layer, which they can never act
  * on.
@@ -231,12 +251,24 @@ export async function assemblePrompt(options: PromptAssembly): Promise<string> {
   if (options.includeCommonBase !== false) {
     prompt = injectCommonPrinciples(prompt, await loadCommonBase())
   }
-  if (options.includeCommonWrite !== false) {
+  if (options.includeCommonWrite === "leaf") {
+    prompt = injectCommonPrinciples(prompt, await loadCommonWriteLeaf())
+  } else if (options.includeCommonWrite !== false) {
     prompt = injectCommonPrinciples(prompt, await loadCommonWrite())
+  }
+  if (options.bakedProtocolBlock !== undefined && options.bakedProtocolBlock.trim().length > 0) {
+    prompt = `${prompt}\n\n${options.bakedProtocolBlock.trim()}`
   }
   return options.runtimeBlock === undefined
     ? prompt
     : injectRuntimeBindings(prompt, options.runtimeBlock)
+}
+
+/** Resolve an installed CLI shim path when `installRoot` is known, else fall back to `bin/<binName>`. */
+export function resolveCliBinPath(installRoot: string | undefined, binName: string): string {
+  return installRoot !== undefined && installRoot.length > 0
+    ? join(installRoot, "bin", binName)
+    : `bin/${binName}`
 }
 
 /**
@@ -311,6 +343,7 @@ export function buildTechLeadRuntimeBindings(
   pluginConfig: JanusPluginConfig,
   design: DesignBinding,
   hostLabel: string = DEFAULT_HOST_LABEL,
+  installRoot?: string,
 ): string {
   const modelLine = `- Tech-lead model: \`${resolveRoleModel(pluginConfig, "tech-lead")}\``
 
@@ -338,6 +371,7 @@ export function buildTechLeadRuntimeBindings(
   const architectLine = `- Escalation path: a one-way deviation from the accepted design.md goes back to the \`architect\` primary entry (user-facing handoff; architect is not dispatchable).`
 
   const designLine = `- Design record: \`${design.designStateDir}/${design.projectId}\` — read \`design.md\` 100% read-only (\`architect\` is its sole writer) and write \`plan.md\` beside it; the landed \`plan.md\` (all milestones verified, review resolved, final report delivered) deletes without confirmation`
+  const milestoneCliLine = `- Milestone controller CLI: \`${resolveCliBinPath(installRoot, "janus-milestone")}\``
 
   const lines = [
     modelLine,
@@ -346,6 +380,7 @@ export function buildTechLeadRuntimeBindings(
     solutionLine,
     architectLine,
     designLine,
+    milestoneCliLine,
     contextWatermarkLine(pluginConfig),
     DISPATCH_JOB_TOOLS_LINE,
   ]
@@ -368,6 +403,7 @@ export function buildJanusRuntimeBindings(
   pluginConfig: JanusPluginConfig,
   design?: DesignBinding,
   hostLabel: string = DEFAULT_HOST_LABEL,
+  installRoot?: string,
 ): string {
   const modelLine = `- Janus model: \`${resolveRoleModel(pluginConfig, "janus")}\``
 
@@ -389,6 +425,7 @@ export function buildJanusRuntimeBindings(
     : "- Documentation entry: author DISABLED by configuration"
 
   const dispatchLine = DISPATCH_JOB_TOOLS_LINE
+  const milestoneCliLine = `- Milestone controller CLI: \`${resolveCliBinPath(installRoot, "janus-milestone")}\``
 
   const lines = [
     `## Runtime Bindings (injected by ${hostLabel})`,
@@ -404,6 +441,7 @@ export function buildJanusRuntimeBindings(
       : [
           `- Design state dir: \`${design.designStateDir}/${design.projectId}\` — read-only reference for checking \`plan.md\` on a \`tech-lead\` checkpoint relay; never edit \`design.md\` or \`plan.md\``,
         ]),
+    milestoneCliLine,
     contextWatermarkLine(pluginConfig),
     dispatchLine,
   ]
@@ -607,6 +645,7 @@ export function buildArchitectRuntimeBindings(
   namespace: string,
   design: DesignBinding,
   hostLabel: string = DEFAULT_HOST_LABEL,
+  installRoot?: string,
 ): string {
   const memoryLine = pluginConfig.memory_enabled
     ? "- Memory MCP server name: `janus-memory` (tools: memory_recall, memory_expand, memory_prepare, memory_commit, memory_manage)"
@@ -647,6 +686,7 @@ export function buildArchitectRuntimeBindings(
     : "- Economical leaf: simple DISABLED by configuration"
 
   const designLine = `- Design state dir: \`${design.designStateDir}\`; project id: \`${design.projectId}\` — designs live at \`${design.designStateDir}/${design.projectId}/<designId>/design.md\`; you are the sole author of the record; the tech-lead reads it read-only and writes only \`plan.md\` beside it`
+  const milestoneCliLine = `- Milestone controller CLI: \`${resolveCliBinPath(installRoot, "janus-milestone")}\``
 
   const caps = resolveTeamCaps(pluginConfig)
   const tiers = resolveTierRoleCaps(pluginConfig)
@@ -663,6 +703,7 @@ export function buildArchitectRuntimeBindings(
     codeProbeLine,
     simpleLine,
     designLine,
+    milestoneCliLine,
     capsLine,
     tierMatrixLine,
     contextWatermarkLine(pluginConfig),
@@ -765,10 +806,12 @@ export interface ComposeRolePromptInput {
   readonly directory: string
   readonly env?: NodeJS.ProcessEnv
   readonly hostLabel?: string // defaults to "opencode-adapter"
+  /** Installed plugin prefix used to bind absolute CLI shim paths (`bin/janus-milestone`, `bin/janus-context`). */
+  readonly installRoot?: string
   /**
    * Host prompt-capability profile driving fragment selection. Defaults to the
    * OpenCode hub profile; a native host supplies the native profile to swap the
-   * dispatch-lifecycle fragment.
+   * dispatch-lifecycle fragment and statically bake role protocol cards once.
    */
   readonly capabilityProfile?: HostCapabilityProfile
   readonly modelPromptDelivery?: ModelPromptDeliveryMode // defaults to "dynamic-hook"
@@ -784,12 +827,13 @@ type RuntimeBindingContext = {
   directory: string
   env: NodeJS.ProcessEnv
   hostLabel: string
+  installRoot?: string
 }
 
 export interface RolePromptSpec {
   assetFile: string
   fragments: readonly string[]
-  includeCommonWrite?: boolean
+  includeCommonWrite?: boolean | "leaf"
   runtimeBlock?: (context: RuntimeBindingContext) => string
 }
 
@@ -825,7 +869,12 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
     assetFile: "agents/janus.md",
     fragments: [DISPATCH_HUB_ASSET, DISPATCH_FRAMING_ASSET, MODE_ROUTING_ASSET, USER_FACING_STYLE_ASSET],
     runtimeBlock: (context) =>
-      buildJanusRuntimeBindings(context.pluginConfig, designBinding(context), context.hostLabel),
+      buildJanusRuntimeBindings(
+        context.pluginConfig,
+        designBinding(context),
+        context.hostLabel,
+        context.installRoot,
+      ),
   },
   simple: {
     assetFile: "agents/simple.md",
@@ -865,6 +914,7 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
         context.namespace,
         designBinding(context),
         context.hostLabel,
+        context.installRoot,
       ),
   },
   "tech-lead": {
@@ -878,11 +928,17 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
       USER_FACING_STYLE_ASSET,
     ],
     runtimeBlock: (context) =>
-      buildTechLeadRuntimeBindings(context.pluginConfig, designBinding(context), context.hostLabel),
+      buildTechLeadRuntimeBindings(
+        context.pluginConfig,
+        designBinding(context),
+        context.hostLabel,
+        context.installRoot,
+      ),
   },
   "code-engineer-junior": {
     assetFile: "agents/code-engineer.md",
-    fragments: [ENGINEERING_PRINCIPLES_ASSET],
+    fragments: [CODE_ENGINEER_JUNIOR_SCOPE_ASSET, ENGINEERING_PRINCIPLES_ASSET],
+    includeCommonWrite: "leaf",
     runtimeBlock: (context) =>
       buildCodeEngineerRuntimeBindings(
         context.pluginConfig,
@@ -893,7 +949,8 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   },
   "code-engineer-senior": {
     assetFile: "agents/code-engineer.md",
-    fragments: [ENGINEERING_PRINCIPLES_ASSET],
+    fragments: [CODE_ENGINEER_SENIOR_SCOPE_ASSET, ENGINEERING_PRINCIPLES_ASSET],
+    includeCommonWrite: "leaf",
     runtimeBlock: (context) =>
       buildCodeEngineerRuntimeBindings(
         context.pluginConfig,
@@ -917,6 +974,7 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   "author-writer-junior": {
     assetFile: "agents/author-writer.md",
     fragments: [USER_FACING_STYLE_ASSET],
+    includeCommonWrite: "leaf",
     runtimeBlock: (context) =>
       buildAuthorWriterRuntimeBindings(
         context.pluginConfig,
@@ -928,6 +986,7 @@ export const ROLE_PROMPT_SPECS: Record<AgentRoleKey, RolePromptSpec> = {
   "author-writer-senior": {
     assetFile: "agents/author-writer.md",
     fragments: [USER_FACING_STYLE_ASSET],
+    includeCommonWrite: "leaf",
     runtimeBlock: (context) =>
       buildAuthorWriterRuntimeBindings(
         context.pluginConfig,
@@ -1030,26 +1089,36 @@ export async function composeRolePrompt(input: ComposeRolePromptInput): Promise<
   const env = input.env ?? process.env
   const hostLabel = input.hostLabel ?? DEFAULT_HOST_LABEL
   const spec = ROLE_PROMPT_SPECS[input.role]
-  const fragments = selectRoleFragments(
-    spec.fragments,
-    input.capabilityProfile ?? OPENCODE_CAPABILITY_PROFILE,
-  )
+  const profile = input.capabilityProfile ?? OPENCODE_CAPABILITY_PROFILE
+  const fragments = selectRoleFragments(spec.fragments, profile)
+  const bakedProtocolBlock =
+    profile.dispatchFraming === "native" ? await loadBakedProtocolCardsForRole(input.role) : undefined
+
+  let runtimeBlock =
+    spec.runtimeBlock === undefined
+      ? undefined
+      : spec.runtimeBlock({
+          pluginConfig: input.pluginConfig,
+          namespace: input.namespace,
+          directory: input.directory,
+          env,
+          hostLabel,
+          ...(input.installRoot === undefined ? {} : { installRoot: input.installRoot }),
+        })
+  if (
+    runtimeBlock !== undefined &&
+    profile.dispatchFraming === "native" &&
+    fragments.includes(DISPATCH_NATIVE_ASSET)
+  ) {
+    runtimeBlock = `${runtimeBlock}\n- Project context CLI (read-only): \`${resolveCliBinPath(input.installRoot, "janus-context")}\``
+  }
 
   const prompt = await assemblePrompt({
     assetFile: spec.assetFile,
     fragments,
     ...(spec.includeCommonWrite === undefined ? {} : { includeCommonWrite: spec.includeCommonWrite }),
-    ...(spec.runtimeBlock === undefined
-      ? {}
-      : {
-          runtimeBlock: spec.runtimeBlock({
-            pluginConfig: input.pluginConfig,
-            namespace: input.namespace,
-            directory: input.directory,
-            env,
-            hostLabel,
-          }),
-        }),
+    ...(bakedProtocolBlock === undefined || bakedProtocolBlock.length === 0 ? {} : { bakedProtocolBlock }),
+    ...(runtimeBlock === undefined ? {} : { runtimeBlock }),
   })
 
   if (input.modelPromptDelivery !== "inline-baked") return prompt

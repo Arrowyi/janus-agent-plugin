@@ -198,9 +198,10 @@ describe("REQUIRED_INSTALLED_FILES", () => {
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/user-facing-style.md")
   })
 
-  test("requires both shared common principle assets", () => {
+  test("requires shared common principle assets including the leaf write gate", () => {
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/common-base.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/common-write.md")
+    expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/common-write-leaf.md")
   })
 
   test("requires the reasoning-failure fragment", () => {
@@ -208,6 +209,8 @@ describe("REQUIRED_INSTALLED_FILES", () => {
   })
 
   test("requires the shared prompt fragments", () => {
+    expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/code-engineer-junior-scope.md")
+    expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/code-engineer-senior-scope.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/research-leaf.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/dispatch-hub.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/principles/dispatch-framing.md")
@@ -270,28 +273,33 @@ describe("REQUIRED_INSTALLED_FILES", () => {
   })
 })
 
-describe("REQUIRED_INSTALLED_FILES (grok bundles and shims)", () => {
-  test("requires the five CLI/hook bundles and the four new shims", () => {
+describe("REQUIRED_INSTALLED_FILES (CLI/hook bundles and shims)", () => {
+  test("requires the six CLI/hook bundles and the five additional shims", () => {
     for (const bundle of [
       "janus-config.js",
       "janus-context.js",
       "janus-grok.js",
       "grok-hook-runner.js",
       "janus-uninstall.js",
+      "janus-milestone.js",
     ]) {
       expect(REQUIRED_INSTALLED_FILES).toContain(`dist/${bundle}`)
     }
-    for (const shim of ["janus-config", "janus-context", "janus-grok", "janus-uninstall"]) {
+    for (const shim of ["janus-config", "janus-context", "janus-grok", "janus-uninstall", "janus-milestone"]) {
       expect(REQUIRED_INSTALLED_FILES).toContain(`bin/${shim}`)
     }
   })
 
   test("every shim execs its own bundle by the final install root", () => {
+    expect(INSTALLED_SHIMS).toHaveLength(6)
     expect(INSTALLED_SHIMS.map((shim) => shim.name).sort()).toEqual(
-      ["janus-config", "janus-context", "janus-grok", "janus-keys", "janus-uninstall"],
+      ["janus-config", "janus-context", "janus-grok", "janus-keys", "janus-milestone", "janus-uninstall"],
     )
     expect(shimContent("/opt/janus", "janus-uninstall.js")).toBe(
       '#!/bin/sh\nexec bun "/opt/janus/dist/janus-uninstall.js" "$@"\n',
+    )
+    expect(shimContent("/opt/janus", "janus-milestone.js")).toBe(
+      '#!/bin/sh\nexec bun "/opt/janus/dist/janus-milestone.js" "$@"\n',
     )
     expect(keysShimContent("/opt/janus")).toBe(shimContent("/opt/janus", "janus-keys.js"))
     for (const shim of INSTALLED_SHIMS) {
@@ -314,7 +322,11 @@ describe("installCore", () => {
     expect(readFileSync(join(installRoot, "bin", "janus-grok"), "utf8")).toBe(
       `#!/bin/sh\nexec bun "${join(installRoot, "dist", "janus-grok.js")}" "$@"\n`,
     )
+    expect(readFileSync(join(installRoot, "bin", "janus-milestone"), "utf8")).toBe(
+      `#!/bin/sh\nexec bun "${join(installRoot, "dist", "janus-milestone.js")}" "$@"\n`,
+    )
     expect(statSync(join(installRoot, "bin", "janus-uninstall")).mode & 0o111).not.toBe(0)
+    expect(statSync(join(installRoot, "bin", "janus-milestone")).mode & 0o111).not.toBe(0)
     const meta = JSON.parse(readFileSync(join(installRoot, "build-meta.json"), "utf8")) as Record<string, unknown>
     expect(meta).toEqual({
       schemaVersion: 2,

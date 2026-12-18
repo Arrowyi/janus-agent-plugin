@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import {
   AGENT_ROLES,
   CODE_ENGINEER_BASH_DENY_RULES,
+  COMMON_EXPLORER_DESCRIPTION,
   LEAF_DISPATCH_DENY,
   READONLY_BASH_RULES,
   ROLE_CAPABILITY_INTENTS,
@@ -104,6 +105,12 @@ describe("role specs", () => {
       expect(typeof ROLE_DESCRIPTIONS[role]).toBe("string")
       expect(ROLE_DESCRIPTIONS[role].length).toBeGreaterThan(0)
     }
+  })
+
+  it("COMMON_EXPLORER_DESCRIPTION names tech-lead and not code-engineer", () => {
+    expect(COMMON_EXPLORER_DESCRIPTION).toContain("tech-lead")
+    expect(COMMON_EXPLORER_DESCRIPTION).not.toContain("code-engineer")
+    expect(ROLE_DESCRIPTIONS["common-explorer"]).toBe(COMMON_EXPLORER_DESCRIPTION)
   })
 })
 
@@ -298,6 +305,8 @@ const DENY_KEYS = [
   "*/janus-grok*",
   "janus-uninstall*",
   "*/janus-uninstall*",
+  "janus-milestone*",
+  "*/janus-milestone*",
   "bun run install:local*",
   "bun *install-local*",
   "bun run uninstall*",
@@ -322,9 +331,9 @@ describe("shared rule constants", () => {
     for (const value of Object.values(LEAF_DISPATCH_DENY)) expect(value).toBe("deny")
   })
 
-  it("CODE_ENGINEER_BASH_DENY_RULES pins the 37 denied shell patterns", () => {
+  it("CODE_ENGINEER_BASH_DENY_RULES pins the 39 denied shell patterns", () => {
     expect(Object.keys(CODE_ENGINEER_BASH_DENY_RULES)).toEqual([...DENY_KEYS])
-    expect(Object.keys(CODE_ENGINEER_BASH_DENY_RULES)).toHaveLength(37)
+    expect(Object.keys(CODE_ENGINEER_BASH_DENY_RULES)).toHaveLength(39)
     for (const value of Object.values(CODE_ENGINEER_BASH_DENY_RULES)) expect(value).toBe("deny")
   })
 

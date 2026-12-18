@@ -40,7 +40,7 @@ export const AGENT_ROLES = [
 export type AgentRoleKey = (typeof AGENT_ROLES)[number]
 
 export const COMMON_EXPLORER_DESCRIPTION =
-  "Shared research floor for all three teams: searches external documentation and open-source practice and surveys the local codebase for bounded questions. Dispatched by consultant, architect, code-engineer, and author; read-only and a leaf that never dispatches."
+  "Shared research floor for all three teams: searches external documentation and open-source practice and surveys the local codebase for bounded questions. Dispatched by consultant, architect, tech-lead, and author; read-only and a leaf that never dispatches."
 
 export const CONSULTANT_ANALYST_DESCRIPTION =
   "Consultation team analyst. Reasons over gathered evidence when interpretation, conflicting sources, or important trade-offs could change the conclusion; returns a structured analysis. Model diversity is a runtime property reported in bindings, not a role guarantee."
@@ -211,6 +211,8 @@ export const CODE_ENGINEER_BASH_DENY_RULES: Record<string, "deny"> = {
   "*/janus-grok*": "deny",
   "janus-uninstall*": "deny",
   "*/janus-uninstall*": "deny",
+  "janus-milestone*": "deny",
+  "*/janus-milestone*": "deny",
   "bun run install:local*": "deny",
   "bun *install-local*": "deny",
   "bun run uninstall*": "deny",

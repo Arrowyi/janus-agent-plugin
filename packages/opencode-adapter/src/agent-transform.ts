@@ -9,7 +9,9 @@
  * the role's `system` prompt / mode / model / steps once in `setup` so the
  * synchronous transform callback stays pure.
  */
-import { relative, resolve } from "node:path"
+import { existsSync } from "node:fs"
+import { basename, dirname, join, relative, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 
 import {
   LEAF_DISPATCH_DENY,
@@ -204,6 +206,23 @@ export function compileOpencodePermissions(
 }
 
 /**
+ * Resolve the installed-core prefix from a bundled `dist/index.js` module URL.
+ * Returns `undefined` in repo source/test runs so prompts fall back to relative
+ * `bin/<name>` paths without guessing a host prefix.
+ */
+export function resolveOpencodeInstallRoot(moduleUrl: string = import.meta.url): string | undefined {
+  let dir: string
+  try {
+    dir = dirname(fileURLToPath(moduleUrl))
+  } catch {
+    return undefined
+  }
+  if (basename(dir) !== "dist") return undefined
+  const root = dirname(dir)
+  return existsSync(join(root, "package.json")) ? root : undefined
+}
+
+/**
  * Assemble every enabled role's agent definition. Prompt composition and
  * state-dir resolution are async/filesystem work, so this runs in `setup` and
  * the synchronous `ctx.agent.transform` callback only applies the result.
@@ -213,15 +232,24 @@ export async function buildAgentDefinitions(input: {
   readonly namespace: string
   readonly directory: string
   readonly env: NodeJS.ProcessEnv
+  readonly installRoot?: string
 }): Promise<AgentDefinition[]> {
   const { pluginConfig, namespace, directory, env } = input
+  const installRoot = input.installRoot ?? resolveOpencodeInstallRoot()
   const ctx: CapabilityResolveContext = { env, pluginConfig, directory }
   const definitions: AgentDefinition[] = []
 
   for (const registration of resolveRoleRegistrations(pluginConfig)) {
     if (!registration.enabled) continue
     const { role } = registration
-    const prompt = await composeRolePrompt({ role, pluginConfig, namespace, directory, env })
+    const prompt = await composeRolePrompt({
+      role,
+      pluginConfig,
+      namespace,
+      directory,
+      env,
+      ...(installRoot === undefined ? {} : { installRoot }),
+    })
     const model = splitModel(resolveRoleModel(pluginConfig, role))
     const target: AgentTransformTarget = {
       name: registration.agentName,

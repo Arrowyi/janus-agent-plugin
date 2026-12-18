@@ -103,8 +103,11 @@ function seedInstallRoot(root: string, foreign = false): void {
   writeFile(join(root, "package.json"), JSON.stringify({ name: "@janus-agent/opencode-adapter" }))
   writeFile(join(root, "build-meta.json"), JSON.stringify(VALID_V2_META))
   writeFile(join(root, "dist", "index.js"), "entry\n")
+  writeFile(join(root, "dist", "janus-milestone.js"), "milestone\n")
   writeFile(join(root, "assets", "agents", "janus.md"), "prompt\n")
   writeFile(join(root, "bin", "janus-keys"), "#!/bin/sh\n")
+  writeFile(join(root, "bin", "janus-milestone"), "#!/bin/sh\n")
+  chmodSync(join(root, "bin", "janus-milestone"), 0o755)
   if (foreign) writeFile(join(root, "notes.txt"), "mine\n")
 }
 
@@ -356,6 +359,8 @@ describe("runUninstall — install root", () => {
     const code = await runUninstall(PLAIN, deps)
 
     expect(code).toBe(0)
+    expect(existsSync(join(sandbox.installRoot, "bin", "janus-milestone"))).toBe(false)
+    expect(existsSync(join(sandbox.installRoot, "dist", "janus-milestone.js"))).toBe(false)
     expect(readdirSync(sandbox.installRoot)).toEqual(["notes.txt"])
     expect(out.join("\n")).toContain("kept (foreign files in the install root): notes.txt")
   })

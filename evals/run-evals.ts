@@ -103,8 +103,19 @@ const DETERMINISTIC_TEST_MAP: Record<string, string[]> = {
   C106: ["packages/agent-runtime/src/dispatch-handlers.test.ts"],
   C107: ["packages/consultation-core/src/prompt-contracts.test.ts"],
   C108: ["packages/consultation-core/src/prompt-contracts.test.ts"],
-  C109: ["packages/opencode-adapter/src/tree-snapshot-protocol.test.ts"],
-  C110: ["packages/opencode-adapter/src/tree-snapshot-protocol.test.ts"],
+  C109: [
+    "packages/opencode-adapter/src/tree-snapshot-protocol.test.ts",
+    "packages/agent-runtime/src/milestone/milestone.test.ts",
+  ],
+  C110: [
+    "packages/opencode-adapter/src/tree-snapshot-protocol.test.ts",
+    "packages/agent-runtime/src/milestone/milestone.test.ts",
+  ],
+  C122: ["packages/agent-runtime/src/milestone/milestone.test.ts"],
+  C123: [
+    "packages/agent-runtime/src/dispatch-protocol.test.ts",
+    "packages/grok-build-adapter/src/exporter.test.ts",
+  ],
   M1: ["packages/memory-sqlite/src/store.test.ts"],
   M2: ["packages/memory-sqlite/src/store.test.ts"],
   M4: [

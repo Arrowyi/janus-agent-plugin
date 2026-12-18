@@ -14,11 +14,9 @@ Load this skill for any consultation and whenever evidence quality, source relia
 
 ## Two-Axis Routing: Mode and Tier
 
-<!-- MODE-ROUTING -->
-
 Two independent decisions shape every consultation:
 
-- **Mode** (what to deliver) — use the card above:
+- **Mode** (what to deliver) — use the primary role's shared Mode Routing card:
 
 | Mode | Delivers |
 |---|---|

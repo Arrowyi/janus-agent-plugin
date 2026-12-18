@@ -66,6 +66,7 @@ import {
   normalizeDispatchRole,
   resolveAsset,
   roleFieldPrefix,
+  validateProtocolAssets,
   type AgentRoleKey,
   type JanusPluginConfig,
   type ModelIdentityResolver,
@@ -631,6 +632,7 @@ async function renderExportFiles(
       directory: ctx.directory,
       env: ctx.env,
       hostLabel: GROK_HOST_LABEL,
+      installRoot: ctx.installRoot,
       capabilityProfile: { dispatchFraming: "native" },
       modelPromptDelivery: "inline-baked",
       // The prompt key (model_aliases > normalized id) selects the baked block.
@@ -650,6 +652,7 @@ async function renderExportFiles(
       directory: ctx.directory,
       env: ctx.env,
       hostLabel: GROK_HOST_LABEL,
+      installRoot: ctx.installRoot,
       capabilityProfile: { dispatchFraming: "native" },
     })
     entrySkills.set(grokEntrySkillName(role), renderEntrySkillFile(role, prompt))
@@ -1012,6 +1015,7 @@ async function removeEntrySkillDirs(skillsDir: string, keep: ReadonlySet<string>
  */
 export async function exportGrok(ctx: GrokExportContext): Promise<GrokExportResult> {
   assertExportRoots(ctx)
+  await validateProtocolAssets()
 
   const config = await loadGrokBuildConfig(ctx.env)
   const defaultModels = ctx.defaultModels ?? GROK_BUILD_MODEL_DEFAULTS

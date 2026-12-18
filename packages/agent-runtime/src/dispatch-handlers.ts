@@ -396,7 +396,10 @@ export async function runDispatchHandler(
   if (args.protocol !== undefined && !PROTOCOL_ROLES[args.protocol].includes(role)) {
     return `Error: protocol ${args.protocol} is not supported by role ${role}; use ${PROTOCOL_ROLES[args.protocol].join(" or ")}`
   }
-  const protocolCard = args.protocol === undefined ? "" : await loadProtocolCard(args.protocol)
+  const protocolCard =
+    args.protocol === undefined
+      ? ""
+      : await loadProtocolCard(args.protocol, { role, stage: args.stage })
   const prompt = prependProtocolCard(args.prompt, protocolCard)
   const config = await loadConfig(deps)
   const watermark = resolveContextWatermarkConfig(config)

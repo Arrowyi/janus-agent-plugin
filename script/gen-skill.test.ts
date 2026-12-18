@@ -3,12 +3,14 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import {
+  CONSULTATION_FRAGMENTS,
+  DESIGN_FRAGMENTS,
+  DOC_FRAGMENTS,
   SKILLS,
-  USER_FACING_STYLE_MARKER,
+  SKILL_FRAGMENTS,
   generatedMarker,
   injectMarkers,
   renderSkill,
-  SKILL_FRAGMENTS,
 } from "./gen-skill.ts"
 
 describe("gen-skill", () => {
@@ -34,6 +36,15 @@ describe("gen-skill", () => {
     }
   })
 
+  test("fragment sets keep only claim-types and source-criteria on consultation and none on design/doc", () => {
+    expect(CONSULTATION_FRAGMENTS.map((entry) => entry.name)).toEqual([
+      "claim-types",
+      "source-criteria",
+    ])
+    expect(DESIGN_FRAGMENTS).toEqual([])
+    expect(DOC_FRAGMENTS).toEqual([])
+  })
+
   test("renders every shared fragment once and leaves no marker", async () => {
     for (const skill of SKILLS) {
       const rendered = await renderSkill(skill)
@@ -46,20 +57,37 @@ describe("gen-skill", () => {
     }
   })
 
-  test("the user-facing-style fragment is embedded exactly once in every generated skill", async () => {
-    const fragment = (
-      await readFile(join(import.meta.dir, "..", "assets/principles/user-facing-style.md"), "utf8")
-    ).trim()
+  test("role-owned principle fragments are not duplicated into generated skills", async () => {
+    const roleOwned = [
+      { asset: "assets/principles/mode-routing.md", marker: "<!-- MODE-ROUTING -->" },
+      { asset: "assets/principles/channel-policy.md", marker: "<!-- CHANNEL-POLICY -->" },
+      { asset: "assets/principles/user-facing-style.md", marker: "<!-- USER-FACING-STYLE -->" },
+      {
+        asset: "assets/principles/engineering-principles.md",
+        marker: "<!-- ENGINEERING-PRINCIPLES -->",
+      },
+      {
+        asset: "assets/principles/architecture-principles.md",
+        marker: "<!-- ARCHITECTURE-PRINCIPLES -->",
+      },
+      {
+        asset: "assets/principles/mental-model-review.md",
+        marker: "<!-- MENTAL-MODEL-REVIEW -->",
+      },
+    ] as const
 
     for (const skill of SKILLS) {
       const rendered = await renderSkill(skill)
-      expect(rendered.split(fragment).length - 1).toBe(1)
-      expect(rendered).not.toContain(USER_FACING_STYLE_MARKER)
+      for (const entry of roleOwned) {
+        const text = (await readFile(join(import.meta.dir, "..", entry.asset), "utf8")).trim()
+        expect(rendered).not.toContain(text)
+        expect(rendered).not.toContain(entry.marker)
+      }
     }
   })
 
   test("fails loudly when a fragment marker is missing or repeated", async () => {
-    const body = "## Two-Axis Routing\n\nno marker here"
+    const body = "## Claim Decomposition\n\nno marker here"
     for (const fragment of SKILL_FRAGMENTS) {
       await expect(injectMarkers(body, [fragment])).rejects.toThrow(fragment.marker)
       await expect(injectMarkers(`${fragment.marker}\n${fragment.marker}`, [fragment])).rejects.toThrow(

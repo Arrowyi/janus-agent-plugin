@@ -37,9 +37,40 @@ export * from "./dispatch-handlers.ts"
 // its own public surface explicitly instead.
 export {
   PROTOCOL_ROLES,
+  LEGAL_PROTOCOL_TUPLES,
+  BAKED_PROTOCOL_ROLES,
   ProtocolCardError,
+  parseCodePlanReviewSections,
   loadProtocolCard,
+  loadBakedProtocolCardsForRole,
+  validateProtocolAssets,
   prependProtocolCard,
   composeDispatchTurnPrompt,
+  type LoadProtocolCardOptions,
   type ComposeDispatchTurnPromptInput,
 } from "./dispatch-protocol.ts"
+export * from "./milestone/redlines.ts"
+export * from "./milestone/plan-state.ts"
+export {
+  runSnapshot,
+  runVerifyClean,
+  runReconcile,
+  runBuildPatch,
+  runCheckSyncGate,
+  runRedlineList,
+  runCleanup,
+  type VcsMode,
+  type SnapshotInput,
+  type SnapshotResult,
+  type VerifyCleanInput,
+  type VerifyCleanResult,
+  type ReconcileInput,
+  type ReconcileResult,
+  type BuildPatchInput,
+  type BuildPatchResult,
+  type CheckSyncGateInput,
+  type CheckSyncGateResult,
+  type NonGitSyncGateChecks,
+  type CleanupInput,
+  type CleanupResult,
+} from "./milestone/engine.ts"

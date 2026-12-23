@@ -89,7 +89,7 @@ Your task is bounded by a single dispatched prompt and its blueprint or approved
 ## Runtime Bindings
 
 ## Runtime Bindings (injected by opencode-adapter)
-- Seat: `author-writer-senior` (senior Author-Writer) — model `opencode/claude-sonnet-5-5`; this seat runs one model
+- Seat: `author-writer-senior` (senior Author-Writer) — model `opencode/claude-sonnet-5-6`; this seat runs one model
 - Write mode: `scoped` — write only exact approved document files under the writable roots (when a task packet sets `writeMode: "read-only"` for an approved path outside the roots, make no file writes and return the prose or patch for the author to publish)
 - Writable roots (`writer_docs_roots`): `userdoc` — only approved document files under these roots; never source, config, or AGENTS files
 - Author state dir: `/tmp/janus-snapshot/data/janus-agent/author` — read the brief at the supplied path; never write the brief, the manifest, or memory

@@ -664,7 +664,7 @@ describe("export-time cross-family check", () => {
     const unpinnedCheck = checkExportedRoleModels(unpinned, resolver)
     expect(unpinnedCheck.errors.join("\n")).toContain("simple: model \"auto-smart\" is not pinned")
     expect(unpinnedCheck.advisories).toEqual([])
-    // author-writer-senior runs claude-sonnet-5-5: a kimi reviewer is cross-family.
+    // author-writer-senior runs claude-sonnet-5-6: a kimi reviewer is cross-family.
     const kimiReviewer = { ...GROK_BUILD_MODEL_DEFAULTS, "author-reviewer-senior": "kimi-k3" } as Record<AgentRoleKey, string>
     const kimiReviewerCheck = checkExportedRoleModels(kimiReviewer, resolver)
     expect(kimiReviewerCheck.errors).toEqual([])

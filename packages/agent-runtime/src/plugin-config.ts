@@ -229,7 +229,7 @@ export type JanusPluginConfig = z.infer<typeof JanusPluginConfigSchema>
 // Pool economics: `deepseek-v4.1-flash`, `glm-5.3`, `glm-5.3-flash`,
 // `gemini-4-argon`, `kimi-k3.1-pro`, and `grok-4.7` all route through
 // `opencode-go`, so a Go Plus allowance absorbs their usage at a separate
-// per-model monthly cap; `claude-sonnet-5-5` is Zen pay-per-use and stays on
+// per-model monthly cap; `claude-sonnet-5-6` is Zen pay-per-use and stays on
 // the low-frequency judgment seats. Concentrating the high-volume roles on the
 // large `deepseek-v4.1-flash` / `glm-5.3-flash` caps keeps the small
 // `gemini-4-argon` and `kimi-k3.1-pro` caps free for the seats that need them.
@@ -240,8 +240,8 @@ export type JanusPluginConfig = z.infer<typeof JanusPluginConfigSchema>
 // 1M context, TB4.0 57.6% Vals); consultant-analyst is Moonshot
 // `kimi-k3.1-pro` (AA-LCR 86.3%, GDPval-AA 1846, TB4.0 63.6% Vals);
 // consultant-critic, author-writer-senior, and solution-reviewer are
-// Anthropic `claude-sonnet-5-5` (Vals Index 70.85%, TB4.0 64.1% Vals / 70.6%
-// vendor, clean prose); code-reviewer-senior — the per-milestone patch
+// Anthropic `claude-sonnet-5-6` (Vals Index 68.28 at high, TB4.1 62.63% Vals /
+// 67.9% vendor, clean prose); code-reviewer-senior — the per-milestone patch
 // reviewer — is Moonshot `kimi-k3.1-pro` on the Go Plus pool;
 // consultant-auditor is xAI `grok-4.7` (AA-Briefcase
 // 1657, AA-Omniscience hallucination 29% — the fourth family). The
@@ -259,7 +259,7 @@ export type JanusPluginConfig = z.infer<typeof JanusPluginConfigSchema>
 // `opencode-go/claude-haiku-5-5`, both in the Go Plus pool; `code-engineer-senior`
 // runs `deepseek-v4.1-flash` and `code-reviewer-senior` runs `kimi-k3.1-pro`.
 // `solution-reviewer` is the one gate seat on Zen pay-per-use
-// `claude-sonnet-5-5`, called only for the design pre-mortem
+// `claude-sonnet-5-6`, called only for the design pre-mortem
 // and the plan / final-diff review gates. Entry/retrieval: `janus` is
 // `glm-5.3-flash` (latency and tool-call stability at a flat $0.15/$0.50) and
 // `simple`/`common-explorer` are `deepseek-v4.1-flash` (1M context, largest Go
@@ -274,16 +274,16 @@ export const MODEL_DEFAULTS = {
   "tech-lead": "opencode-go/glm-5.3",
   "code-engineer-junior": "opencode-go/glm-5.3-flash",
   "code-engineer-senior": "opencode-go/deepseek-v4.1-flash",
-  "solution-reviewer": "opencode/claude-sonnet-5-5",
+  "solution-reviewer": "opencode/claude-sonnet-5-6",
   author: "opencode-go/gemini-4-argon",
   "common-explorer": "opencode-go/deepseek-v4.1-flash",
   "consultant-auditor": "opencode-go/grok-4.7",
   "consultant-analyst": "opencode-go/kimi-k3.1-pro",
-  "consultant-critic": "opencode/claude-sonnet-5-5",
+  "consultant-critic": "opencode/claude-sonnet-5-6",
   "code-reviewer-junior": "opencode-go/claude-haiku-5-5",
   "code-reviewer-senior": "opencode-go/kimi-k3.1-pro",
   "author-writer-junior": "opencode-go/claude-haiku-5-5",
-  "author-writer-senior": "opencode/claude-sonnet-5-5",
+  "author-writer-senior": "opencode/claude-sonnet-5-6",
   "author-reviewer-junior": "opencode-go/deepseek-v4.1-flash",
   "author-reviewer-senior": "opencode-go/kimi-k3.1-pro",
 } as const

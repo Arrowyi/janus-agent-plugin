@@ -24,11 +24,13 @@ const SHIPPED_PROMPT_KEYS = new Set(
 )
 
 describe("GROK_BUILD_MODEL_CATALOG", () => {
-  it("carries only design-AF5 verified ids (no ids invented from memory)", () => {
+  it("carries only ids verified by design AF5 or an official docs.grok.com model page (none from memory)", () => {
     expect(new Set(GROK_BUILD_MODEL_CATALOG.map((e) => e.id))).toEqual(
       new Set([
         "claude-haiku-5-5",
         "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
         "gemini-3.8-flash",
         "gemini-4-argon",
         "gemini-4-neon",
@@ -103,7 +105,7 @@ describe("GROK_BUILD_MODEL_DEFAULTS", () => {
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("gemini-4-neon").family).toBe("gemini")
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("grok-4.7").family).toBe("grok")
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("claude-haiku-5-5").family).toBe("claude")
-    expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("claude-sonnet-5-5").family).toBe("claude")
+    expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("claude-sonnet-5-6").family).toBe("claude")
   })
 })
 
@@ -119,6 +121,8 @@ describe("GROK_BUILD_MODEL_IDENTITY_RESOLVER", () => {
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("some-unknown-model").family).toBeUndefined()
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("deepseek-v4.1-flash").family).toBeUndefined()
     // ...while mapped ids keep their vendor family
+    expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("claude-opus-5-6").family).toBe("claude")
+    expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("claude-sonnet-5-5").family).toBe("claude")
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("kimi-k3").family).toBe("kimi")
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("kimi-k3.1-pro").family).toBe("kimi")
     expect(GROK_BUILD_MODEL_IDENTITY_RESOLVER.resolve("gpt-6.2-sol").family).toBe("gpt")

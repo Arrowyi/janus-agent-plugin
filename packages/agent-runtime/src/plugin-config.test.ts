@@ -171,18 +171,18 @@ describe("model defaults sync (decision 20)", () => {
   it("resolves the synced defaults per role", () => {
     // given // when // then
     expect(resolveRoleModel(config(), "consultant")).toBe("opencode-go/gemini-4-argon")
-    expect(resolveRoleModel(config(), "consultant-critic")).toBe("opencode/claude-sonnet-5-5")
+    expect(resolveRoleModel(config(), "consultant-critic")).toBe("opencode/claude-sonnet-5-6")
     expect(resolveRoleModel(config(), "consultant-auditor")).toBe("opencode-go/grok-4.7")
     expect(resolveRoleModel(config(), "author-writer-junior")).toBe("opencode-go/claude-haiku-5-5")
-    expect(resolveRoleModel(config(), "author-writer-senior")).toBe("opencode/claude-sonnet-5-5")
+    expect(resolveRoleModel(config(), "author-writer-senior")).toBe("opencode/claude-sonnet-5-6")
     expect(resolveRoleModel(config(), "author-reviewer-junior")).toBe("opencode-go/deepseek-v4.1-flash")
     expect(resolveRoleModel(config(), "author-reviewer-senior")).toBe("opencode-go/kimi-k3.1-pro")
   })
 
   it("collapses every role to a single-model chain", () => {
     // given // when // then
-    expect(resolveRoleModelChain(config(), "author-writer-senior")).toEqual(["opencode/claude-sonnet-5-5"])
-    expect(resolveRoleModelChain(config(), "consultant-critic")).toEqual(["opencode/claude-sonnet-5-5"])
+    expect(resolveRoleModelChain(config(), "author-writer-senior")).toEqual(["opencode/claude-sonnet-5-6"])
+    expect(resolveRoleModelChain(config(), "consultant-critic")).toEqual(["opencode/claude-sonnet-5-6"])
     expect(resolveRoleModelChain(config(), "common-explorer")).toEqual(["opencode-go/deepseek-v4.1-flash"])
     expect(resolveRoleModelChain(config(), "author-reviewer-senior")).toEqual(["opencode-go/kimi-k3.1-pro"])
   })
@@ -254,8 +254,8 @@ describe("author-writer role configuration", () => {
     expect(cfg.author_writer_junior_agent).toBe("author-writer-junior")
     expect(cfg.author_writer_senior_agent).toBe("author-writer-senior")
     expect(resolveRoleModel(cfg, "author-writer-junior")).toBe("opencode-go/claude-haiku-5-5")
-    expect(resolveRoleModel(cfg, "author-writer-senior")).toBe("opencode/claude-sonnet-5-5")
-    expect(resolveRoleModelChain(cfg, "author-writer-senior")).toEqual(["opencode/claude-sonnet-5-5"])
+    expect(resolveRoleModel(cfg, "author-writer-senior")).toBe("opencode/claude-sonnet-5-6")
+    expect(resolveRoleModelChain(cfg, "author-writer-senior")).toEqual(["opencode/claude-sonnet-5-6"])
     expect(cfg.writer_delegate_agent).toBeUndefined()
     expect(cfg.writer_delegate_model).toBeUndefined()
   })
@@ -272,7 +272,7 @@ describe("author-writer role configuration", () => {
 
   it("keeps non-writer roles on a single-model chain", () => {
     // given // when // then
-    expect(resolveRoleModelChain(config(), "consultant-critic")).toEqual(["opencode/claude-sonnet-5-5"])
+    expect(resolveRoleModelChain(config(), "consultant-critic")).toEqual(["opencode/claude-sonnet-5-6"])
     expect(resolveRoleModelChain(config(), "common-explorer")).toEqual(["opencode-go/deepseek-v4.1-flash"])
   })
 
@@ -549,7 +549,7 @@ describe("resolveRoleModel precedence", () => {
     expect(resolveRoleModel(cfg, "consultant-analyst")).toBe("scalar/model")
     expect(resolveRoleModel(cfg, "consultant-analyst", { tier: "deep" })).toBe("tier/model")
     expect(resolveRoleModel(cfg, "consultant-analyst", { mode: "research", tier: "deep" })).toBe("mode/model")
-    expect(resolveRoleModel(cfg, "author-writer-senior")).toBe("opencode/claude-sonnet-5-5")
+    expect(resolveRoleModel(cfg, "author-writer-senior")).toBe("opencode/claude-sonnet-5-6")
   })
 
   it("resolves each split seat to its own single default", () => {
@@ -623,8 +623,8 @@ describe("tech-lead and solution-reviewer role configuration", () => {
     expect(cfg.solution_reviewer_agent).toBe("solution-reviewer")
     expect(cfg.solution_reviewer_enabled).toBe(true)
     expect(cfg.solution_reviewer_model).toBeUndefined()
-    expect(resolveRoleModel(cfg, "solution-reviewer")).toBe("opencode/claude-sonnet-5-5")
-    expect(resolveRoleModelChain(cfg, "solution-reviewer")).toEqual(["opencode/claude-sonnet-5-5"])
+    expect(resolveRoleModel(cfg, "solution-reviewer")).toBe("opencode/claude-sonnet-5-6")
+    expect(resolveRoleModelChain(cfg, "solution-reviewer")).toEqual(["opencode/claude-sonnet-5-6"])
   })
 
   it("overrides the new roles' agent, enabled, and model scalars", () => {
@@ -653,7 +653,7 @@ describe("tech-lead and solution-reviewer role configuration", () => {
 
     // when // then
     expect(resolveRoleModel(cfg, "tech-lead")).toBe("opencode-go/glm-5.3")
-    expect(resolveRoleModel(cfg, "solution-reviewer")).toBe("opencode/claude-sonnet-5-5")
+    expect(resolveRoleModel(cfg, "solution-reviewer")).toBe("opencode/claude-sonnet-5-6")
   })
 
   it("accepts mode_models and tier_models keys for the new roles", () => {
@@ -676,7 +676,7 @@ describe("single-model documentation seats", () => {
 
     // when // then
     expect(resolveRoleModel(cfg, "author-writer-junior")).toBe("opencode-go/claude-haiku-5-5")
-    expect(resolveRoleModel(cfg, "author-writer-senior")).toBe("opencode/claude-sonnet-5-5")
+    expect(resolveRoleModel(cfg, "author-writer-senior")).toBe("opencode/claude-sonnet-5-6")
     expect(resolveRoleModel(cfg, "author-reviewer-junior")).toBe("opencode-go/deepseek-v4.1-flash")
     expect(resolveRoleModel(cfg, "author-reviewer-senior")).toBe("opencode-go/kimi-k3.1-pro")
   })
@@ -687,7 +687,7 @@ describe("single-model documentation seats", () => {
 
     // when // then
     expect(resolveRoleModel(cfg, "author-writer-junior")).toBe("acme/writer")
-    expect(resolveRoleModel(cfg, "author-writer-senior")).toBe("opencode/claude-sonnet-5-5")
+    expect(resolveRoleModel(cfg, "author-writer-senior")).toBe("opencode/claude-sonnet-5-6")
   })
 
   it("configures the seats independently through tier_models", () => {

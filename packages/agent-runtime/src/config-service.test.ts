@@ -123,7 +123,7 @@ describe("runConfigAction", () => {
     const out = await runConfigAction({ action: "pick", key: "code_engineer_junior_model" }, env)
     expect(out).toContain("模型选择: code_engineer_junior_model（角色 code-engineer-junior）")
     expect(out).toContain("1. opencode-go/glm-5.3-flash｜当前｜默认｜块:glm53flash")
-    expect(out).toContain("claude-sonnet-5-5｜块:claudesonnet55｜跨家族")
+    expect(out).toContain("claude-sonnet-5-6｜块:claudesonnet56｜跨家族")
     expect(out).toContain("p 按提供商分组")
     expect(await runConfigAction({ action: "pick", key: "memory_enabled" }, env)).toStartWith("Error:")
     expect(await runConfigAction({ action: "pick" }, env)).toStartWith("Error:")

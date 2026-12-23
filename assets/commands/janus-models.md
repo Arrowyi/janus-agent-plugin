@@ -110,7 +110,7 @@ Read-only. Runtime truth takes precedence; do not cite any fixed snapshot.
 8. Output the table in a compact, scannable form; keep values readable and fall back to `label: value` lines when a value is too long for a cell; do not dump raw command output.
 
 Normalization rule: drop the provider prefix before the last `/`, lowercase, keep only letters and digits.
-For example `opencode-go/deepseek-v4.1-flash` → `deepseekv41flash`, `opencode/gemini-3.8-flash` → `gemini38flash`, `opencode/claude-sonnet-5-5` → `claudesonnet55`.
+For example `opencode-go/deepseek-v4.1-flash` → `deepseekv41flash`, `opencode/gemini-3.8-flash` → `gemini38flash`, `opencode/claude-sonnet-5-6` → `claudesonnet56`.
 
 ## Advanced routing
 

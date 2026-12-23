@@ -1,10 +1,13 @@
 /**
  * The Grok Build native model catalog and the 19 shipped role defaults.
  *
- * HONEST EVIDENCE TAGS: a catalog entry is `verified` only when its id appears
- * on the design record's AF5 list (official `docs.grok.com/build` catalog,
- * `verified-observed`). No `inferred` entries are shipped today — an id that
- * is not on the AF5 list is not added from memory. DeepSeek and Kimi have NO
+ * HONEST EVIDENCE TAGS: a catalog entry is `verified-observed` only when its id
+ * is on the design record's AF5 list (official `docs.grok.com/build` catalog)
+ * or on its official docs.grok.com model page. `claude-opus-5-6` and
+ * `claude-sonnet-5-6` were verified 2026-12-23 at
+ * `docs.grok.com/build/agents-window/models/claude-{opus,sonnet}-5-6` and
+ * `docs.grok.com/llms.txt`. No `inferred` entries are shipped today, and an id
+ * without that evidence is never added from memory. DeepSeek and Kimi have NO
  * published Grok Model IDs (AF5), so neither ships a catalog entry or a role
  * default. Kimi is still a known vendor family in the family map; a configured
  * `deepseek-*` (or any other unmapped) id resolves to `family: undefined`
@@ -33,7 +36,10 @@ export interface GrokBuildModelCatalogEntry {
   readonly id: string
   /** The model vendor, used to group the catalog. */
   readonly vendor: string
-  /** `verified-observed` = on the design-AF5 list; `inferred` = plausible but unconfirmed. */
+  /**
+   * `verified-observed` = on the design-AF5 list or on its official
+   * docs.grok.com model page; `inferred` = plausible but unconfirmed.
+   */
   readonly evidence: GrokModelEvidence
   /** The normalized `assets/model-prompts` block key (`normalizeModelKey(id)`). */
   readonly promptKey: string
@@ -50,7 +56,8 @@ const entry = (
 
 /**
  * The vendor-grouped Grok Build catalog. Every entry carries its evidence tag;
- * ids are NOT hand-copied from memory — the verified set is exactly design AF5.
+ * ids are NOT hand-copied from memory — each verified id is on the design AF5
+ * list or on its official docs.grok.com model page.
  *
  * `gpt-6.2-sol` and `composer-2.5` are verified catalog ids but have NO shipped
  * `assets/model-prompts` block, so they may never back a shipped role default.
@@ -59,6 +66,8 @@ export const GROK_BUILD_MODEL_CATALOG: readonly GrokBuildModelCatalogEntry[] = [
   // Anthropic
   entry("claude-haiku-5-5", "anthropic", "verified-observed", true),
   entry("claude-sonnet-5-5", "anthropic", "verified-observed", true),
+  entry("claude-sonnet-5-6", "anthropic", "verified-observed", true),
+  entry("claude-opus-5-6", "anthropic", "verified-observed", true),
   // Google
   entry("gemini-3.8-flash", "google", "verified-observed", true),
   entry("gemini-4-argon", "google", "verified-observed", true),
@@ -111,9 +120,9 @@ export const GROK_BUILD_MODEL_DEFAULTS: Record<AgentRoleKey, string> = {
   "consultant-auditor": "grok-4.7",
   "code-reviewer-junior": "claude-haiku-5-5",
   "author-writer-junior": "claude-haiku-5-5",
-  "solution-reviewer": "claude-sonnet-5-5",
-  "consultant-critic": "claude-sonnet-5-5",
-  "author-writer-senior": "claude-sonnet-5-5",
+  "solution-reviewer": "claude-sonnet-5-6",
+  "consultant-critic": "claude-sonnet-5-6",
+  "author-writer-senior": "claude-sonnet-5-6",
 }
 
 /**

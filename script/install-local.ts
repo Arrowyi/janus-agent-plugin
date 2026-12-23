@@ -111,6 +111,8 @@ export const REQUIRED_INSTALLED_FILES = [
   "assets/model-prompts/claudehaiku55.md",
   "assets/model-prompts/claudesonnet55.md",
   "assets/model-prompts/claudeopus55.md",
+  "assets/model-prompts/claudesonnet56.md",
+  "assets/model-prompts/claudeopus56.md",
   "assets/model-prompts/gemini38flash.md",
   "assets/model-prompts/gemini4argon.md",
   "assets/model-prompts/gemini4neon.md",

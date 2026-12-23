@@ -150,7 +150,7 @@ describe("buildConsultantRuntimeBindings", () => {
     const block = buildConsultantRuntimeBindings(config, "oc-ns")
 
     // then
-    expect(block).toContain("opencode/claude-sonnet-5-5")
+    expect(block).toContain("opencode/claude-sonnet-5-6")
   })
 
   it("reports the consultant and consultation-team role models", () => {
@@ -546,7 +546,7 @@ describe("buildTechLeadRuntimeBindings", () => {
     expect(block).toContain("reviews_job_ids")
     expect(block).toContain("Junior code engineer: `code-engineer-junior` (`opencode-go/glm-5.3-flash`)")
     expect(block).toContain("Senior code engineer: `code-engineer-senior` (`opencode-go/deepseek-v4.1-flash`)")
-    expect(block).toContain("Solution reviewer: `solution-reviewer` (`opencode/claude-sonnet-5-5`)")
+    expect(block).toContain("Solution reviewer: `solution-reviewer` (`opencode/claude-sonnet-5-6`)")
     expect(block).toContain('protocol: "design_premortem"')
     expect(block).toContain('stage: "plan"')
     expect(block).toContain('stage: "final"')
@@ -849,7 +849,7 @@ describe("buildAuthorWriterRuntimeBindings", () => {
 
     // then
     expect(block).toContain("## Runtime Bindings (injected by opencode-adapter)")
-    expect(block).toContain("Seat: `author-writer-senior` (senior Author-Writer) — model `opencode/claude-sonnet-5-5`")
+    expect(block).toContain("Seat: `author-writer-senior` (senior Author-Writer) — model `opencode/claude-sonnet-5-6`")
     expect(block).toContain("Write mode: `scoped`")
     expect(block).toContain('`writeMode: "read-only"`')
     expect(block).toContain("return the prose or patch for the author to publish")

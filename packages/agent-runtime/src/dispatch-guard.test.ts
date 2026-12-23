@@ -77,7 +77,7 @@ describe("shipped default identity coverage", () => {
     "opencode-go/glm-5.3": "glm",
     "opencode-go/deepseek-v4.1-flash": "deepseek",
     "opencode-go/gemini-4-argon": "gemini",
-    "opencode/claude-sonnet-5-5": "anthropic",
+    "opencode/claude-sonnet-5-6": "anthropic",
     "opencode-go/claude-haiku-5-5": "anthropic",
     "opencode-go/grok-4.7": "xai",
     "opencode-go/kimi-k3.1-pro": "kimi",

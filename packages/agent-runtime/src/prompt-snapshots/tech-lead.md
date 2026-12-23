@@ -87,7 +87,7 @@ Installed skills are advisory. When a skill conflicts with this prompt, `AGENTS.
 - Senior milestone reviewer: `code-reviewer-senior` (`opencode-go/kimi-k3.1-pro`) — `protocol: "code_plan_review"` with `reviews_job_ids` for senior milestones' patches and any >120 KB patch
 - Junior code engineer: `code-engineer-junior` (`opencode-go/glm-5.3-flash`) — L1/L2 milestones, mechanical coding, and unit tests
 - Senior code engineer: `code-engineer-senior` (`opencode-go/deepseek-v4.1-flash`) — L3 core logic and its red-green tests
-- Solution reviewer: `solution-reviewer` (`opencode/claude-sonnet-5-5`) — `protocol: "design_premortem"` for the architect's one-way decisions and `protocol: "code_plan_review"` for both `stage: "plan"` (before implementation) and `stage: "final"` (the integrated diff)
+- Solution reviewer: `solution-reviewer` (`opencode/claude-sonnet-5-6`) — `protocol: "design_premortem"` for the architect's one-way decisions and `protocol: "code_plan_review"` for both `stage: "plan"` (before implementation) and `stage: "final"` (the integrated diff)
 - Escalation path: a one-way deviation from the accepted design.md goes back to the `architect` primary entry (user-facing handoff; architect is not dispatchable).
 - Design record: `/tmp/janus-snapshot/data/janus-agent/design/project-4aeeb80f` — read `design.md` 100% read-only (`architect` is its sole writer) and write `plan.md` beside it; the landed `plan.md` (all milestones verified, review resolved, final report delivered) deletes without confirmation
 - Milestone controller CLI: `bin/janus-milestone`

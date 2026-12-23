@@ -258,6 +258,8 @@ describe("REQUIRED_INSTALLED_FILES", () => {
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/model-prompts/claudehaiku55.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/model-prompts/claudesonnet55.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/model-prompts/claudeopus55.md")
+    expect(REQUIRED_INSTALLED_FILES).toContain("assets/model-prompts/claudesonnet56.md")
+    expect(REQUIRED_INSTALLED_FILES).toContain("assets/model-prompts/claudeopus56.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/model-prompts/gemini38flash.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/model-prompts/gemini4argon.md")
     expect(REQUIRED_INSTALLED_FILES).toContain("assets/model-prompts/gemini4neon.md")

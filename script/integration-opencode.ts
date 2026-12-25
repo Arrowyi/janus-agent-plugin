@@ -27,7 +27,7 @@
  *       create-bound tier model, not the agent-registered model
  *
  * Self-contained: Bun builtins, node:fs/os/crypto, and the repo's own runtime
- * packages. Temp artifacts live only under `${TMPDIR:-/tmp}/opencode/**`.
+ * packages. Temp artifacts live only under the OS tmpdir (`${TMPDIR:-/tmp}/**`).
  */
 
 import { createHash } from "node:crypto"
@@ -37,10 +37,13 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  rmSync,
   statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
@@ -557,6 +560,59 @@ async function proveGateB(
     `relative=${hasRule("author-writer-senior", "edit", "userdoc/**", "allow")} absolute=${hasRule("author-writer-senior", "edit", `${host.project}/userdoc/**`, "allow")}`,
   )
 
+  // -- Static temp-dir tiering: primaries hold the system tmpdir, coding leaves
+  // hold only the shared `<tmpdir>/opencode/**` scope, non-coding sub-leaves
+  // hold neither ----------------------------------------------------------
+  const primaries = ["janus", "simple", "consultant", "architect", "tech-lead", "author"]
+  const codingSeats = ["code-engineer-junior", "code-engineer-senior"]
+  const nonCodingSubagents = [
+    "author-writer-junior", "author-writer-senior", "author-reviewer-junior", "author-reviewer-senior",
+    "common-explorer", "consultant-analyst", "consultant-critic", "consultant-auditor",
+    "solution-reviewer", "code-reviewer-junior", "code-reviewer-senior",
+  ]
+  // The portable `/tmp` and `/private/tmp` fallback roots are always admitted
+  // by `resolveTempRoots`, so these exact rules are always emitted.
+  const primaryTmpOk = primaries.every((role) =>
+    ["edit", "read", "external_directory"].every((action) =>
+      hasRule(role, action, "/tmp/**", "allow") && hasRule(role, action, "/private/tmp/**", "allow"),
+    ),
+  )
+  push(
+    "gate (b) static: the six primaries hold portable system-tmpdir edit/read/external allows",
+    primaryTmpOk,
+    primaries.map((role) =>
+      `${role}:${["edit", "read", "external_directory"].map((action) => `${action}=${hasRule(role, action, "/tmp/**", "allow") && hasRule(role, action, "/private/tmp/**", "allow")}`).join(",")}`,
+    ).join("|"),
+  )
+  const codingTmpOk = codingSeats.every((role) =>
+    rules(role).some(
+      (rule) =>
+        rule.action === "edit" &&
+        rule.effect === "allow" &&
+        (rule.resource === "/tmp/opencode/**" || rule.resource === "/private/tmp/opencode/**"),
+    ) &&
+    !hasRule(role, "edit", "/tmp/**", "allow") &&
+    !hasRule(role, "edit", "/private/tmp/**", "allow"),
+  )
+  push(
+    "gate (b) static: the coding seats hold only /opencode/**-suffixed temp allows (no bare temp-root edit allow)",
+    codingTmpOk,
+    codingSeats.map((role) =>
+      `${role}:shared=${rules(role).some((rule) => rule.action === "edit" && rule.effect === "allow" && (rule.resource === "/tmp/opencode/**" || rule.resource === "/private/tmp/opencode/**"))} bare=${hasRule(role, "edit", "/tmp/**", "allow") || hasRule(role, "edit", "/private/tmp/**", "allow")}`,
+    ).join("|"),
+  )
+  const isTempAllow = (rule: { action: string; resource: string; effect: string }): boolean =>
+    (rule.action === "edit" || rule.action === "read" || rule.action === "external_directory") &&
+    rule.effect === "allow" &&
+    rule.resource.endsWith("/**") &&
+    (rule.resource.startsWith("/tmp/") || rule.resource.startsWith("/private/tmp/"))
+  const subagentLeak = nonCodingSubagents.filter((role) => rules(role).some(isTempAllow))
+  push(
+    "gate (b) static: the 11 non-coding subagents hold no temp-root edit/read/external allow",
+    subagentLeak.length === 0,
+    subagentLeak.length === 0 ? `checked=${nonCodingSubagents.length}` : `leaks=${subagentLeak.join(",")}`,
+  )
+
   // -- Live exclusion + simple ask --------------------------------------
   const explorer = await newSession(host, "common-explorer")
   const editDenied = await invokeScriptedTool(host, explorer, "edit", {
@@ -599,7 +655,20 @@ async function proveGateB(
   )
 
   const simple = await newSession(host, "simple")
-  const outside = join(host.sandbox, "simple-outside.txt")
+  // The ask must fire on a target OUTSIDE the system tmpdir: the six primaries
+  // (and simple in particular) now hold a system-tmpdir edit allow, so a probe
+  // under tmpdir() would complete silently instead of surfacing an ask. The
+  // sentinel root is never written (the ask fires before any disk write and the
+  // ask is rejected below), so a lexical guard that it stays outside every
+  // known temp/workspace root is enough.
+  const outsideProbeRoot = "/janus-integration-external-probe"
+  const outsideTmpRoots = [tmpdir(), realpathSync(tmpdir()), host.project, ctx.worktreeDir]
+  if (outsideTmpRoots.some((root) => outsideProbeRoot === root || outsideProbeRoot.startsWith(`${root}/`))) {
+    throw new Error(
+      `simple-outside sentinel ${outsideProbeRoot} collides with a tmpdir/workspace root (${outsideTmpRoots.join(", ")}); refusing to run the outside-workspace ask probe`,
+    )
+  }
+  const outside = join(outsideProbeRoot, "simple-outside.txt")
   await host.prompt(simple, {
     text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path: outside, content: "x" } })}`,
   })
@@ -611,15 +680,78 @@ async function proveGateB(
     await sleep(200)
   }
   push(
-    "gate (b) live: simple's outside-workspace edit surfaces a pending ask (not silent allow/deny)",
-    pending.length > 0 && pending[0]?.action === "edit",
+    "gate (b) live: simple's outside-tmpdir edit surfaces a pending ask (not silent allow/deny)",
+    pending.length > 0,
     pending.length > 0 ? `requestID=${pending[0]?.id} action=${pending[0]?.action}` : "no pending permission",
+  )
+  // Detail-conditioned: only meaningful when an ask surfaced above.
+  push(
+    "gate (b) live: the surfaced simple-outside ask targets action edit (as observed)",
+    pending.length === 0 || pending[0]?.action === "edit",
+    `askCount=${pending.length} action=${pending[0]?.action}`,
   )
   for (const ask of pending) {
     try {
       await host.replyPermission(simple, ask.id, "reject")
     } catch {
       // best-effort unblock
+    }
+  }
+
+  // -- AC7(b)/(c): the system-tmpdir tier completes without an ask ---------
+  // tech-lead writes across the tmpdir spellings; simple writes once and must
+  // surface ZERO pending asks for the session.
+  const probeRoot = join(tmpdir(), "janus-any-plugin-probe")
+  mkdirSync(probeRoot, { recursive: true })
+  const realTmpRoot = realpathSync(tmpdir())
+  const uniqueSuffix = () => `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`
+  const tlTargets = [
+    join(tmpdir(), "opencode", `tl-${uniqueSuffix()}.txt`),
+    join(realTmpRoot, "opencode", `tl-${uniqueSuffix()}.txt`),
+    join(probeRoot, `tl-${uniqueSuffix()}.txt`),
+  ]
+  const touched: string[] = []
+  try {
+    for (const target of tlTargets) {
+      touched.push(target)
+      const outcome = await invokeScriptedTool(host, techLead, "write", { path: target, content: "x" })
+      push(
+        "gate (b) live AC7(b): tech-lead write completes inside the system tmpdir",
+        outcome.status === "completed" && existsSync(target),
+        `path=${target} status=${outcome.status} exists=${existsSync(target)} ${outcome.error ?? ""}`.trim(),
+      )
+    }
+    const simpleTmpTarget = join(probeRoot, `simple-${uniqueSuffix()}.txt`)
+    touched.push(simpleTmpTarget)
+    const simpleOutcome = await invokeScriptedTool(host, simple, "write", { path: simpleTmpTarget, content: "x" })
+    push(
+      "gate (b) live AC7(c): simple write completes inside the system tmpdir",
+      simpleOutcome.status === "completed" && existsSync(simpleTmpTarget),
+      `path=${simpleTmpTarget} status=${simpleOutcome.status} exists=${existsSync(simpleTmpTarget)} ${simpleOutcome.error ?? ""}`.trim(),
+    )
+    let lateAsks: unknown[] = []
+    for (let i = 0; i < 14; i++) {
+      lateAsks = (await host.permissions(simple)) as unknown[]
+      if (lateAsks.length > 0) break
+      await sleep(150)
+    }
+    push(
+      "gate (b) live AC7(c): simple's tmpdir write surfaces zero pending asks",
+      lateAsks.length === 0,
+      `pending=${lateAsks.length}`,
+    )
+  } finally {
+    for (const target of touched) {
+      try {
+        rmSync(target, { force: true })
+      } catch {
+        // best-effort cleanup
+      }
+    }
+    try {
+      rmSync(probeRoot, { recursive: true, force: true })
+    } catch {
+      // best-effort cleanup
     }
   }
 
@@ -639,7 +771,7 @@ async function proveGateB(
     insideResource.action === "edit" && insideResource.resources[0] === "gate-inside.txt",
     `action=${insideResource.action} resources=${JSON.stringify(insideResource.resources)} root=${worktree}`,
   )
-  const outsideAbsolute = join(host.project, "gate-outside-resource.txt")
+  const outsideAbsolute = "/janus-integration-external-probe/gate-outside-resource.txt"
   const outsideResource = await probeAskResource(host, simpleWt, outsideAbsolute)
   push(
     "gate (b) live assumption-6: an outside-worktree edit targets an absolute resource",
@@ -1138,7 +1270,7 @@ async function proveGateL(
   try {
     const asker = await newSession(host, "simple")
     await host.prompt(asker, {
-      text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path: join(host.sandbox, "gate-l-ask.txt"), content: "x" } })}`,
+      text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path: "gate-l-ask.txt", content: "x" } })}`,
     })
     let firstAsk = false
     for (let i = 0; i < 100; i++) {
@@ -1168,7 +1300,7 @@ async function proveGateL(
     // empty trackedSessions performs no host pull).
     const second = await newSession(host, "simple")
     await host.prompt(second, {
-      text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path: join(host.sandbox, "gate-l-second.txt"), content: "x" } })}`,
+      text: `FIXTURE_COMMAND:${JSON.stringify({ tool: "write", args: { path: "gate-l-second.txt", content: "x" } })}`,
     })
     for (let i = 0; i < 100; i++) {
       const asks = (await host.permissions(second)) as unknown[]

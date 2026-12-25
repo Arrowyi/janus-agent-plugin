@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test"
-import { realpathSync } from "node:fs"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import {
   AGENT_ROLES,
@@ -24,6 +25,7 @@ import {
   resolveLedgerStateDir,
   resolveRoleRegistrations,
   resolveSimpleWorkspaceDir,
+  resolveTempRoots,
   type AgentRoleKey,
   type CapabilityDir,
   type CapabilityRule,
@@ -70,6 +72,47 @@ function expectGrants(role: AgentRoleKey, expected: readonly ExternalDirGrant[])
 /** Pin the complete workspace-edit rule set so an extra allow rule fails. */
 function expectEditRules(role: AgentRoleKey, expected: readonly CapabilityRule[]): void {
   expect(intentFor(role).workspaceEdit.rules ?? []).toEqual(expected)
+}
+
+function normalizeTestRoot(root: string): string {
+  const slashes = root.replace(/\\/g, "/")
+  if (/^[a-zA-Z]:\/+$/.test(slashes)) return `${slashes.slice(0, 2)}/`
+  const stripped = slashes.replace(/\/+$/, "")
+  return stripped === "" ? "/" : stripped
+}
+
+/** Derive expected temp roots from the same host/env inputs as the resolver. */
+function expectedTempRoots(env: NodeJS.ProcessEnv): string[] {
+  const roots = new Set<string>()
+  const admit = (raw: string | undefined): void => {
+    if (raw === undefined || raw.length === 0) return
+    if (!raw.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(raw)) return
+    const add = (root: string): void => {
+      roots.add(root)
+      if (/^[a-zA-Z]:\//.test(root)) {
+        const drive = root.charAt(0)
+        roots.add(`${drive.toUpperCase()}${root.slice(1)}`)
+        roots.add(`${drive.toLowerCase()}${root.slice(1)}`)
+      }
+    }
+    add(normalizeTestRoot(raw))
+    try {
+      add(normalizeTestRoot(realpathSync(raw)))
+    } catch {
+      // Lexical form only.
+    }
+  }
+  admit(tmpdir())
+  admit(env.TMPDIR)
+  admit(env.TEMP)
+  admit(env.TMP)
+  admit("/tmp")
+  admit("/private/tmp")
+  return [...roots]
+}
+
+function tempRootPatternsFor(env: NodeJS.ProcessEnv, suffix: string): string[] {
+  return expectedTempRoots(env).map((root) => `${root.replace(/\/+$/, "")}${suffix}/**`)
 }
 
 describe("role specs", () => {
@@ -380,7 +423,10 @@ describe("matrix: primary seats inherit and grant their state dirs", () => {
     expect(intent.webfetch).toBe("inherit")
     expect(intent.dispatch).toBe("inherit")
     expect(intent.memory).toBe("inherit")
-    expectGrants("janus", [{ dir: "design", externalDirectory: "allow", read: "allow", edit: "allow" }])
+    expectGrants("janus", [
+      { dir: "system-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
+      { dir: "design", externalDirectory: "allow", read: "allow", edit: "allow" },
+    ])
   })
 
   it("consultant inherits every family and grants the ledger read+edit", () => {
@@ -393,6 +439,7 @@ describe("matrix: primary seats inherit and grant their state dirs", () => {
     expect(intent.dispatch).toBe("inherit")
     expect(intent.memory).toBe("inherit")
     expectGrants("consultant", [
+      { dir: "system-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
       { dir: "ledger", externalDirectory: "allow", read: "allow", edit: "allow" },
     ])
     // The ledger resolver owns the project scope: the grant names this
@@ -412,6 +459,7 @@ describe("matrix: primary seats inherit and grant their state dirs", () => {
     expect(intent.dispatch).toBe("inherit")
     expect(intent.memory).toBe("inherit")
     expectGrants("architect", [
+      { dir: "system-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
       { dir: "design", externalDirectory: "allow", read: "allow", edit: "allow" },
     ])
   })
@@ -426,6 +474,7 @@ describe("matrix: primary seats inherit and grant their state dirs", () => {
     expect(intent.dispatch).toBe("inherit")
     expect(intent.memory).toBe("inherit")
     expectGrants("author", [
+      { dir: "system-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
       { dir: "author", externalDirectory: "allow", read: "allow", edit: "allow" },
       { dir: "design", externalDirectory: "allow", read: "allow", edit: "allow" },
     ])
@@ -443,8 +492,27 @@ describe("matrix: primary seats inherit and grant their state dirs", () => {
     expect(intent.dispatch).toBe("inherit")
     expect(intent.memory).toBe("inherit")
     expectGrants("tech-lead", [
+      { dir: "system-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
       { dir: "design", externalDirectory: "allow", read: "allow", edit: "allow" },
     ])
+  })
+
+  it("orders system-tmpdir FIRST in every primary external grants array", () => {
+    for (const role of ["janus", "consultant", "architect", "author", "tech-lead", "simple"] as const) {
+      const grants = intentFor(role).external.grants ?? []
+      expect(grants[0]).toEqual({
+        dir: "system-tmpdir",
+        externalDirectory: "allow",
+        read: "allow",
+        edit: "allow",
+      })
+      expect(grants.map((grant) => grant.dir)[0]).toBe("system-tmpdir")
+    }
+    for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+      const grants = intentFor(role).external.grants ?? []
+      expect(grants.map((grant) => grant.dir)).toEqual(["shared-tmpdir", "design", "design-docs"])
+      expect(grants.some((grant) => grant.dir === "system-tmpdir")).toBe(false)
+    }
   })
 })
 
@@ -466,6 +534,7 @@ describe("matrix: simple", () => {
     const intent = intentFor("simple")
     expect(intent.external.effect).toBe("inherit")
     expectGrants("simple", [
+      { dir: "system-tmpdir", externalDirectory: "allow", read: "allow", edit: "allow" },
       { dir: "lite", externalDirectory: "allow", read: "allow", edit: "allow" },
     ])
   })
@@ -499,17 +568,10 @@ describe("matrix: code-engineer seats", () => {
         { dir: "design", externalDirectory: "allow", read: "deny", edit: "deny" },
         { dir: "design-docs", externalDirectory: "inherit", read: "allow", edit: "inherit" },
       ])
-      const tmp = tmpdir()
-      // Derive the expected scopes from the same inputs as the implementation so
-      // the assertion stays portable across hosts whose tmpdir aliases collapse.
-      const expectedScopes = [
-        ...new Set([
-          `${tmp}/opencode`,
-          `${realpathSync(tmp)}/opencode`,
-          "/tmp/opencode",
-          "/private/tmp/opencode",
-        ]),
-      ].map((scopeDir) => `${scopeDir}/**`)
+      // Derive the expected scopes from the same host/env inputs as the
+      // implementation so the assertion stays portable across hosts whose
+      // tmpdir aliases collapse.
+      const expectedScopes = tempRootPatternsFor(CONTEXT.env, "/opencode")
       expect(resolveCapabilityDirPatterns("shared-tmpdir", CONTEXT)).toEqual(expectedScopes)
     })
 
@@ -627,5 +689,92 @@ describe("matrix: reviewer seats", () => {
         { dir: "design", externalDirectory: "allow", read: "allow", edit: "deny" },
       ])
     }
+  })
+})
+
+describe("resolveTempRoots and tmpdir capability patterns", () => {
+  const contextFor = (env: NodeJS.ProcessEnv) => ({
+    env,
+    pluginConfig: CONFIG,
+    directory: "/work/project",
+  })
+
+  it("strips a trailing slash from TMPDIR without emitting a double slash", () => {
+    const env: NodeJS.ProcessEnv = { ...ENV, TMPDIR: "/var/folders/x/T/" }
+    const roots = resolveTempRoots(env)
+    expect(roots).toContain("/var/folders/x/T")
+    expect(
+      roots.every(
+        (root) => !root.endsWith("/") || root === "/" || /^[a-zA-Z]:\/$/.test(root),
+      ),
+    ).toBe(true)
+    const system = resolveCapabilityDirPatterns("system-tmpdir", contextFor(env))
+    const shared = resolveCapabilityDirPatterns("shared-tmpdir", contextFor(env))
+    expect(system).toContain("/var/folders/x/T/**")
+    expect(shared).toContain("/var/folders/x/T/opencode/**")
+    for (const pattern of [...system, ...shared]) expect(pattern).not.toContain("//")
+  })
+
+  it("contributes the normalized root and its realpath form for an existing TMPDIR", () => {
+    const dir = mkdtempSync(join(tmpdir(), "janus-tmp-roots-"))
+    try {
+      const env: NodeJS.ProcessEnv = { ...ENV, TMPDIR: `${dir}/` }
+      const roots = resolveTempRoots(env)
+      expect(roots).toContain(normalizeTestRoot(dir))
+      expect(roots).toContain(normalizeTestRoot(realpathSync(dir)))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("never throws for a missing TMPDIR and contributes only its lexical form", () => {
+    const dir = mkdtempSync(join(tmpdir(), "janus-missing-tmp-"))
+    rmSync(dir, { recursive: true, force: true })
+    const env: NodeJS.ProcessEnv = { ...ENV, TMPDIR: `${dir}/`, TEMP: `${dir}/`, TMP: `${dir}/` }
+    const roots = resolveTempRoots(env)
+    expect(roots).toContain(normalizeTestRoot(dir))
+    expect(roots.filter((root) => root === normalizeTestRoot(dir))).toHaveLength(1)
+    expect(roots).toEqual(expectedTempRoots(env))
+  })
+
+  it("emits both drive-letter spellings for a Windows TEMP root", () => {
+    const env: NodeJS.ProcessEnv = { ...ENV, TEMP: "C:\\Users\\Alice\\AppData\\Local\\Temp\\" }
+    const roots = resolveTempRoots(env)
+    expect(roots).toContain("C:/Users/Alice/AppData/Local/Temp")
+    expect(roots).toContain("c:/Users/Alice/AppData/Local/Temp")
+    const system = resolveCapabilityDirPatterns("system-tmpdir", contextFor(env))
+    const shared = resolveCapabilityDirPatterns("shared-tmpdir", contextFor(env))
+    expect(system).toContain("C:/Users/Alice/AppData/Local/Temp/**")
+    expect(system).toContain("c:/Users/Alice/AppData/Local/Temp/**")
+    expect(shared).toContain("C:/Users/Alice/AppData/Local/Temp/opencode/**")
+    expect(shared).toContain("c:/Users/Alice/AppData/Local/Temp/opencode/**")
+    for (const pattern of [...system, ...shared]) expect(pattern).not.toContain("//")
+  })
+
+  it("ignores relative and empty env values fail-closed", () => {
+    const baseline = resolveTempRoots({})
+    const roots = resolveTempRoots({ TMPDIR: "relative/path", TEMP: "", TMP: "also\\relative" })
+    expect(roots).toEqual(baseline)
+    expect(roots.some((root) => root.includes("relative"))).toBe(false)
+  })
+
+  it("always includes os.tmpdir(), /tmp, and /private/tmp with dedupe", () => {
+    const roots = resolveTempRoots({})
+    expect(roots).toContain(normalizeTestRoot(tmpdir()))
+    expect(roots).toContain(normalizeTestRoot(realpathSync(tmpdir())))
+    expect(roots).toContain("/tmp")
+    expect(roots).toContain("/private/tmp")
+    expect(new Set(roots).size).toBe(roots.length)
+    expect(roots).toEqual(expectedTempRoots({}))
+  })
+
+  it("maps every root to <root>/** and <root>/opencode/** for an env fixture", () => {
+    const env: NodeJS.ProcessEnv = { ...ENV, TMPDIR: "/custom/tmp/" }
+    const context = contextFor(env)
+    const system = resolveCapabilityDirPatterns("system-tmpdir", context)
+    const shared = resolveCapabilityDirPatterns("shared-tmpdir", context)
+    expect(system).toEqual(tempRootPatternsFor(env, ""))
+    expect(shared).toEqual(tempRootPatternsFor(env, "/opencode"))
+    for (const pattern of [...system, ...shared]) expect(pattern).not.toContain("//")
   })
 })

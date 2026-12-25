@@ -1,4 +1,4 @@
-import { lstatSync, readlinkSync } from "node:fs"
+import { lstatSync, readlinkSync, realpathSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 import {
@@ -105,10 +105,70 @@ export interface PathContainment {
 
 const MAX_SYMLINK_HOPS = 40
 
+/** True for a Windows drive-letter absolute path (`X:/...` or `X:\...`). */
+function isDrivePath(path: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(path)
+}
+
+/** True for a POSIX or Windows drive-letter absolute path. */
+function isAbsoluteAnyPath(path: string): boolean {
+  return path.startsWith("/") || isDrivePath(path)
+}
+
+/** Convert backslashes to forward slashes. */
+function toForwardSlashes(path: string): string {
+  return path.replace(/\\/g, "/")
+}
+
+/** Lowercase a leading Windows drive letter; the rest of the path stays untouched. */
+function lowercaseDrive(path: string): string {
+  return /^[a-zA-Z]:/.test(path) ? `${path[0]!.toLowerCase()}${path.slice(1)}` : path
+}
+
+/** Comparison form: forward slashes with a case-insensitive drive letter. */
+function comparablePath(path: string): string {
+  return lowercaseDrive(toForwardSlashes(path))
+}
+
 function isWithin(path: string, root: string): boolean {
-  if (path === root) return true
-  const prefix = root.endsWith(sep) ? root : `${root}${sep}`
-  return path.startsWith(prefix)
+  const candidate = comparablePath(path)
+  const base = comparablePath(root)
+  if (candidate === base) return true
+  const prefix = base.endsWith("/") ? base : `${base}/`
+  return candidate.startsWith(prefix)
+}
+
+function sameContainmentPath(first: string, second: string): boolean {
+  return comparablePath(first) === comparablePath(second)
+}
+
+/**
+ * Normalize a Windows drive-letter path lexically: forward slashes, `.` and
+ * `..` collapsed without escaping the drive root (`X:/`).
+ */
+function normalizeDrivePath(path: string): string {
+  const slashes = toForwardSlashes(path)
+  const drive = slashes.slice(0, 2)
+  const segments: string[] = []
+  for (const segment of slashes.slice(2).split("/")) {
+    if (segment === "" || segment === ".") continue
+    if (segment === "..") {
+      segments.pop()
+      continue
+    }
+    segments.push(segment)
+  }
+  return `${drive}/${segments.join("/")}`
+}
+
+/** Lexical `resolve` that recognizes drive-letter paths without a POSIX cwd prefix. */
+function resolveLexicalPath(target: string, base?: string): string {
+  if (isDrivePath(target)) return normalizeDrivePath(target)
+  if (base !== undefined && isDrivePath(base)) {
+    if (target.startsWith("/")) return normalizeDrivePath(`${base.slice(0, 2)}/${target.replace(/^\/+/, "")}`)
+    return normalizeDrivePath(`${base.replace(/\/+$/, "")}/${target}`)
+  }
+  return base === undefined ? resolve(target) : resolve(base, target)
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -119,17 +179,43 @@ function pathSegments(path: string): string[] {
   return path.split(/[\\/]+/).filter((segment) => segment.length > 0)
 }
 
+/** Split an absolute path into its base (`/` or `X:/`) and the segments below it. */
+function parseOsPath(path: string): { readonly base: string; readonly segments: string[] } {
+  if (isDrivePath(path)) return { base: `${path.slice(0, 2)}/`, segments: pathSegments(path).slice(1) }
+  return { base: sep, segments: pathSegments(path) }
+}
+
+/** Parent of an OS path, keeping a drive root (`X:/`) stable. */
+function osParent(current: string): string {
+  if (isDrivePath(current)) {
+    const normalized = toForwardSlashes(current)
+    const root = `${normalized.slice(0, 2)}/`
+    if (normalized === root) return root
+    const lastSlash = normalized.lastIndexOf("/")
+    return lastSlash <= root.length - 1 ? root : normalized.slice(0, lastSlash)
+  }
+  return dirname(current)
+}
+
+/** Append one segment to an OS path, keeping drive paths forward-slashed. */
+function osAppend(current: string, segment: string): string {
+  if (isDrivePath(current)) return `${toForwardSlashes(current).replace(/\/+$/, "")}/${segment}`
+  return join(current, segment)
+}
+
 /**
  * Resolve an absolute, uncollapsed path the way the OS opens it: walk the
  * segments left to right, replacing each symlink by its target (relative
  * targets resolve against the already-resolved containing directory) before a
  * following `..` applies. Once a segment is missing, the rest is appended
  * verbatim; a `..` after that point, a symlink loop, or any error other than
- * "does not exist" yields `undefined` (fail-closed).
+ * "does not exist" yields `undefined` (fail-closed). Drive-letter paths keep
+ * their drive root (`X:/...`) instead of acquiring a POSIX root or cwd.
  */
 function resolveOsPath(path: string): string | undefined {
-  const pending = pathSegments(path).reverse()
-  let current: string = sep
+  const parsed = parseOsPath(path)
+  const pending = [...parsed.segments].reverse()
+  let current: string = parsed.base
   let missing = false
   let hops = 0
   while (pending.length > 0) {
@@ -137,10 +223,10 @@ function resolveOsPath(path: string): string | undefined {
     if (segment === ".") continue
     if (segment === "..") {
       if (missing) return undefined
-      current = dirname(current)
+      current = osParent(current)
       continue
     }
-    const next = join(current, segment)
+    const next = osAppend(current, segment)
     if (missing) {
       current = next
       continue
@@ -167,8 +253,13 @@ function resolveOsPath(path: string): string | undefined {
     } catch {
       return undefined
     }
-    if (isAbsolute(linkTarget)) current = sep
-    pending.push(...pathSegments(linkTarget).reverse())
+    if (isAbsolute(linkTarget) || isDrivePath(linkTarget)) {
+      const linkParts = parseOsPath(linkTarget)
+      current = linkParts.base
+      pending.push(...[...linkParts.segments].reverse())
+    } else {
+      pending.push(...pathSegments(linkTarget).reverse())
+    }
   }
   return current
 }
@@ -188,15 +279,18 @@ export function resolvePathContainment(
 ): PathContainment {
   const strict = opts.requireStrictChild === true
   if (opts.checkIntermediateSymlinksFromRoot === true) return resolveEntryContainment(target, root, strict)
-  const lexicalRoot = resolve(root)
-  const lexical = resolve(lexicalRoot, target)
-  const lexicalInside = isWithin(lexical, lexicalRoot) && !(strict && lexical === lexicalRoot)
-  const uncollapsedRoot = isAbsolute(root) ? root : `${process.cwd()}${sep}${root}`
-  const uncollapsed = isAbsolute(target) ? target : `${uncollapsedRoot}${sep}${target}`
+  const lexicalRoot = resolveLexicalPath(root)
+  const lexical = resolveLexicalPath(target, lexicalRoot)
+  const lexicalInside = isWithin(lexical, lexicalRoot) && !(strict && sameContainmentPath(lexical, lexicalRoot))
+  const uncollapsedRoot = isAbsoluteAnyPath(root) ? root : `${process.cwd()}${sep}${root}`
+  const uncollapsed = isAbsoluteAnyPath(target) ? target : `${uncollapsedRoot}${sep}${target}`
   const real = resolveOsPath(uncollapsed)
   const realRoot = resolveOsPath(uncollapsedRoot)
   const realInside =
-    real !== undefined && realRoot !== undefined && isWithin(real, realRoot) && !(strict && real === realRoot)
+    real !== undefined &&
+    realRoot !== undefined &&
+    isWithin(real, realRoot) &&
+    !(strict && sameContainmentPath(real, realRoot))
   return { lexical, real, lexicalInside, realInside, inside: realInside }
 }
 
@@ -286,15 +380,18 @@ export function deriveAccessProfile(intent: RoleCapabilityIntent): AccessProfile
  */
 function resourceForms(pattern: string, directory: string): string[] {
   if (pattern === "*") return ["*"]
-  const absolute = pattern.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(pattern)
+  const absolute = pattern.startsWith("/") || isDrivePath(pattern)
   if (absolute) {
     const relativeForm = relative(directory, pattern)
-    if (relativeForm !== "" && !relativeForm.startsWith("..") && !/^[a-zA-Z]:[\\/]/.test(relativeForm)) {
+    if (relativeForm !== "" && !relativeForm.startsWith("..") && !isDrivePath(relativeForm)) {
       return [relativeForm, pattern]
     }
     return [pattern]
   }
-  return [pattern, `${resolve(directory)}/${pattern}`]
+  const companion = isDrivePath(directory)
+    ? `${toForwardSlashes(directory).replace(/\/+$/, "")}/${toForwardSlashes(pattern)}`
+    : `${resolve(directory)}/${pattern}`
+  return [pattern, companion]
 }
 
 /**
@@ -307,6 +404,106 @@ function privilegedPathPrefix(pattern: string): string {
   const stripped = pattern.replace(/\/\*\*$/, "").replace(/\/\*$/, "").replace(/\*$/, "")
   const trimmed = stripped.length > 1 ? stripped.replace(/\/+$/, "") : stripped
   return trimmed.length > 0 ? trimmed : pattern
+}
+
+/** Normalize a directory-root spelling: forward slashes, no trailing slash except `/` and `X:/`. */
+function normalizeRootSpelling(root: string): string {
+  const slashes = toForwardSlashes(root)
+  if (/^[a-zA-Z]:\/*$/.test(slashes)) return `${slashes.slice(0, 2)}/`
+  const stripped = slashes.replace(/\/+$/, "")
+  return stripped === "" ? "/" : stripped
+}
+
+/** The root of a `<root>/**` directory grant pattern, or `undefined` when the pattern is not that shape. */
+function dirGrantRoot(pattern: string): string | undefined {
+  const slashes = toForwardSlashes(pattern)
+  if (!slashes.endsWith("/**")) return undefined
+  const raw = slashes.slice(0, -3)
+  return normalizeRootSpelling(raw === "" ? "/" : raw)
+}
+
+/** Canonical form for workspace coverage: forward slashes, safe realpath, lowercase drive letter. */
+function canonicalPath(path: string): string {
+  let normalized = toForwardSlashes(path)
+  try {
+    normalized = toForwardSlashes(realpathSync(path))
+  } catch {
+    // Unresolved paths keep their normalized lexical spelling.
+  }
+  normalized = lowercaseDrive(normalized)
+  if (/^[a-z]:\/+$/.test(normalized)) return `${normalized.slice(0, 2)}/`
+  const stripped = normalized.replace(/\/+$/, "")
+  return stripped === "" ? "/" : stripped
+}
+
+/** True when `pathCanon` is equal to or a strict descendant of `rootCanon`. */
+function canonicalCovers(rootCanon: string, pathCanon: string): boolean {
+  if (pathCanon === rootCanon) return true
+  const prefix = rootCanon.endsWith("/") ? rootCanon : `${rootCanon}/`
+  return pathCanon.startsWith(prefix)
+}
+
+/** The suffix of `pathCanon` below `rootCanon` (empty when equal), or `undefined` when not covered. */
+function canonicalRelativeSuffix(rootCanon: string, pathCanon: string): string | undefined {
+  if (pathCanon === rootCanon) return ""
+  const prefix = rootCanon.endsWith("/") ? rootCanon : `${rootCanon}/`
+  return pathCanon.startsWith(prefix) ? pathCanon.slice(prefix.length) : undefined
+}
+
+/** Build `<root>/<suffix>/**` without producing a double slash when suffix is empty or root ends in `/`. */
+function appendRootPattern(root: string, suffix: string): string {
+  const stripped = normalizeRootSpelling(root).replace(/\/+$/, "")
+  const middle = suffix === "" ? "" : `/${suffix}`
+  return `${stripped}${middle}/**`
+}
+
+/** A drive-letter resource emits both letter cases; other resources emit once. */
+function driveCaseVariants(resource: string): string[] {
+  if (!/^[a-zA-Z]:\//.test(resource)) return [resource]
+  const toggledCase = resource[0]!.toLowerCase() === resource[0] ? resource[0]!.toUpperCase() : resource[0]!.toLowerCase()
+  return [resource, `${toggledCase}${resource.slice(1)}`]
+}
+
+/** True when `resourceForms` pairs `pattern` with the bare `"**"` session-relative form. */
+function pairsBareSessionWildcard(pattern: string, directory: string): boolean {
+  if (pattern === "*") return false
+  if (!pattern.startsWith("/") && !isDrivePath(pattern)) return false
+  const directoryForm = isDrivePath(directory) ? normalizeDrivePath(directory) : directory
+  const patternForm = isDrivePath(pattern) ? normalizeDrivePath(pattern) : toForwardSlashes(pattern)
+  return toForwardSlashes(relative(directoryForm, patternForm)) === "**"
+}
+
+/**
+ * The absolute edit-protection resources for a workspace a restrictive role
+ * must not re-open through an ancestor directory grant: both workspace-root
+ * spellings plus every covering grant root rebased onto the workspace subtree.
+ */
+function workspaceProtectionResources(
+  directory: string,
+  coveringRoots: readonly string[],
+  workspaceCanon: string,
+): string[] {
+  const resources: string[] = []
+  const seen = new Set<string>()
+  const add = (root: string, suffix: string): void => {
+    for (const resource of driveCaseVariants(appendRootPattern(root, suffix))) {
+      if (seen.has(resource)) continue
+      seen.add(resource)
+      resources.push(resource)
+    }
+  }
+  add(directory, "")
+  try {
+    add(realpathSync(directory), "")
+  } catch {
+    // An unresolvable workspace root contributes only its lexical spelling.
+  }
+  for (const root of coveringRoots) {
+    const suffix = canonicalRelativeSuffix(canonicalPath(root), workspaceCanon)
+    if (suffix === undefined) continue
+    add(root, suffix)
+  }
+  return resources
 }
 
 /** Compile one intent into an ordered (action, resource, effect) rule list. */
@@ -329,13 +526,54 @@ function compileCapabilityRules(
   }
 
   // 2. External baseline + per-directory grants (external_directory/read/edit).
+  // A restrictive role whose workspace is covered by an edit-allowed ancestor
+  // grant gets absolute workspace protection emitted right after that grant.
   push("external_directory", "*", intent.external.effect)
+  const restrictiveWorkspace = intent.workspaceEdit.effect === "deny" || intent.workspaceEdit.effect === "ask"
+  const workspaceCanon = restrictiveWorkspace ? canonicalPath(ctx.directory) : ""
+  const coveringRoots: string[] = []
+  if (restrictiveWorkspace) {
+    for (const grant of intent.external.grants ?? []) {
+      if (grant.edit !== "allow") continue
+      for (const pattern of resolveCapabilityDirPatterns(grant.dir, ctx)) {
+        const root = dirGrantRoot(pattern)
+        if (root === undefined) continue
+        if (!canonicalCovers(canonicalPath(root), workspaceCanon)) continue
+        if (!coveringRoots.includes(root)) coveringRoots.push(root)
+      }
+    }
+  }
+  let workspaceProtected = false
   for (const grant of intent.external.grants ?? []) {
-    for (const pattern of resolveCapabilityDirPatterns(grant.dir, ctx)) {
-      for (const form of resourceForms(pattern, ctx.directory)) {
+    const patterns = resolveCapabilityDirPatterns(grant.dir, ctx)
+    const grantTriggersProtection =
+      restrictiveWorkspace &&
+      grant.edit === "allow" &&
+      patterns.some((pattern) => {
+        const root = dirGrantRoot(pattern)
+        return root !== undefined && canonicalCovers(canonicalPath(root), workspaceCanon)
+      })
+    for (const pattern of patterns) {
+      const forms = resourceForms(pattern, ctx.directory)
+      const suppressBareEdit =
+        restrictiveWorkspace && grant.edit === "allow" && pairsBareSessionWildcard(pattern, ctx.directory)
+      for (const form of forms) {
         push("external_directory", form, grant.externalDirectory)
         push("read", form, grant.read)
+        if (suppressBareEdit && !isAbsoluteAnyPath(form)) continue
         push("edit", form, grant.edit)
+      }
+    }
+    if (grantTriggersProtection && !workspaceProtected) {
+      workspaceProtected = true
+      for (const resource of workspaceProtectionResources(ctx.directory, coveringRoots, workspaceCanon)) {
+        push("edit", resource, intent.workspaceEdit.effect)
+      }
+      // Re-emit declared inside-worktree exceptions so they stay allowed.
+      for (const rule of intent.workspaceEdit.rules ?? []) {
+        for (const pattern of resolveCapabilityTargetPatterns(rule.target, ctx)) {
+          for (const form of resourceForms(pattern, ctx.directory)) push("edit", form, rule.effect)
+        }
       }
     }
   }
@@ -445,8 +683,16 @@ function isKnownAction(tool: string): boolean {
 }
 
 /** True when the invocation target (in either path form) matches the rule resource. */
-function resourceMatches(ruleResource: string, invocationPattern: string, directory: string): boolean {
-  return resourceForms(invocationPattern, directory).some((form) => globMatches(ruleResource, form))
+function resourceMatches(
+  ruleResource: string,
+  invocationPattern: string,
+  directory: string,
+  normalizeBackslashes = false,
+): boolean {
+  const resource = normalizeBackslashes ? toForwardSlashes(ruleResource) : ruleResource
+  return resourceForms(invocationPattern, directory).some((form) =>
+    globMatches(resource, normalizeBackslashes ? toForwardSlashes(form) : form),
+  )
 }
 
 const DECISION_SEVERITY: Record<CapabilityDecision, number> = { allow: 0, ask: 1, deny: 2 }
@@ -466,9 +712,10 @@ function evaluateCompiledRules(
   directory: string,
 ): CapabilityEvaluation {
   let matched: CompiledCapabilityRule | undefined
+  const pathAction = tool === "edit" || tool === "read" || tool === "external_directory"
   for (const rule of rules) {
     if (!globMatches(rule.action, tool)) continue
-    if (!resourceMatches(rule.resource, pattern, directory)) continue
+    if (!resourceMatches(rule.resource, pattern, directory, pathAction)) continue
     matched = rule
   }
 
@@ -493,12 +740,71 @@ function evaluateCompiledRules(
   }
 }
 
+/** The suffix of `path` below `root` (empty when equal), comparing drive letters case-insensitively. */
+function relativeFromRoot(root: string, path: string): string | undefined {
+  const comparableRoot = comparablePath(root)
+  const comparableTarget = comparablePath(path)
+  if (comparableTarget === comparableRoot) return ""
+  const prefix = comparableRoot.endsWith("/") ? comparableRoot : `${comparableRoot}/`
+  if (!comparableTarget.startsWith(prefix)) return undefined
+  return toForwardSlashes(path).slice(prefix.length)
+}
+
+/**
+ * Rebase a resolved real path into the `directory` spelling the compiled rules
+ * use. Drive-letter directories are joined textually (`X:/...`), never through
+ * POSIX `resolve`.
+ */
+function rebaseRealPath(real: string, directory: string): string | undefined {
+  const absoluteDirectory = isAbsoluteAnyPath(directory) ? directory : resolve(directory)
+  const realRoot = resolveOsPath(absoluteDirectory)
+  if (realRoot === undefined) return undefined
+  const suffix = relativeFromRoot(realRoot, real)
+  if (suffix === undefined) return undefined
+  if (isDrivePath(absoluteDirectory)) {
+    const base = normalizeRootSpelling(absoluteDirectory)
+    if (suffix === "") return base
+    return `${base.endsWith("/") ? base : `${base}/`}${suffix}`
+  }
+  return join(resolve(absoluteDirectory), suffix)
+}
+
+/**
+ * Rebased real-form evaluation for an internal target: when the containment
+ * real form differs from the lexical absolute form, rebase it into the
+ * `directory` spelling and keep the stricter verdict. Returns `undefined` when
+ * the lexical-only evaluation already suffices. Never evaluates the raw real
+ * form (rules are emitted in the `directory` spelling).
+ */
+function evaluateContainedRealForm(
+  intent: RoleCapabilityIntent,
+  rules: readonly CompiledCapabilityRule[],
+  tool: string,
+  pattern: string,
+  directory: string,
+  containment: PathContainment,
+): CapabilityEvaluation | undefined {
+  if (!containment.inside) return undefined
+  if (containment.real === undefined || containment.real === containment.lexical) return undefined
+  const lexical = evaluateCompiledRules(intent, rules, tool, pattern, directory)
+  const rebased = rebaseRealPath(containment.real, directory)
+  if (rebased === undefined) {
+    return {
+      effect: "deny",
+      reason: `${tool} ${containment.lexical}: real path could not be rebased into the workspace spelling; denied fail-closed`,
+    }
+  }
+  return strictest([lexical, evaluateCompiledRules(intent, rules, tool, rebased, directory)])
+}
+
 /**
  * A concrete `read`/`edit` target outside the workspace (lexically, or through
  * a symlink) must clear `external_directory` before the tool's own rules are
  * consulted. Both the lexical and the realpath spelling are evaluated and the
- * stricter effect wins (deny > ask > allow). Returns `undefined` for internal
- * targets, which keep the plain single-action evaluation.
+ * stricter effect wins (deny > ask > allow). An internal target whose real
+ * form differs from its lexical spelling is additionally evaluated rebased
+ * into the workspace spelling (see `evaluateContainedRealForm`); returns
+ * `undefined` when the plain lexical evaluation already suffices.
  */
 function evaluateExternalPathAccess(
   intent: RoleCapabilityIntent,
@@ -508,7 +814,9 @@ function evaluateExternalPathAccess(
   directory: string,
 ): CapabilityEvaluation | undefined {
   const containment = resolvePathContainment(pattern, directory)
-  if (containment.inside) return undefined
+  if (containment.inside) {
+    return evaluateContainedRealForm(intent, rules, tool, pattern, directory, containment)
+  }
   if (containment.real === undefined) {
     return {
       effect: "deny",
@@ -984,10 +1292,7 @@ function literalRmOperand(raw: string, command: string, ctx: CapabilityEvalConte
 function sharedTmpdirRoots(intent: RoleCapabilityIntent, ctx: CapabilityEvalContext): string[] {
   const granted = (intent.external.grants ?? []).some((grant) => grant.dir === "shared-tmpdir" && grant.edit === "allow")
   if (!granted) return []
-  const roots = resolveCapabilityDirPatterns("shared-tmpdir", ctx).map((pattern) => pattern.replace(/\/\*\*$/, ""))
-  const envTmpdir = ctx.env.TMPDIR
-  if (envTmpdir !== undefined && isAbsolute(envTmpdir)) roots.push(join(envTmpdir, "opencode"))
-  return [...new Set(roots)]
+  return resolveCapabilityDirPatterns("shared-tmpdir", ctx).map((pattern) => pattern.replace(/\/\*\*$/, ""))
 }
 
 /** True when every operand of the segment's `rm` is a literal path strictly inside a shared-tmpdir root. */
@@ -1112,6 +1417,11 @@ export function evaluateRoleCapability(
   if ((invocation.tool === "read" || invocation.tool === "edit") && pattern !== "*") {
     const external = evaluateExternalPathAccess(intent, rules, invocation.tool, pattern, directory)
     if (external !== undefined) return external
+  }
+  if (invocation.tool === "external_directory" && pattern !== "*") {
+    const containment = resolvePathContainment(pattern, directory)
+    const contained = evaluateContainedRealForm(intent, rules, invocation.tool, pattern, directory, containment)
+    if (contained !== undefined) return contained
   }
   if (invocation.tool === "shell" && pattern !== "*") {
     return evaluateShellCommand({ intent, rules, command: pattern, directory, ctx })

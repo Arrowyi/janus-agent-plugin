@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 
 import { afterAll, describe, expect, it } from "bun:test"
 
@@ -406,5 +406,145 @@ describe("Grok Shell guard: compound commands and the shared-tmpdir rm -rf exemp
   it("gives no exemption to a seat without the shared-tmpdir grant", () => {
     expect(shell("common-explorer", `rm -rf ${tmp}/opencode/probe-1`)).toBe("deny")
     expect(shell("author-writer-junior", `rm -rf ${tmp}/opencode/probe-1`)).toBe("deny")
+  })
+})
+
+describe("Grok system-tmpdir grant: cross-platform temp roots and workspace protection", () => {
+  const test = createHookTestEnv()
+  afterAll(() => test.cleanup())
+  const config = GrokBuildConfigSchema.parse({})
+  const mapState = { status: "absent", path: undefined } as const
+  const realTmp = realpathSync(tmpdir())
+  // macOS: os.tmpdir() (/var/...) differs from its realpath (/private/var/...),
+  // so the alias spelling of a realpath-spelled temp path exists for real.
+  // Linux: the spellings coincide, so a real symlink fixture provides the alias.
+  const spellingsCoincide = realTmp === tmpdir()
+  const aliasWorkspace = spellingsCoincide
+    ? (() => {
+        const link = join(test.root, "workspace-alias")
+        symlinkSync(test.workspace, link) // removed with test.root by cleanup
+        return link
+      })()
+    : join(tmpdir(), relative(realTmp, test.workspace))
+  // The code-engineer fencing probes use their own TMPDIR (existing describe style).
+  const ceTmp = mkdtempSync(join(tmpdir(), "grok-m4-ce-"))
+  afterAll(() => rmSync(ceTmp, { recursive: true, force: true }))
+
+  const guard = (
+    env: NodeJS.ProcessEnv,
+    role: Parameters<typeof grokPrivilegedPaths>[1],
+    toolName: string,
+    toolInput: Record<string, unknown>,
+  ) => {
+    const result = guardGrokToolCall({
+      mapState,
+      role,
+      toolName,
+      toolInput,
+      ctx: grokHookCapabilityCtx(env, { config, directory: test.workspace, role }),
+    })
+    if (!result.ok) throw new Error(result.reason)
+    return result.evaluation.effect
+  }
+  const shell = (
+    env: NodeJS.ProcessEnv,
+    role: Parameters<typeof grokPrivilegedPaths>[1],
+    command: string,
+  ) => guard(env, role, "Shell", { command })
+
+  /** A real temp file reachable through an alias spelling of its temp root. */
+  const createAliasTempFile = (): { readonly aliasFile: string; readonly cleanup: () => void } => {
+    if (!spellingsCoincide) {
+      const dir = join(realTmp, "grok-m4-alias")
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, "p.json"), "{}\n", "utf8")
+      return {
+        aliasFile: join(tmpdir(), "grok-m4-alias", "p.json"),
+        cleanup: () => rmSync(dir, { recursive: true, force: true }),
+      }
+    }
+    const realDir = mkdtempSync(join(tmpdir(), "grok-m4-real-"))
+    const aliasRoot = join(tmpdir(), "grok-m4-alias-link")
+    symlinkSync(realDir, aliasRoot)
+    writeFileSync(join(realDir, "p.json"), "{}\n", "utf8")
+    return {
+      aliasFile: join(aliasRoot, "p.json"),
+      cleanup: () => {
+        rmSync(aliasRoot, { force: true })
+        rmSync(realDir, { recursive: true, force: true })
+      },
+    }
+  }
+
+  it("allows primary temp writes/reads through alias spellings, the /tmp fallback, and Windows drive roots", () => {
+    const aliasProbe = createAliasTempFile()
+    try {
+      for (const role of ["tech-lead", "janus"] as const) {
+        expect(guard(test.env, role, "Write", { file_path: aliasProbe.aliasFile })).toBe("allow")
+        expect(guard(test.env, role, "Read", { file_path: aliasProbe.aliasFile })).toBe("allow")
+      }
+      expect(guard(test.env, "simple", "Read", { file_path: aliasProbe.aliasFile })).toBe("allow")
+    } finally {
+      aliasProbe.cleanup()
+    }
+
+    const fallback = "/tmp/other-plugin/p.json"
+    for (const role of ["tech-lead", "janus"] as const) {
+      expect(guard(test.env, role, "Write", { file_path: fallback })).toBe("allow")
+      expect(guard(test.env, role, "Read", { file_path: fallback })).toBe("allow")
+    }
+    expect(guard(test.env, "simple", "Read", { file_path: fallback })).toBe("allow")
+
+    const winEnv = { ...test.env, TMPDIR: "C:\\Temp", TEMP: "c:\\temp", TMP: "c:\\Temp" }
+    for (const role of ["tech-lead", "janus"] as const) {
+      expect(guard(winEnv, role, "Write", { file_path: "C:\\Temp\\other\\p.json" })).toBe("allow")
+      expect(guard(winEnv, role, "Read", { file_path: "C:\\Temp\\other\\p.json" })).toBe("allow")
+      expect(guard(winEnv, role, "Edit", { file_path: "C:\\Temp\\other\\p.json" })).toBe("allow")
+      expect(guard(winEnv, role, "Write", { file_path: "c:\\temp\\opencode\\p.json" })).toBe("allow")
+      expect(guard(winEnv, role, "Edit", { file_path: "c:\\temp\\opencode\\p.json" })).toBe("allow")
+    }
+  })
+
+  it("keeps the tech-lead workspace denied through both spellings while workspace reads stay allowed", () => {
+    const realSrc = join(test.workspace, "src", "a.ts")
+    const aliasSrc = join(aliasWorkspace, "src", "a.ts")
+    for (const file of [realSrc, aliasSrc]) {
+      expect(guard(test.env, "tech-lead", "Write", { file_path: file })).toBe("deny")
+      expect(guard(test.env, "tech-lead", "Edit", { file_path: file })).toBe("deny")
+      expect(guard(test.env, "tech-lead", "Read", { file_path: file })).toBe("allow")
+    }
+  })
+
+  it("fences code-engineer seats to the shared-tmpdir subtree", () => {
+    const env = { ...test.env, TMPDIR: ceTmp }
+    for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+      expect(guard(env, role, "Write", { file_path: join(ceTmp, "other-plugin", "p.json") })).toBe("deny")
+      expect(guard(env, role, "Edit", { file_path: join(ceTmp, "other-plugin", "p.json") })).toBe("deny")
+      expect(guard(env, role, "Write", { file_path: join(ceTmp, "opencode", "scratch", "p.json") })).toBe("allow")
+      expect(guard(env, role, "Edit", { file_path: join(ceTmp, "opencode", "scratch", "p.json") })).toBe("allow")
+      expect(shell(env, role, `rm -rf ${ceTmp}/other-plugin`)).toBe("deny")
+    }
+  })
+
+  it("denies edit/write on every temp path for the eleven non-coding subagents", () => {
+    const NON_CODING_SUBAGENTS = [
+      "author-writer-junior",
+      "author-writer-senior",
+      "common-explorer",
+      "consultant-analyst",
+      "consultant-critic",
+      "consultant-auditor",
+      "solution-reviewer",
+      "code-reviewer-junior",
+      "code-reviewer-senior",
+      "author-reviewer-junior",
+      "author-reviewer-senior",
+    ] as const
+    for (const role of NON_CODING_SUBAGENTS) {
+      for (const file of [join(tmpdir(), "grok-m4-noncoding", "p.json"), "/tmp/grok-m4-noncoding/p.json"]) {
+        expect(guard(test.env, role, "Write", { file_path: file })).toBe("deny")
+        expect(guard(test.env, role, "Edit", { file_path: file })).toBe("deny")
+      }
+    }
   })
 })

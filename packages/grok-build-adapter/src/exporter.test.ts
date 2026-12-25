@@ -203,6 +203,37 @@ describe("exportGrok — exported surface", () => {
     expect(isNativeReadonlyRole("code-engineer-junior")).toBe(false)
     expect(isNativeReadonlyRole("author-writer-senior")).toBe(false)
     expect(isNativeReadonlyRole("architect")).toBe(false)
+
+    // The full 19-role matrix: the 9 read-only leaves are true, everything
+    // else (6 primaries, both author-writer seats, both code-engineer seats)
+    // is false. The system-tmpdir grant landed only on the primaries, so it
+    // must not flip any read-only leaf (the leaves' design/author grants are
+    // read-only, `edit: "deny"`).
+    const READONLY_LEAVES = [
+      "common-explorer",
+      "consultant-analyst",
+      "consultant-critic",
+      "consultant-auditor",
+      "solution-reviewer",
+      "code-reviewer-junior",
+      "code-reviewer-senior",
+      "author-reviewer-junior",
+      "author-reviewer-senior",
+    ] as const
+    const WRITABLE_ROLES = [
+      "janus",
+      "simple",
+      "consultant",
+      "architect",
+      "tech-lead",
+      "author",
+      "author-writer-junior",
+      "author-writer-senior",
+      "code-engineer-junior",
+      "code-engineer-senior",
+    ] as const
+    for (const role of READONLY_LEAVES) expect(isNativeReadonlyRole(role)).toBe(true)
+    for (const role of WRITABLE_ROLES) expect(isNativeReadonlyRole(role)).toBe(false)
   })
 
   it("renders readonly: true in frontmatter exactly for the readonly seats", async () => {

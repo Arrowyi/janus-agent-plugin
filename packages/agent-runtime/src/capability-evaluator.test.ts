@@ -830,3 +830,237 @@ describe("resolvePathContainment strict entry options", () => {
     expect(result.real).toBe(join(real, "missing-root", "child"))
   })
 })
+
+describe("ancestor-grant workspace protection", () => {
+  it("keeps tech-lead and simple workspace edits deny/ask across every spelling and both directions", () => {
+    const { real, alias } = aliasedWorkspace()
+    const sibling = join(tmpdir(), "other-plugin", "p.json")
+    for (const [directory, other] of [[real, alias], [alias, real]] as const) {
+      const context = ctx(makeConfig(), { directory })
+      for (const role of ["tech-lead", "simple"] as const) {
+        const expected = role === "tech-lead" ? "deny" : "ask"
+        for (const target of ["src/a.ts", `${directory}/src/a.ts`, `${other}/src/a.ts`]) {
+          expect([role, directory, target, evaluateRoleCapability(role, { tool: "edit", pattern: target }, context).effect]).toEqual([
+            role,
+            directory,
+            target,
+            expected,
+          ])
+        }
+        expect([role, directory, evaluateRoleCapability(role, { tool: "edit", pattern: sibling }, context).effect]).toEqual([
+          role,
+          directory,
+          "allow",
+        ])
+        const rules = compileRoleCapabilityRules(role, context)
+        expect(rules.some((rule) => rule.resource === "**")).toBe(false)
+      }
+      // the design grant still allows tech-lead edits
+      const design = "/xdg/data/janus-agent/design/proj/d1/design.md"
+      expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: design }, context).effect).toBe("allow")
+    }
+  })
+
+  it("keeps a descendant design grant winning over the protection", () => {
+    const workspace = aliasedWorkspace().real
+    const env = { ...ENV, XDG_DATA_HOME: join(workspace, "data") }
+    const context = ctx(makeConfig(), { directory: workspace, env })
+    expect(
+      evaluateRoleCapability("tech-lead", { tool: "edit", pattern: "data/janus-agent/design/proj/d1/design.md" }, context).effect,
+    ).toBe("allow")
+    expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: "src/a.ts" }, context).effect).toBe("deny")
+  })
+
+  it("suppresses the bare session-relative grant form when the workspace equals a temp root", () => {
+    const base = mkdtempSync(join(tmpdir(), "cap-eq-"))
+    const real = join(base, "real")
+    mkdirSync(real)
+    const alias = join(base, "alias")
+    symlinkSync(real, alias)
+    const env = { ...ENV, TMPDIR: alias }
+    for (const [directory, other] of [[alias, real], [real, alias]] as const) {
+      const context = ctx(makeConfig(), { directory, env })
+      for (const role of ["tech-lead", "simple"] as const) {
+        const expected = role === "tech-lead" ? "deny" : "ask"
+        const rules = compileRoleCapabilityRules(role, context)
+        expect(rules.some((rule) => rule.action === "edit" && rule.resource === "**")).toBe(false)
+        expect(rules.some((rule) => rule.resource === `${directory}//**`)).toBe(false)
+        for (const target of ["src/a.ts", `${directory}/src/a.ts`, `${other}/src/a.ts`]) {
+          expect([role, directory, target, evaluateRoleCapability(role, { tool: "edit", pattern: target }, context).effect]).toEqual([
+            role,
+            directory,
+            target,
+            expected,
+          ])
+        }
+      }
+    }
+  })
+
+  it("emits absolute workspace protection for a literal temp root without a double slash", () => {
+    let realTmp: string | undefined
+    try {
+      realTmp = realpathSync("/tmp")
+    } catch {
+      realTmp = undefined
+    }
+    if (realTmp !== "/private/tmp") return
+    for (const [directory, other] of [["/private/tmp", "/tmp"], ["/tmp", "/private/tmp"]] as const) {
+      const context = ctx(makeConfig(), { directory })
+      const rules = compileRoleCapabilityRules("tech-lead", context)
+      expect(rules.some((rule) => rule.action === "edit" && rule.resource === "/tmp/**" && rule.effect === "deny")).toBe(true)
+      expect(rules.some((rule) => rule.resource.includes("//**"))).toBe(false)
+      expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: `${other}/src/a.ts` }, context).effect).toBe("deny")
+      expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: "src/a.ts" }, context).effect).toBe("deny")
+    }
+  })
+
+  it("keeps scoped allows intact under an aliased directory in both directions", () => {
+    const { real, alias } = aliasedWorkspace()
+    for (const [directory, other] of [[real, alias], [alias, real]] as const) {
+      const writerContext = ctx(makeConfig({ writer_docs_roots: ["userdoc"] }), { directory })
+      expect(
+        evaluateRoleCapability("author-writer-junior", { tool: "edit", pattern: "userdoc/guide.md" }, writerContext).effect,
+      ).toBe("allow")
+      expect(
+        evaluateRoleCapability("author-writer-junior", { tool: "edit", pattern: `${other}/userdoc/guide.md` }, writerContext).effect,
+      ).toBe("deny")
+
+      const env = { ...ENV, XDG_DATA_HOME: join(directory, "data") }
+      const context = ctx(makeConfig(), { directory, env })
+      expect(
+        evaluateRoleCapability("simple", { tool: "edit", pattern: "data/janus-agent/lite/note.md" }, context).effect,
+      ).toBe("allow")
+      expect(
+        evaluateRoleCapability("tech-lead", { tool: "edit", pattern: "data/janus-agent/design/proj/id/design.md" }, context).effect,
+      ).toBe("allow")
+    }
+  })
+
+  it("denies an in-workspace symlink that leaves a scoped-allow writer root", () => {
+    const { real, alias } = aliasedWorkspace()
+    mkdirSync(join(real, "userdoc"))
+    mkdirSync(join(real, "src"))
+    symlinkSync("../src", join(real, "userdoc", "link"))
+    const config = makeConfig({ writer_docs_roots: ["userdoc"] })
+    for (const directory of [real, alias]) {
+      const result = evaluateRoleCapability(
+        "author-writer-junior",
+        { tool: "edit", pattern: "userdoc/link/a.ts" },
+        ctx(config, { directory }),
+      )
+      expect(result.effect).toBe("deny")
+    }
+  })
+
+  it("denies a cross-spelled absolute in-workspace design submission", () => {
+    const { real, alias } = aliasedWorkspace()
+    const env = { ...ENV, XDG_DATA_HOME: join(alias, "data") }
+    const context = ctx(makeConfig(), { directory: real, env })
+    const target = join(alias, "data", "janus-agent", "design", "proj", "id", "design.md")
+    expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: target }, context).effect).toBe("deny")
+  })
+
+  it("evaluates a temp symlink pointing into a non-temp-located workspace by the rebased real form", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "cap-link-"))
+    const workspace = "/work/project"
+    const link = join(tmp, "link")
+    symlinkSync(workspace, link)
+    const context = ctx(makeConfig(), { directory: workspace })
+    const target = `${link}/src/a.ts`
+    expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: target }, context).effect).toBe("deny")
+    expect(evaluateRoleCapability("simple", { tool: "edit", pattern: target }, context).effect).toBe("ask")
+  })
+})
+
+const WINDOWS_ENV: NodeJS.ProcessEnv = {
+  HOME: "C:\\Users\\a",
+  XDG_DATA_HOME: "C:\\Users\\a\\data",
+  XDG_STATE_HOME: "C:\\Users\\a\\state",
+  TMPDIR: "C:\\Users\\a\\Temp",
+  TEMP: "C:\\Users\\a\\Temp",
+  TMP: "C:\\Users\\a\\Temp",
+}
+
+describe("Windows drive-letter paths on a POSIX host", () => {
+  it("recognizes drive-letter absolute roots and targets without a POSIX cwd prefix", () => {
+    const containment = resolvePathContainment("C:\\Users\\a\\f.txt", "C:\\Users\\a")
+    expect(containment.lexical).toBe("C:/Users/a/f.txt")
+    expect(containment.real).toBe("C:/Users/a/f.txt")
+    expect(containment.inside).toBe(true)
+    expect(resolvePathContainment("src\\a.ts", "C:\\Users\\a").lexical).toBe("C:/Users/a/src/a.ts")
+    expect(resolvePathContainment("c:/Users/a/f.txt", "C:\\Users\\a").inside).toBe(true)
+    expect(resolvePathContainment("C:/users/a/f.txt", "c:\\users\\a").inside).toBe(true)
+    expect(resolvePathContainment("C:\\Users\\a\\f.txt", "c:/Users/a").inside).toBe(true)
+    expect(resolvePathContainment("C:\\Users\\b\\f.txt", "C:\\Users\\a").inside).toBe(false)
+    expect(resolvePathContainment("D:/Users/a/f.txt", "C:/Users/a").inside).toBe(false)
+  })
+
+  it("evaluates edit/read verdicts with case-insensitive drive letters", () => {
+    const uppercase = ctx(makeConfig(), { directory: "C:\\Users\\a\\work", env: WINDOWS_ENV })
+    for (const target of ["C:\\Users\\a\\Temp\\f.txt", "c:/Users/a/Temp/f.txt"]) {
+      expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: target }, uppercase).effect).toBe("allow")
+      expect(evaluateRoleCapability("tech-lead", { tool: "external_directory", pattern: target }, uppercase).effect).toBe("allow")
+    }
+    for (const target of ["C:\\Users\\a\\f.txt", "c:/Users/a/f.txt"]) {
+      expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: target }, uppercase).effect).toBe("deny")
+      expect(evaluateRoleCapability("tech-lead", { tool: "read", pattern: target }, uppercase).effect).toBe("allow")
+    }
+    const lowercaseEnv = {
+      ...WINDOWS_ENV,
+      HOME: "c:\\users\\a",
+      TMPDIR: "c:\\users\\a\\Temp",
+      TEMP: "c:\\users\\a\\Temp",
+      TMP: "c:\\users\\a\\Temp",
+    }
+    const lowercase = ctx(makeConfig(), { directory: "c:\\users\\a\\work", env: lowercaseEnv })
+    for (const target of ["c:\\users\\a\\Temp\\f.txt", "C:/users/a/Temp/f.txt"]) {
+      expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: target }, lowercase).effect).toBe("allow")
+    }
+    for (const target of ["c:\\users\\a\\f.txt", "C:/users/a/f.txt"]) {
+      expect(evaluateRoleCapability("tech-lead", { tool: "edit", pattern: target }, lowercase).effect).toBe("deny")
+      expect(evaluateRoleCapability("tech-lead", { tool: "read", pattern: target }, lowercase).effect).toBe("allow")
+    }
+  })
+
+  it("normalizes backslashes for path actions but keeps shell raw", () => {
+    const context = ctx(makeConfig(), {
+      directory: "C:/Users/a/work",
+      env: WINDOWS_ENV,
+      privilegedPaths: ["C:\\Users\\a\\Zone\\**"],
+    })
+    for (const tool of ["read", "edit", "external_directory"] as const) {
+      expect(evaluateRoleCapability("tech-lead", { tool, pattern: "C:/Users/a/Zone/x.txt" }, context).effect).toBe("deny")
+    }
+    const forwardPrivileged = ctx(makeConfig(), {
+      directory: "C:/Users/a/work",
+      env: WINDOWS_ENV,
+      privilegedPaths: ["C:/Users/a/Zone/**"],
+    })
+    expect(evaluateRoleCapability("tech-lead", { tool: "read", pattern: "C:\\Users\\a\\Zone\\x.txt" }, forwardPrivileged).effect).toBe(
+      "deny",
+    )
+    expect(evaluateRoleCapability("tech-lead", { tool: "shell", pattern: "cat C:/Users/a/Zone/x.txt" }, context).effect).toBe("allow")
+    expect(evaluateRoleCapability("tech-lead", { tool: "shell", pattern: "cat C:\\Users\\a\\Zone\\x.txt" }, context).effect).toBe("deny")
+  })
+})
+
+describe("sharedTmpdirRoots single source", () => {
+  it("consumes resolveCapabilityDirPatterns without a duplicate env root append", () => {
+    const tmp = freshTmpdir("ssot")
+    const env = { ...ENV, TMPDIR: tmp }
+    const context = ctx(makeConfig(), { env })
+    const rules = compileRoleCapabilityRules("code-engineer-senior", context)
+    const editAllows = rules.filter((rule) => rule.action === "edit" && rule.effect === "allow")
+    expect(editAllows.filter((rule) => rule.resource === `${tmp}/opencode/**`)).toEqual([
+      { action: "edit", resource: `${tmp}/opencode/**`, effect: "allow" },
+    ])
+    expect(new Set(editAllows.map((rule) => rule.resource)).size).toBe(editAllows.length)
+    expect(
+      evaluateRoleCapability("code-engineer-senior", { tool: "shell", pattern: `rm -rf ${tmp}/opencode/probe-1` }, context).effect,
+    ).toBe("allow")
+    expect(
+      evaluateRoleCapability("code-engineer-senior", { tool: "shell", pattern: `rm -rf ${tmp}/other/probe-1` }, context).effect,
+    ).toBe("deny")
+  })
+})

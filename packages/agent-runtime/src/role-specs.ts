@@ -464,6 +464,7 @@ export type CapabilityDir =
   | "ledger"
   | "author"
   | "lite"
+  | "system-tmpdir"
   | "shared-tmpdir"
   | "writer-roots"
   | "journal"
@@ -607,18 +608,37 @@ const EXTERNAL_DESIGN_READ = grant("design", "allow", "allow", "deny")
  */
 export const ROLE_CAPABILITY_INTENTS: Record<AgentRoleKey, RoleCapabilityIntent> = {
   janus: intent({
-    external: { effect: "inherit", grants: [grant("design", "allow", "allow", "allow")] },
+    external: {
+      effect: "inherit",
+      grants: [
+        grant("system-tmpdir", "allow", "allow", "allow"),
+        grant("design", "allow", "allow", "allow"),
+      ],
+    },
   }),
   consultant: intent({
-    external: { effect: "inherit", grants: [grant("ledger", "allow", "allow", "allow")] },
+    external: {
+      effect: "inherit",
+      grants: [
+        grant("system-tmpdir", "allow", "allow", "allow"),
+        grant("ledger", "allow", "allow", "allow"),
+      ],
+    },
   }),
   architect: intent({
-    external: { effect: "inherit", grants: [grant("design", "allow", "allow", "allow")] },
+    external: {
+      effect: "inherit",
+      grants: [
+        grant("system-tmpdir", "allow", "allow", "allow"),
+        grant("design", "allow", "allow", "allow"),
+      ],
+    },
   }),
   author: intent({
     external: {
       effect: "inherit",
       grants: [
+        grant("system-tmpdir", "allow", "allow", "allow"),
         grant("author", "allow", "allow", "allow"),
         grant("design", "allow", "allow", "allow"),
       ],
@@ -626,12 +646,24 @@ export const ROLE_CAPABILITY_INTENTS: Record<AgentRoleKey, RoleCapabilityIntent>
   }),
   "tech-lead": intent({
     workspaceEdit: scope("deny"),
-    external: { effect: "inherit", grants: [grant("design", "allow", "allow", "allow")] },
+    external: {
+      effect: "inherit",
+      grants: [
+        grant("system-tmpdir", "allow", "allow", "allow"),
+        grant("design", "allow", "allow", "allow"),
+      ],
+    },
     shell: scope("allow"),
   }),
   simple: intent({
     workspaceEdit: scope("ask", [dirRule("lite", "allow")]),
-    external: { effect: "inherit", grants: [grant("lite", "allow", "allow", "allow")] },
+    external: {
+      effect: "inherit",
+      grants: [
+        grant("system-tmpdir", "allow", "allow", "allow"),
+        grant("lite", "allow", "allow", "allow"),
+      ],
+    },
     shell: scope("ask", literalRules(READONLY_BASH_RULES)),
     subagent: "deny",
     webfetch: "allow",
@@ -718,16 +750,64 @@ export interface CapabilityResolveContext {
   readonly directory: string
 }
 
-/** The shared temporary scratch scopes a coding leaf may touch. */
-function sharedTmpdirPatterns(): string[] {
-  const tmp = tmpdir()
-  const scopes = new Set([
-    `${tmp}/opencode`,
-    `${realpathSync(tmp)}/opencode`,
-    "/tmp/opencode",
-    "/private/tmp/opencode",
-  ])
-  return [...scopes].map((scopeDir) => `${scopeDir}/**`)
+/** True when a raw candidate is an absolute POSIX or Windows drive-prefixed path. */
+function isAbsoluteTempRoot(candidate: string): boolean {
+  return candidate.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(candidate)
+}
+
+/**
+ * Normalize a temp root: convert backslashes to forward slashes and strip
+ * redundant trailing slashes while preserving `/` and the drive form `X:/`.
+ */
+function normalizeTempRoot(root: string): string {
+  const slashes = root.replace(/\\/g, "/")
+  if (/^[a-zA-Z]:\/+$/.test(slashes)) return `${slashes.slice(0, 2)}/`
+  const stripped = slashes.replace(/\/+$/, "")
+  return stripped === "" ? "/" : stripped
+}
+
+/** Add one normalized root, emitting both drive-letter spellings for `X:/...`. */
+function addTempRootVariants(roots: Set<string>, root: string): void {
+  roots.add(root)
+  if (/^[a-zA-Z]:\//.test(root)) {
+    const drive = root.charAt(0)
+    roots.add(`${drive.toUpperCase()}${root.slice(1)}`)
+    roots.add(`${drive.toLowerCase()}${root.slice(1)}`)
+  }
+}
+
+/** Admit one raw candidate if non-empty and absolute, plus its realpath form when resolvable. */
+function admitTempRoot(roots: Set<string>, raw: string | undefined): void {
+  if (raw === undefined || raw.length === 0 || !isAbsoluteTempRoot(raw)) return
+  addTempRootVariants(roots, normalizeTempRoot(raw))
+  try {
+    addTempRootVariants(roots, normalizeTempRoot(realpathSync(raw)))
+  } catch {
+    // A missing or unreadable path contributes only its lexical form.
+  }
+}
+
+/**
+ * Resolve the candidate temp roots for a host: the OS tmpdir, the `TMPDIR` /
+ * `TEMP` / `TMP` env values, and the `/tmp` and `/private/tmp` fallbacks.
+ * Relative or empty env values are ignored; each admitted root appears in
+ * lexical and realpath form (deduplicated in insertion order), with both
+ * drive-letter spellings for Windows drive-prefixed roots.
+ */
+export function resolveTempRoots(env: NodeJS.ProcessEnv): string[] {
+  const roots = new Set<string>()
+  admitTempRoot(roots, tmpdir())
+  for (const key of ["TMPDIR", "TEMP", "TMP"] as const) {
+    admitTempRoot(roots, env[key])
+  }
+  admitTempRoot(roots, "/tmp")
+  admitTempRoot(roots, "/private/tmp")
+  return [...roots]
+}
+
+/** Append a suffix to every resolved temp root without producing a double slash. */
+function tempRootPatterns(env: NodeJS.ProcessEnv, suffix: string): string[] {
+  return resolveTempRoots(env).map((root) => `${root.replace(/\/+$/, "")}${suffix}/**`)
 }
 
 /**
@@ -757,8 +837,10 @@ export function resolveCapabilityDirPatterns(
       return [`${resolveSimpleWorkspaceDir(ctx.pluginConfig, ctx.env)}/**`]
     case "journal":
       return [`${resolveJournalStateDir(ctx.env)}/*`]
+    case "system-tmpdir":
+      return tempRootPatterns(ctx.env, "")
     case "shared-tmpdir":
-      return sharedTmpdirPatterns()
+      return tempRootPatterns(ctx.env, "/opencode")
     case "writer-roots":
       return normalizeWriterDocsRoots(ctx.pluginConfig.writer_docs_roots).map((root) => `${root}/**`)
   }

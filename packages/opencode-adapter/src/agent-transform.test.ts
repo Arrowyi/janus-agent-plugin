@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -157,6 +157,58 @@ describe("compileOpencodePermissions: primary/state-owning roles", () => {
     expect(effect(rules, "external_directory", DIR_RESOURCE(DESIGN))).toBe("allow")
     expect(effect(rules, "shell", "bun test")).toBe("allow")
     expect(effect(rules, "edit", "userdoc/a.md")).toBe("deny")
+  })
+})
+
+/** The six primaries that hold the system-tmpdir edit grant. */
+const TEMP_PRIMARIES: readonly AgentRoleKey[] = [
+  "janus",
+  "simple",
+  "consultant",
+  "architect",
+  "tech-lead",
+  "author",
+]
+
+describe("compileOpencodePermissions: system tmpdir grants", () => {
+  const tempTargets = ["/tmp/other-plugin/p.json", join(tmpdir(), "other-plugin", "p.json")]
+
+  it("allows edit/read/external_directory on system temp paths for every primary", () => {
+    for (const role of TEMP_PRIMARIES) {
+      const rules = compile(role)
+      for (const target of tempTargets) {
+        expect(effect(rules, "external_directory", target)).toBe("allow")
+        expect(effect(rules, "read", target)).toBe("allow")
+        expect(effect(rules, "edit", target)).toBe("allow")
+      }
+    }
+  })
+
+  it("keeps code-engineer's shared tmpdir allow and denies other temp paths", () => {
+    for (const role of ["code-engineer-junior", "code-engineer-senior"] as const) {
+      const rules = compile(role)
+      expect(effect(rules, "external_directory", DIR_RESOURCE("/tmp/opencode"))).toBe("allow")
+      expect(effect(rules, "read", EXTERNAL("/tmp/opencode"))).toBe("allow")
+      expect(effect(rules, "edit", EXTERNAL("/tmp/opencode"))).toBe("allow")
+      expect(effect(rules, "external_directory", DIR_RESOURCE("/tmp/other-plugin"))).toBe("deny")
+      expect(effect(rules, "external_directory", `${join(tmpdir(), "other-plugin")}/p/*`)).toBe("deny")
+      expect(effect(rules, "read", EXTERNAL("/tmp/other-plugin"))).toBeUndefined()
+    }
+  })
+
+  it("lets the system-tmpdir grant override a host external_directory deny baseline for all six primaries", () => {
+    const hostBaseline: OpenCodePermissionRule[] = [
+      ...BASELINE.map((rule) => ({ ...rule })),
+      { action: "external_directory", resource: "*", effect: "deny" },
+    ]
+    for (const role of TEMP_PRIMARIES) {
+      const full = [...hostBaseline, ...compile(role)]
+      for (const target of tempTargets) {
+        expect(effect(full, "external_directory", target)).toBe("allow")
+        expect(effect(full, "read", target)).toBe("allow")
+        expect(effect(full, "edit", target)).toBe("allow")
+      }
+    }
   })
 })
 
@@ -353,6 +405,160 @@ describe("baseline composition (Agent.Info.default + appended role rules)", () =
   })
 })
 
+/**
+ * A temp root with a second spelling (macOS `/var` vs `/private/var`, else a
+ * symlinked TMPDIR) and a workspace under both spellings.
+ */
+function aliasedTempRootWorkspace(): {
+  readonly base: string
+  readonly env: NodeJS.ProcessEnv
+  readonly workspaceReal: string
+  readonly workspaceAlias: string
+  readonly canonical: string
+  readonly spellings: readonly string[]
+} {
+  const base = mkdtempSync(join(tmpdir(), "janus-oc-ws-"))
+  const realRoot = join(base, "real-tmp")
+  const aliasRoot = join(base, "alias-tmp")
+  mkdirSync(realRoot)
+  symlinkSync(realRoot, aliasRoot)
+  const workspaceReal = join(realRoot, "workspace")
+  mkdirSync(workspaceReal)
+  const workspaceAlias = join(aliasRoot, "workspace")
+  const canonical = realpathSync(workspaceReal)
+  const env: NodeJS.ProcessEnv = { ...ENV, TMPDIR: aliasRoot }
+  const spellings = [...new Set([workspaceReal, workspaceAlias, canonical])]
+  return { base, env, workspaceReal, workspaceAlias, canonical, spellings }
+}
+
+describe("compileOpencodePermissions: workspace protection under an ancestor temp grant", () => {
+  it("denies/asks workspace edits across every workspace-root spelling and both directions", () => {
+    const { base, env, spellings } = aliasedTempRootWorkspace()
+    const sibling = join(tmpdir(), "other-plugin", "p.json")
+    try {
+      for (const directory of spellings) {
+        for (const [role, expected] of [["tech-lead", "deny"], ["simple", "ask"]] as const) {
+          const rules = compileWith(role, { directory, env })
+          for (const target of ["src/a.ts", ...spellings.map((spelling) => `${spelling}/src/a.ts`)]) {
+            expect([role, directory, target, effect(rules, "edit", target)]).toEqual([
+              role,
+              directory,
+              target,
+              expected,
+            ])
+          }
+          expect(effect(rules, "edit", sibling)).toBe("allow")
+          if (role === "tech-lead") {
+            expect(effect(rules, "edit", EXTERNAL(DESIGN))).toBe("allow")
+            expect(effect(rules, "external_directory", DIR_RESOURCE(DESIGN))).toBe("allow")
+          } else {
+            expect(effect(rules, "edit", EXTERNAL(DESIGN))).toBe("ask")
+          }
+          expect(rules.some((rule) => rule.resource === "**")).toBe(false)
+        }
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it("keeps simple's lite allow intact over the workspace-edit protection", () => {
+    const { base, env, spellings } = aliasedTempRootWorkspace()
+    try {
+      for (const directory of spellings) {
+        const rules = compileWith("simple", {
+          directory,
+          env,
+          pluginConfig: config({ simple_workspace_dir: `${directory}/lite` }),
+        })
+        expect(effect(rules, "edit", "lite/note.md")).toBe("allow")
+        expect(effect(rules, "edit", `${directory}/lite/note.md`)).toBe("allow")
+        expect(effect(rules, "edit", "src/a.ts")).toBe("ask")
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("compileOpencodePermissions: workspace equal to a system temp root", () => {
+  it("suppresses the bare session-relative grant form and protects every absolute spelling", () => {
+    const base = mkdtempSync(join(tmpdir(), "janus-oc-eq-"))
+    const real = join(base, "real")
+    mkdirSync(real)
+    const alias = join(base, "alias")
+    symlinkSync(real, alias)
+    const env: NodeJS.ProcessEnv = { ...ENV, TMPDIR: alias }
+    try {
+      for (const directory of [alias, real] as const) {
+        const other = directory === alias ? real : alias
+        for (const [role, expected] of [["tech-lead", "deny"], ["simple", "ask"]] as const) {
+          const rules = compileWith(role, { directory, env })
+          expect(rules.some((rule) => rule.action === "edit" && rule.resource === "**")).toBe(false)
+          expect(rules.some((rule) => rule.resource.includes("//"))).toBe(false)
+          for (const target of ["src/a.ts", `${directory}/src/a.ts`, `${other}/src/a.ts`]) {
+            expect([role, directory, target, effect(rules, "edit", target)]).toEqual([
+              role,
+              directory,
+              target,
+              expected,
+            ])
+          }
+        }
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("compileOpencodePermissions: Windows drive-letter paths", () => {
+  const WINDOWS_ENV: NodeJS.ProcessEnv = {
+    HOME: "C:\\Users\\a",
+    XDG_DATA_HOME: "C:\\Users\\a\\data",
+    XDG_STATE_HOME: "C:\\Users\\a\\state",
+    TMPDIR: "C:\\Users\\a\\Temp",
+    TEMP: "C:\\Users\\a\\Temp",
+    TMP: "C:\\Users\\a\\Temp",
+  }
+
+  it("resolves temp grants and workspace denials in both drive-case directions", () => {
+    const upper = compileWith("tech-lead", { directory: "C:\\Users\\a\\work", env: WINDOWS_ENV })
+    for (const target of ["C:\\Users\\a\\Temp\\f.txt", "c:/Users/a/Temp/f.txt"]) {
+      expect(effect(upper, "edit", target)).toBe("allow")
+      expect(effect(upper, "external_directory", target)).toBe("allow")
+    }
+    for (const target of ["C:\\Users\\a\\f.txt", "c:/Users/a/f.txt"]) {
+      expect(effect(upper, "edit", target)).toBe("deny")
+    }
+    const lowercaseEnv: NodeJS.ProcessEnv = {
+      ...WINDOWS_ENV,
+      HOME: "c:\\users\\a",
+      TMPDIR: "c:\\users\\a\\Temp",
+      TEMP: "c:\\users\\a\\Temp",
+      TMP: "c:\\users\\a\\Temp",
+    }
+    const lower = compileWith("tech-lead", { directory: "c:\\users\\a\\work", env: lowercaseEnv })
+    for (const target of ["c:\\users\\a\\Temp\\f.txt", "C:/users/a/Temp/f.txt"]) {
+      expect(effect(lower, "edit", target)).toBe("allow")
+      expect(effect(lower, "external_directory", target)).toBe("allow")
+    }
+    for (const target of ["c:\\users\\a\\f.txt", "C:/users/a/f.txt"]) {
+      expect(effect(lower, "edit", target)).toBe("deny")
+    }
+  })
+
+  it("protects a Windows workspace under a temp root in both drive cases", () => {
+    const rules = compileWith("tech-lead", { directory: "C:/Users/a/Temp/ws", env: WINDOWS_ENV })
+    for (const target of ["C:/Users/a/Temp/ws/src/a.ts", "c:/Users/a/Temp/ws/src/a.ts"]) {
+      expect(effect(rules, "edit", target)).toBe("deny")
+    }
+    expect(effect(rules, "edit", "C:/Users/a/Temp/f.txt")).toBe("allow")
+    expect(rules.some((rule) => rule.resource.includes("//"))).toBe(false)
+    expect(rules.some((rule) => rule.resource === "**")).toBe(false)
+  })
+})
+
 describe("inside-worktree resource forms", () => {
   it("emits the session-relative form for an inside-worktree lite workspace", () => {
     const rules = compileWith("simple", {
@@ -377,6 +583,26 @@ describe("inside-worktree resource forms", () => {
     expect(effect(rules, "external_directory", `${designRel}/proj/*`)).toBe("allow")
     expect(effect(rules, "read", `${designRel}/proj/design.md`)).toBe("allow")
     expect(effect(rules, "edit", "src/a.ts")).toBe("deny")
+  })
+
+  it("keeps an inside-worktree design grant winning over workspace protection for a temp-located workspace", () => {
+    const base = mkdtempSync(join(tmpdir(), "janus-oc-desc-"))
+    try {
+      const workspace = realpathSync(base)
+      const env: NodeJS.ProcessEnv = { ...ENV, XDG_DATA_HOME: join(workspace, ".data") }
+      const rules = compileWith("tech-lead", { directory: workspace, env })
+      const designRel = ".data/janus-agent/design"
+      const designAbs = `${workspace}/.data/janus-agent/design`
+      // The temp grant covers the workspace, so the protection fires...
+      expect(rules.some((rule) => rule.action === "edit" && rule.resource === `${workspace}/**` && rule.effect === "deny")).toBe(true)
+      // ...yet the descendant design grant still wins for design files.
+      expect(effect(rules, "edit", `${designRel}/proj/design.md`)).toBe("allow")
+      expect(effect(rules, "edit", `${designAbs}/proj/design.md`)).toBe("allow")
+      expect(effect(rules, "edit", "src/a.ts")).toBe("deny")
+      expect(effect(rules, "edit", `${workspace}/src/a.ts`)).toBe("deny")
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 
   it("keeps an inside-worktree journal deny last and winning over workspace allows", () => {
